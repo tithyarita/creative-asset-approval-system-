@@ -1,0 +1,46 @@
+import { ref } from 'vue'
+import { defineStore } from 'pinia'
+import { supabase } from '../lib/supabase'
+
+export const useAdminStore = defineStore('admin', () => {
+  const stats = ref({
+    totalAssets: 0,
+    pendingReview: 0,
+    approvedThisMonth: 0,
+    activeUsers: 0,
+  })
+  const recentActivity = ref([])
+  const loading = ref(false)
+
+  // SVG icons for stats cards
+  const icons = {
+    assets: '<path d="M14 2H6C4.9 2 4 2.9 4 4V20C4 21.1 4.9 22 6 22H18C19.1 22 20 21.1 20 20V8L14 2Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><path d="M14 2V8H20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><path d="M9 15L11 17L15 13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    pending: '<circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 6V12L16 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
+    approved: '<path d="M22 11.08V12C21.9988 14.1564 21.3005 16.2547 20.0093 17.9818C18.7182 19.709 16.9033 20.9725 14.8354 21.5839C12.7674 22.1953 10.5573 22.1219 8.53447 21.3746C6.51168 20.6273 4.78465 19.2461 3.61096 17.4371C2.43727 15.628 1.87979 13.4881 2.02168 11.3363C2.16356 9.18455 2.99721 7.13631 4.39828 5.49706C5.79935 3.85781 7.69279 2.71537 9.79619 2.24013C11.8996 1.7649 14.1003 1.98232 16.07 2.85999" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 4L12 14.01L9 11.01" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+    users: '<path d="M17 21V19C17 17.9 16.1 17 15 17H5C3.9 17 3 17.9 3 19V21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><circle cx="9" cy="7" r="4" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M23 21V19C23 17.9 22.1 17 21 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><circle cx="19" cy="5" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/>',
+  }
+
+  function getIcon(name) {
+    return icons[name] || ''
+  }
+
+  async function fetchStats() {
+    loading.value = true
+    // Keep default values - no queries to non-existent tables
+    loading.value = false
+  }
+
+  async function fetchRecentActivity() {
+    // No queries to non-existent tables
+    recentActivity.value = []
+  }
+
+  return {
+    stats,
+    recentActivity,
+    loading,
+    getIcon,
+    fetchStats,
+    fetchRecentActivity,
+  }
+})
