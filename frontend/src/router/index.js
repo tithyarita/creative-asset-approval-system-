@@ -26,6 +26,11 @@ const router = createRouter({
       component: () => import('../views/LoginView.vue'),
     },
     {
+      path: '/users',
+      name: 'users',
+      component: () => import('../views/UsersView.vue'),
+    },
+    {
       path: '/admin/dashboard',
       name: 'admin-dashboard',
       component: () => import('../views/admin/DashboardView.vue'),
@@ -79,9 +84,9 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   const { data: { session } } = await supabase.auth.getSession()
 
-  // If authenticated and going to home, redirect to dashboard
+  // If authenticated and going to home, send them straight to the users page
   if (to.name === 'home' && session) {
-    return { name: 'admin-dashboard' }
+    return { name: 'users' }
   }
   // Protect admin routes
   if (to.path.startsWith('/admin') && !session) {
@@ -89,7 +94,7 @@ router.beforeEach(async (to) => {
   }
   // Redirect away from login/register if already logged in
   if ((to.name === 'login' || to.name === 'register') && session) {
-    return { name: 'admin-dashboard' }
+    return { name: 'users' }
   }
   // Require auth for protected routes
   if (to.meta.requiresAuth && !session) {

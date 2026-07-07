@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, computed } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { useAdminStore } from '../../stores/admin'
 import { useAuthStore } from '../../stores/auth'
@@ -7,13 +7,12 @@ import { useAuthStore } from '../../stores/auth'
 const adminStore = useAdminStore()
 const authStore = useAuthStore()
 
-// Mock data structures aligned directly with your new layout requirements
-const metrics = [
-  { title: 'Total Users', value: '2,840', change: '+12%', isPositive: true, icon: 'users' },
+const metrics = computed(() => [
+  { title: 'Total Users', value: adminStore.stats.activeUsers.toLocaleString(), change: '+12%', isPositive: true, icon: 'users' },
   { title: 'Active Projects', value: '142', change: '+8%', isPositive: true, icon: 'projects' },
   { title: 'Pending Approvals', value: '54', change: '-2%', isPositive: false, icon: 'pending' },
   { title: 'Assets Approved', value: '12,402', change: '+24%', isPositive: true, icon: 'approved' }
-]
+])
 
 const pendingApprovals = [
   {

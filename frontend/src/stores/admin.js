@@ -8,6 +8,8 @@ export const useAdminStore = defineStore('admin', () => {
     pendingReview: 0,
     approvedThisMonth: 0,
     activeUsers: 0,
+    adminUsers: 0,
+    activeNow: 0,
   })
   const recentActivity = ref([])
   const loading = ref(false)
@@ -26,7 +28,39 @@ export const useAdminStore = defineStore('admin', () => {
 
   async function fetchStats() {
     loading.value = true
-    // Keep default values - no queries to non-existent tables
+    try {
+      const { count, error } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+      if (error) {
+        console.error('Error fetching stats:', error)
+      } else {
+        stats.value.activeUsers = count || 0
+      }
+
+      const { count: adminCount, error: adminError } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .eq('role', 'Admin')
+      if (adminError) {
+        console.error('Error fetching admin count:', adminError)
+      } else {
+        stats.value.adminUsers = adminCount || 0
+      }
+
+      const { count: activeCount, error: activeError } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .eq('active', true)
+
+      if (activeError) {
+        console.error('Error fetching active count:', activeError)
+      } else {
+        stats.value.activeNow = activeCount || 0
+      }
+    } catch (err) {
+      console.error('Error fetching stats:', err)
+    }
     loading.value = false
   }
 

@@ -27,6 +27,7 @@ async function handleLogout() {
         <nav class="header-nav">
           <router-link to="/">Home</router-link>
           <router-link to="/about">About</router-link>
+          <router-link to="/users">Users</router-link>
           <template v-if="authStore.isAuthenticated">
             <span class="user-email">{{ authStore.user?.email }}</span>
             <button @click="handleLogout" class="nav-logout-btn">Logout</button>

@@ -210,7 +210,9 @@ async function handleRegister() {
   registerError.value = ''
 
   try {
-    const result = await authStore.register(form.email, form.password)
+    const result = await authStore.register(form.email, form.password, {
+      displayName: [form.firstName, form.lastName].filter(Boolean).join(' '),
+    })
     // If email confirmation is disabled, session will exist - redirect to dashboard
     if (result.session) {
       router.push('/admin/dashboard')
@@ -219,7 +221,8 @@ async function handleRegister() {
       registerError.value = 'success'
     }
   } catch (error) {
-    registerError.value = error.message || 'Registration failed'
+    console.error('Registration error:', error)
+    registerError.value = error.message || 'Registration failed. Please try again.'
   } finally {
     isLoading.value = false
   }

@@ -2,6 +2,9 @@
 import { ref, computed, onMounted } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
+import { useAdminStore } from '../../stores/admin'
+
+const adminStore = useAdminStore()
 
 const users = ref([])
 
@@ -11,7 +14,7 @@ const selectedUsers = ref([])
 const showInviteModal = ref(false)
 const isEditing = ref(false)
 const editingUser = ref(null)
-const form = ref({ name: '', email: '', role: 'User', phone_number: '' })
+const form = ref({ name: '', email: '', role: 'User', active: true, phone_number: '' })
 const avatarFile = ref(null)
 const avatarPreview = ref(null)
 
@@ -34,7 +37,6 @@ async function fetchUsers() {
       const idField = Object.keys(r).find(k => /(^id$|users?_id$|user_id$|_id$)/i.test(k)) || 'id'
       const dbId = r[idField]
 
-      // determine last seen timestamp (prefer last_sign_in_at)
       const lastSeen = r.last_sign_in_at || r.updated_at || r.created_at || null
 
       // compute human-friendly lastActive string
@@ -49,17 +51,7 @@ async function fetchUsers() {
         return d.toLocaleDateString()
       }
 
-      // compute active/inactive: inactive if no sign-in for 7+ days
-      let status = r.status
-      if (!status) {
-        if (lastSeen) {
-          const lastDate = new Date(lastSeen)
-          const diffDays = (Date.now() - lastDate.getTime()) / (1000 * 60 * 60 * 24)
-          status = diffDays >= 7 ? 'Inactive' : 'Active'
-        } else {
-          status = 'Inactive'
-        }
-      }
+      const isActive = r.active !== false
 
       return {
         id: dbId,
@@ -69,7 +61,7 @@ async function fetchUsers() {
         email: r.email || '',
         phone_number: r.phone_number || '',
         role: r.role || 'User',
-        status,
+        active: isActive,
         projects: r.project_count || 0,
         lastActive: formatLastActive(lastSeen),
         avatar_url: r.avatar_url || r.avatar || null,
@@ -85,7 +77,7 @@ async function fetchUsers() {
 function openAddModal() {
   isEditing.value = false
   editingUser.value = null
-  form.value = { name: '', email: '', role: 'User', phone_number: '' }
+  form.value = { name: '', email: '', role: 'User', active: true, phone_number: '' }
   avatarFile.value = null
   avatarPreview.value = null
   showInviteModal.value = true
@@ -94,7 +86,7 @@ function openAddModal() {
 function openEditModal(user) {
   isEditing.value = true
   editingUser.value = user
-  form.value = { name: user.name, email: user.email, role: user.role || 'User', phone_number: user.phone_number || '' }
+  form.value = { name: user.name, email: user.email, role: user.role || 'User', active: user.active !== false, phone_number: user.phone_number || '' }
   avatarFile.value = null
   avatarPreview.value = user.avatar_url || user.raw?.avatar_url || null
   showInviteModal.value = true
@@ -111,12 +103,15 @@ function handleAvatarChange(e) {
   }
 }
 
-async function uploadAvatar(file, keyPrefix = 'users') {
+async function uploadAvatar(file, folderPath = 'user-avatars') {
   if (!file) return null
   try {
     const timestamp = Date.now()
-    const filename = `${keyPrefix}/${timestamp}-${file.name}`
-    const { data, error: uploadErr } = await supabase.storage.from('avatars').upload(filename, file)
+    const filename = `${folderPath}/${timestamp}-${file.name}`
+    const { data, error: uploadErr } = await supabase.storage.from('avatars').upload(filename, file, {
+      contentType: file.type || 'application/octet-stream',
+      upsert: true,
+    })
     if (uploadErr) {
       console.error('avatar upload error', uploadErr)
       return null
@@ -141,6 +136,7 @@ async function createUser() {
       name: form.value.name,
       email: form.value.email,
       role: form.value.role,
+      active: form.value.active,
       phone_number: form.value.phone_number,
     }
 
@@ -170,6 +166,7 @@ async function updateUser() {
       name: form.value.name,
       email: form.value.email,
       role: form.value.role,
+      active: form.value.active,
       phone_number: form.value.phone_number,
       updated_at: new Date().toISOString(),
     }
@@ -209,6 +206,7 @@ async function deleteUser(user) {
 
 onMounted(() => {
   fetchUsers()
+  adminStore.fetchStats()
 })
 function getRoleStyle(role) {
   const map = { 
@@ -220,12 +218,12 @@ function getRoleStyle(role) {
   return map[role] || { bg: '#f3f4f6', text: '#4b5563' }
 }
 
-const statsCards = [
-  { label: 'Total Users', value: '1,284', icon: 'users', bg: '#eff6ff', color: '#3b82f6' },
-  { label: 'Active Now', value: '342', icon: 'active', bg: '#f0fdf4', color: '#22c55e' },
+const statsCards = computed(() => [
+  { label: 'Total Users', value: adminStore.stats.activeUsers.toLocaleString(), icon: 'users', bg: '#eef2ff', color: '#4f46e5' },
+  { label: 'Active Now', value: adminStore.stats.activeNow.toLocaleString(), icon: 'active', bg: '#f0fdf4', color: '#22c55e' },
   { label: 'Pending Invite', value: '12', icon: 'invite', bg: '#fff7ed', color: '#f97316' },
-  { label: 'Admin Roles', value: '15', icon: 'admin', bg: '#fef2f2', color: '#ef4444' },
-]
+  { label: 'Admin Roles', value: adminStore.stats.adminUsers.toLocaleString(), icon: 'admin', bg: '#fef2f2', color: '#ef4444' },
+])
 </script>
 
 <template>
@@ -303,8 +301,8 @@ const statsCards = [
               </td>
               <td>
                 <span class="status-cell">
-                  <span class="status-dot" :class="user.status.toLowerCase()"></span>
-                  {{ user.status }}
+                  <span class="status-dot" :class="(user.active ? 'active' : 'inactive')"></span>
+                  {{ user.active ? 'Active' : 'Inactive' }}
                 </span>
               </td>
               <td class="time-cell">{{ user.lastActive }}</td>
@@ -327,48 +325,154 @@ const statsCards = [
         <div class="pagination-footer">
           <span>Showing 1-4 of 1,284 users</span>
           <div class="pagination-buttons">
-            <button class="nav-btn">&lt;</button>
+            <button class="nav-btn"><</button>
             <button class="num-btn active">1</button>
             <button class="num-btn">2</button>
             <button class="num-btn">3</button>
-            <button class="nav-btn">&gt;</button>
+            <button class="nav-btn">></button>
           </div>
         </div>
       </div>
 
-      <!-- Add / Edit Modal -->
-      <div v-if="showInviteModal" class="modal-backdrop">
-        <div class="modal">
-          <h3>{{ isEditing ? 'Edit User' : 'Add User' }}</h3>
-          <div class="modal-body">
-            <label>Name</label>
-            <input v-model="form.name" type="text" />
-            <label>Email</label>
-            <input v-model="form.email" type="email" />
-            <label>Phone</label>
-            <input v-model="form.phone_number" type="text" />
-            <label>Role</label>
-            <select v-model="form.role">
-              <option>Admin</option>
-              <option>Creative Lead</option>
-              <option>Designer</option>
-              <option>Client Reviewer</option>
-              <option>User</option>
-            </select>
-            <label>Avatar</label>
-            <div style="display:flex;align-items:center;gap:8px;margin-top:6px">
-              <div v-if="avatarPreview" style="width:48px;height:48px;border-radius:8px;overflow:hidden">
-                <img :src="avatarPreview" alt="preview" style="width:100%;height:100%;object-fit:cover" />
+      <!-- === REDESIGNED ADD/EDIT USER MODAL === -->
+      <div v-if="showInviteModal" class="modal-overlay" @click.self="showInviteModal = false">
+        <div class="modal-card">
+          <!-- Modal Header with gradient -->
+          <div class="modal-header">
+            <div class="modal-header-left">
+              <div class="modal-icon">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path v-if="isEditing" d="M11 4H4C3.46957 4 2.96086 4.21071 2.58579 4.58579C2.21071 4.96086 2 5.46957 2 6V20C2 20.5304 2.21071 21.0391 2.58579 21.4142C2.96086 21.7893 3.46957 22 4 22H18C18.5304 22 19.0391 21.7893 19.4142 21.4142C19.7893 21.0391 20 20.5304 20 20V13" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path v-if="isEditing" d="M18.5 2.5C18.8978 2.10217 19.4374 1.87868 20 1.87868C20.5626 1.87868 21.1022 2.10217 21.5 2.5C21.8978 2.89782 22.1213 3.43739 22.1213 4C22.1213 4.56261 21.8978 5.10217 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path v-if="!isEditing" d="M14 14.25c0 .414-.336.75-.75.75H11v2.5c0 .414-.336.75-.75.75h-.5c-.414 0-.75-.336-.75-.75V15H6.75c-.414 0-.75-.336-.75-.75v-.5c0-.414.336-.75.75-.75H9v-2.5c0-.414.336-.75.75-.75h.5c.414 0 .75.336.75.75V13h2.5c.414 0 .75.336.75.75v.5z"/>
+                  <circle v-if="!isEditing" cx="12" cy="12" r="10"/>
+                </svg>
               </div>
-              <input type="file" accept="image/*" @change="handleAvatarChange" />
+              <div>
+                <h3 class="modal-title">{{ isEditing ? 'Edit User' : 'Add User' }}</h3>
+                <p class="modal-subtitle">{{ isEditing ? 'Update user information and permissions' : 'Create a new user account' }}</p>
+              </div>
+            </div>
+            <button class="modal-close-btn" @click="showInviteModal = false">
+              <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18"/><path d="M6 6L18 18"/></svg>
+            </button>
+          </div>
+
+          <!-- Modal Body -->
+          <div class="modal-body">
+            <!-- Avatar Upload Section -->
+            <div class="avatar-section">
+              <div class="avatar-circle" @click="$refs.avatarInput.click()">
+                <img v-if="avatarPreview" :src="avatarPreview" alt="avatar" />
+                <span v-else class="avatar-placeholder">{{ getInitials(form.name) || '?' }}</span>
+                <div class="avatar-overlay">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
+                </div>
+              </div>
+              <input ref="avatarInput" type="file" accept="image/*" @change="handleAvatarChange" style="display:none" />
+              <div class="avatar-info">
+                <span class="avatar-label">{{ isEditing ? 'Change avatar' : 'Upload avatar' }}</span>
+                <span class="avatar-hint">JPG, PNG or GIF. 1MB max.</span>
+              </div>
+            </div>
+
+            <!-- Form Grid -->
+            <div class="form-grid">
+              <!-- Full Name -->
+              <div class="form-field">
+                <label class="field-label">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M20 21V19C20 16.8 18.2 15 16 15H8C5.8 15 4 16.8 4 19V21"/><circle cx="12" cy="7" r="4"/></svg>
+                  Full Name
+                </label>
+                <div class="field-input-wrapper">
+                  <input v-model="form.name" type="text" placeholder="Enter full name" class="field-input" />
+                </div>
+              </div>
+
+              <!-- Email -->
+              <div class="form-field">
+                <label class="field-label">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"/><path d="M22 6L12 13L2 6"/></svg>
+                  Email Address
+                </label>
+                <div class="field-input-wrapper">
+                  <input v-model="form.email" type="email" placeholder="Enter email address" class="field-input" />
+                </div>
+              </div>
+
+              <!-- Phone -->
+              <div class="form-field">
+                <label class="field-label">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M22 16.92V19C22 20.1 21.1 21 20 21C10.6 21 3 13.4 3 4C3 2.9 3.9 2 5 2H7.08C7.6 2 8.04 2.33 8.16 2.82L8.88 5.7C8.99 6.18 8.82 6.68 8.46 6.98L6.93 8.51C8.2 11.06 10.94 13.8 13.49 15.07L15.02 13.54C15.32 13.18 15.82 13.01 16.3 13.12L19.18 13.84C19.67 13.96 20 14.4 20 14.92Z"/></svg>
+                  Phone Number
+                </label>
+                <div class="field-input-wrapper">
+                  <input v-model="form.phone_number" type="text" placeholder="Enter phone number" class="field-input" />
+                </div>
+              </div>
+
+              <!-- Role -->
+              <div class="form-field">
+                <label class="field-label">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M12 12C14.2 12 16 10.2 16 8C16 5.8 14.2 4 12 4C9.8 4 8 5.8 8 8C8 10.2 9.8 12 12 12Z"/><path d="M20 21C20 18.2 16.4 16 12 16C7.6 16 4 18.2 4 21"/></svg>
+                  Role
+                </label>
+                <div class="field-input-wrapper">
+                  <select v-model="form.role" class="field-select">
+                    <option value="Admin">Admin</option>
+                    <option value="Creative Lead">Creative Lead</option>
+                    <option value="Designer">Designer</option>
+                    <option value="Client Reviewer">Client Reviewer</option>
+                    <option value="User">User</option>
+                  </select>
+                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9L12 15L18 9"/></svg>
+                </div>
+              </div>
+
+              <!-- Status -->
+              <div class="form-field">
+                <label class="field-label">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><circle cx="12" cy="12" r="10"/><path d="M12 6V12L16 14"/></svg>
+                  Status
+                </label>
+                <div class="status-toggle-group">
+                  <button class="status-btn" :class="{ active: form.active === true }" @click="form.active = true">
+                    <span class="status-indicator active-dot"></span>
+                    Active
+                  </button>
+                  <button class="status-btn" :class="{ active: form.active === false }" @click="form.active = false">
+                    <span class="status-indicator inactive-dot"></span>
+                    Inactive
+                  </button>
+                </div>
+              </div>
+
+              <!-- Created Date (edit mode only) -->
+              <div v-if="isEditing" class="form-field">
+                <label class="field-label">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2V6"/><path d="M8 2V6"/><path d="M3 10H21"/></svg>
+                  Member Since
+                </label>
+                <div class="field-info-text">
+                  {{ editingUser?.raw?.created_at ? new Date(editingUser.raw.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : 'N/A' }}
+                </div>
+              </div>
             </div>
           </div>
+
+          <!-- Modal Footer -->
           <div class="modal-footer">
-            <button class="btn" @click="showInviteModal = false">Cancel</button>
-            <button class="btn primary" @click="isEditing ? updateUser() : createUser()">{{ isEditing ? 'Save' : 'Create' }}</button>
+            <button class="btn-cancel" @click="showInviteModal = false">
+              Cancel
+            </button>
+            <button class="btn-save" @click="isEditing ? updateUser() : createUser()">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5C3.9 21 3 20.1 3 19V5C3 3.9 3.9 3 5 3H16L21 8V19C21 20.1 20.1 21 19 21Z"/><path d="M7 3V8H15V3"/><path d="M7 13H17V21H7V13Z"/></svg>
+              {{ isEditing ? 'Save Changes' : 'Create User' }}
+            </button>
           </div>
         </div>
       </div>
+      <!-- === END MODAL === -->
 
       <div class="bottom-row">
         <div class="access-trends-card">
@@ -396,15 +500,15 @@ const statsCards = [
           <div class="quick-actions-list">
             <div class="action-item">
               <span class="item-title">Bulk Invite</span>
-              <span class="arrow">&gt;</span>
+              <span class="arrow">></span>
             </div>
             <div class="action-item">
               <span class="item-title">Security Audit</span>
-              <span class="arrow">&gt;</span>
+              <span class="arrow">></span>
             </div>
             <div class="action-item">
               <span class="item-title">Export Data</span>
-              <span class="arrow">&gt;</span>
+              <span class="arrow">></span>
             </div>
           </div>
           <p class="audit-meta">Last audit completed 4 hours ago.</p>
@@ -520,6 +624,7 @@ const statsCards = [
 .status-cell { display: inline-flex; align-items: center; gap: 6px; }
 .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #9ca3af; }
 .status-dot.active { background: #22c55e; }
+.status-dot.inactive { background: #9ca3af; }
 .time-cell { color: #6b7280; }
 .action-btns { display: flex; gap: 4px; }
 .action-btn {
@@ -549,6 +654,367 @@ const statsCards = [
 }
 .num-btn.active { background: #0561f3; color: white; border-color: #0561f3; }
 
+/* =============================================
+   REDESIGNED MODAL STYLES
+   ============================================= */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  animation: fadeIn 0.2s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(20px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.modal-card {
+  background: white;
+  border-radius: 16px;
+  width: 560px;
+  max-width: 95vw;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 25px 60px rgba(0, 0, 0, 0.2);
+  animation: slideUp 0.3s ease;
+}
+
+/* Header */
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 24px 28px 0;
+}
+
+.modal-header-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.modal-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  flex-shrink: 0;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #111827;
+  line-height: 1.3;
+}
+
+.modal-subtitle {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: #9ca3af;
+}
+
+.modal-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: #f3f4f6;
+  color: #6b7280;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s;
+  flex-shrink: 0;
+}
+
+.modal-close-btn:hover {
+  background: #e5e7eb;
+  color: #111827;
+}
+
+/* Body */
+.modal-body {
+  padding: 24px 28px;
+}
+
+/* Avatar Section */
+.avatar-section {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 24px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid #f3f4f6;
+}
+
+.avatar-circle {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  position: relative;
+  cursor: pointer;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.avatar-circle img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.avatar-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.avatar-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.avatar-circle:hover .avatar-overlay {
+  opacity: 1;
+}
+
+.avatar-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.avatar-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #374151;
+  cursor: pointer;
+}
+
+.avatar-hint {
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+/* Form Grid */
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.form-field:has(.status-toggle-group) {
+  grid-column: span 1;
+}
+
+.field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #374151;
+}
+
+.field-label svg {
+  color: #9ca3af;
+}
+
+.field-input-wrapper {
+  position: relative;
+}
+
+.field-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1.5px solid #e5e7eb;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #111827;
+  background: #f9fafb;
+  outline: none;
+  transition: all 0.2s;
+  box-sizing: border-box;
+}
+
+.field-input:focus {
+  border-color: #667eea;
+  background: white;
+  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+}
+
+.field-input::placeholder {
+  color: #b0b8c4;
+}
+
+.field-select {
+  width: 100%;
+  padding: 10px 36px 10px 12px;
+  border: 1.5px solid #e5e7eb;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #111827;
+  background: #f9fafb;
+  outline: none;
+  transition: all 0.2s;
+  appearance: none;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.field-select:focus {
+  border-color: #667eea;
+  background: white;
+  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+}
+
+.select-chevron {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+/* Status Toggle */
+.status-toggle-group {
+  display: flex;
+  gap: 8px;
+}
+
+.status-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1.5px solid #e5e7eb;
+  border-radius: 8px;
+  background: #f9fafb;
+  font-size: 13px;
+  font-weight: 500;
+  color: #6b7280;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.status-btn.active {
+  border-color: #667eea;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-weight: 600;
+}
+
+.status-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.active-dot {
+  background: #22c55e;
+}
+
+.inactive-dot {
+  background: #9ca3af;
+}
+
+.status-btn.active .active-dot {
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.3);
+}
+
+.field-info-text {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f9fafb;
+  font-size: 13px;
+  color: #6b7280;
+  border: 1px solid #f3f4f6;
+}
+
+/* Footer */
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 16px 28px 24px;
+}
+
+.btn-cancel {
+  padding: 10px 20px;
+  border-radius: 8px;
+  border: 1.5px solid #e5e7eb;
+  background: white;
+  font-size: 13px;
+  font-weight: 500;
+  color: #6b7280;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-cancel:hover {
+  background: #f9fafb;
+  border-color: #d1d5db;
+}
+
+.btn-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px;
+  border-radius: 8px;
+  border: none;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.btn-save:hover {
+  box-shadow: 0 4px 15px rgba(102, 126, 234, 0.35);
+  transform: translateY(-1px);
+}
+
 .bottom-row { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
 .access-trends-card, .quick-actions-card { background: white; border: 1px solid #f3f4f6; border-radius: 12px; padding: 20px; }
 .card-header h2 { font-size: 14px; font-weight: 600; color: #111827; margin: 0; }
@@ -576,5 +1042,7 @@ const statsCards = [
 @media (max-width: 768px) {
   .stats-row, .bottom-row { grid-template-columns: 1fr; }
   .page-header { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .form-grid { grid-template-columns: 1fr; }
+  .modal-card { width: 100%; max-width: 100vw; border-radius: 12px; margin: 12px; }
 }
 </style>
