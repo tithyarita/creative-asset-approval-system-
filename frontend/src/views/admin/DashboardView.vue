@@ -231,7 +231,6 @@ onMounted(() => {
   padding: 32px 40px;
   background-color: #fafbfc;
   min-height: 100vh;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .dashboard-header {
@@ -275,6 +274,7 @@ onMounted(() => {
   background-color: #0152cc;
   color: #ffffff;
   border: none;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .btn-primary:hover {
@@ -285,6 +285,7 @@ onMounted(() => {
   background-color: #ffffff;
   color: #0152cc;
   border: 1px solid #e2e8f0;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .btn-secondary:hover {

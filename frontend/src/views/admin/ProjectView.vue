@@ -1,7 +1,10 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
+
+const router = useRouter()
 
 const projects = ref([])
 const searchQuery = ref('')
@@ -14,17 +17,41 @@ const showEditModal = ref(false)
 const showDetailModal = ref(false)
 const editingProject = ref(null)
 const viewingProject = ref(null)
-const projectFile = ref(null)
-const projectFilePreview = ref(null)
-const editProjectFile = ref(null)
-const editProjectFilePreview = ref(null)
+const projectFiles = ref([])
 
-const statsCards = [
-  { label: 'Active Projects', value: '24', icon: 'active' },
-  { label: 'Awaiting Review', value: '08', icon: 'review' },
-  { label: 'Approved Today', value: '12', icon: 'approved' },
-  { label: 'Overdue Tasks', value: '03', icon: 'overdue' }
-]
+// Assets for project detail
+const projectAssets = ref([])
+const projectAssetsLoading = ref(false)
+const projectFilePreviews = ref([])
+const editProjectFiles = ref([])
+const editProjectFilePreviews = ref([])
+const editExistingFiles = ref([])
+
+const statsCards = computed(() => [
+  { 
+    label: 'Total Projects', 
+    value: projects.value.length.toString(), 
+    icon: 'active' 
+  },
+  { 
+    label: 'Planning', 
+    value: projects.value.filter(p => p.status === 'Planning').length.toString().padStart(1, '0'), 
+    icon: 'review' 
+  },
+  { 
+    label: 'Completed', 
+    value: projects.value.filter(p => p.status === 'Completed').length.toString().padStart(1, '0'), 
+    icon: 'approved' 
+  },
+  { 
+    label: 'Overdue Tasks', 
+    value: projects.value.filter(p => {
+      if (!p.endDate || p.status === 'Completed') return false
+      return new Date(p.endDate) < new Date()
+    }).length.toString().padStart(1, '0'), 
+    icon: 'overdue' 
+  }
+])
 
 const newProject = ref({
   project_name: '',
@@ -80,25 +107,37 @@ async function fetchProjects() {
       .select('*')
       .order('created_at', { ascending: false })
     if (error) throw error
-    projects.value = (data || []).map(p => ({
-      id: p.project_id || p.id,
-      project_id: p.project_id,
-      name: p.project_name || '',
-      client: p.client_name || '',
-      description: p.description || '',
-      status: p.status || 'Planning',
-      statusClass: getStatusClass(p.status),
-      dueDate: p.end_date ? formatDate(p.end_date) : 'No Due Date',
-      startDate: p.start_date || null,
-      endDate: p.end_date || null,
-      progress: 0,
-      barColor: getStatusColor(p.status),
-      manager: p.manager_lead_name || 'Unassigned',
-      designer: p.designer_name || '',
-      project_url: p.project_url || null,
-      teamCount: 1,
-      raw: p,
-    }))
+    projects.value = (data || []).map(p => {
+      // Parse projects_file: stored as JSON array of URLs
+      let files = []
+      if (p.projects_file) {
+        try {
+          const parsed = JSON.parse(p.projects_file)
+          files = Array.isArray(parsed) ? parsed : [p.projects_file]
+        } catch {
+          files = [p.projects_file]
+        }
+      }
+      return {
+        id: p.project_id || p.id,
+        project_id: p.project_id,
+        name: p.project_name || '',
+        client: p.client_name || '',
+        description: p.description || '',
+        status: p.status || 'Planning',
+        statusClass: getStatusClass(p.status),
+        dueDate: p.end_date ? formatDate(p.end_date) : 'No Due Date',
+        startDate: p.start_date || null,
+        endDate: p.end_date || null,
+        progress: 0,
+        barColor: getStatusColor(p.status),
+        manager: p.manager_lead_name || 'Unassigned',
+        designer: p.designer_name || '',
+        projects_files: files,
+        teamCount: 1,
+        raw: p,
+      }
+    })
   } catch (err) {
     console.error('fetchProjects error', err)
   } finally {
@@ -164,49 +203,75 @@ function openFileInNewTab(url) {
   window.open(url, '_blank')
 }
 
+function getFileIcon(url) {
+  if (isImage(url)) return '🖼️'
+  if (isVideo(url)) return '🎬'
+  return '📄'
+}
+
 // === FILE UPLOAD ===
-async function uploadProjectFile(file, projectId) {
-  if (!file) return null
-  try {
-    const ext = file.name.split('.').pop()
-    const filename = `project-${projectId}/${Date.now()}-${file.name}`
-    const { data, error } = await supabase.storage
-      .from('projects')
-      .upload(filename, file, {
-        contentType: file.type || 'application/octet-stream',
-        upsert: true,
-      })
-    if (error) throw error
-    const { data: urlData } = supabase.storage
-      .from('projects')
-      .getPublicUrl(data.path)
-    return urlData.publicUrl || null
-  } catch (err) {
-    console.error('upload error', err)
+async function uploadProjectFiles(files, projectId) {
+  if (!files || files.length === 0) return []
+  const uploadedUrls = []
+  for (const file of files) {
+    try {
+      const filename = `project-${projectId}/${Date.now()}-${file.name}`
+      const { data, error } = await supabase.storage
+        .from('projects')
+        .upload(filename, file, {
+          contentType: file.type || 'application/octet-stream',
+          upsert: true,
+        })
+      if (error) throw error
+      const { data: urlData } = supabase.storage
+        .from('projects')
+        .getPublicUrl(data.path)
+      if (urlData.publicUrl) {
+        uploadedUrls.push(urlData.publicUrl)
+      }
+    } catch (err) {
+      console.error('upload error for', file.name, err)
+    }
+  }
+  return uploadedUrls
+}
+
+function handleProjectFilesChange(e) {
+  const files = e.target.files
+  if (!files || files.length === 0) return
+  projectFiles.value = Array.from(files)
+  projectFilePreviews.value = projectFiles.value.map(f => {
+    if (f.type.startsWith('image/')) {
+      return URL.createObjectURL(f)
+    }
     return null
-  }
+  })
 }
 
-function handleProjectFileChange(e) {
-  const f = e.target.files && e.target.files[0]
-  if (!f) return
-  projectFile.value = f
-  if (f.type.startsWith('image/')) {
-    projectFilePreview.value = URL.createObjectURL(f)
-  } else {
-    projectFilePreview.value = null
-  }
+function handleEditProjectFilesChange(e) {
+  const files = e.target.files
+  if (!files || files.length === 0) return
+  editProjectFiles.value = Array.from(files)
+  editProjectFilePreviews.value = editProjectFiles.value.map(f => {
+    if (f.type.startsWith('image/')) {
+      return URL.createObjectURL(f)
+    }
+    return null
+  })
 }
 
-function handleEditProjectFileChange(e) {
-  const f = e.target.files && e.target.files[0]
-  if (!f) return
-  editProjectFile.value = f
-  if (f.type.startsWith('image/')) {
-    editProjectFilePreview.value = URL.createObjectURL(f)
-  } else {
-    editProjectFilePreview.value = null
-  }
+function removeEditExistingFile(index) {
+  editExistingFiles.value.splice(index, 1)
+}
+
+function removeNewCreateFile(index) {
+  projectFiles.value.splice(index, 1)
+  projectFilePreviews.value.splice(index, 1)
+}
+
+function removeNewEditFile(index) {
+  editProjectFiles.value.splice(index, 1)
+  editProjectFilePreviews.value.splice(index, 1)
 }
 
 // === CREATE ===
@@ -216,8 +281,8 @@ function openCreateModal() {
     manager_lead_name: '', designer_name: '',
     status: 'Planning', start_date: '', end_date: '',
   }
-  projectFile.value = null
-  projectFilePreview.value = null
+  projectFiles.value = []
+  projectFilePreviews.value = []
   showCreateModal.value = true
 }
 
@@ -242,12 +307,12 @@ async function createProject() {
       .single()
     if (error) throw error
 
-    // Upload file if selected
+    // Upload files if selected
     const projectId = inserted.project_id
-    if (projectFile.value) {
-      const url = await uploadProjectFile(projectFile.value, projectId)
-      if (url) {
-        await supabase.from('projects').update({ project_url: url }).eq('project_id', projectId)
+    if (projectFiles.value.length > 0) {
+      const urls = await uploadProjectFiles(projectFiles.value, projectId)
+      if (urls.length > 0) {
+        await supabase.from('projects').update({ projects_file: JSON.stringify(urls) }).eq('project_id', projectId)
       }
     }
 
@@ -261,10 +326,124 @@ async function createProject() {
   }
 }
 
+function getFileIconForType(fileType) {
+  if (!fileType) return '📄'
+  if (fileType.startsWith('image/')) return '🖼️'
+  if (fileType.startsWith('video/')) return '🎬'
+  if (fileType.startsWith('audio/')) return '🎵'
+  if (fileType.includes('pdf')) return '📕'
+  if (fileType.includes('zip') || fileType.includes('rar')) return '📦'
+  return '📄'
+}
+
+function isImageFileType(fileType) {
+  return fileType && fileType.startsWith('image/')
+}
+
+function getStatusClassFromAssets(status) {
+  const map = {
+    'Approved': 'completed',
+    'Pending': 'review',
+    'Revision': 'urgent',
+    'Draft': 'planning',
+  }
+  return map[status] || 'planning'
+}
+
+// Derive project status from assets table statuses
+function getDerivedProjectStatusFromAssets(assets) {
+  if (!assets || assets.length === 0) return { label: 'Planning', class: 'planning' }
+  
+  const statuses = assets.map(a => a.status)
+  const allApproved = statuses.every(s => s === 'Approved')
+  const anyRevision = statuses.some(s => s === 'Revision')
+  const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
+  
+  if (allApproved) return { label: 'Completed', class: 'completed' }
+  if (anyRevision) return { label: 'In Progress', class: 'progress' }
+  if (anyPending) return { label: 'In Progress', class: 'progress' }
+  return { label: 'Planning', class: 'planning' }
+}
+
+const derivedProjectStatus = computed(() => {
+  if (!viewingProject.value || !projectAssets.value) return { label: 'Planning', class: 'planning' }
+  return getDerivedProjectStatusFromAssets(projectAssets.value)
+})
+
+// Sync project status in the database based on assets
+async function syncProjectStatusFromAssets(projectId) {
+  if (!projectId) return
+  try {
+    const { data: assets, error } = await supabase
+      .from('assets')
+      .select('status')
+      .eq('project_id', projectId)
+    if (error) throw error
+    
+    const derived = getDerivedProjectStatusFromAssets(assets || [])
+    
+    // Update the project status in the database if it's different
+    const { error: updateError } = await supabase
+      .from('projects')
+      .update({ status: derived.label })
+      .eq('project_id', projectId)
+    if (updateError) throw updateError
+    
+    // Update the local projects list to reflect the new status
+    const proj = projects.value.find(p => p.project_id === projectId)
+    if (proj) {
+      proj.status = derived.label
+      proj.statusClass = derived.class
+    }
+  } catch (err) {
+    console.error('syncProjectStatusFromAssets error', err)
+  }
+}
+
+function viewAssetDetail(asset) {
+  showDetailModal.value = false
+  router.push({ name: 'admin-asset-detail', params: { assetId: asset.asset_id } })
+}
+
 // === VIEW DETAILS ===
 function openDetailModal(proj) {
   viewingProject.value = proj
   showDetailModal.value = true
+  // Fetch assets for this project
+  fetchProjectAssets(proj.project_id)
+}
+
+async function fetchProjectAssets(projectId) {
+  if (!projectId) return
+  projectAssetsLoading.value = true
+  try {
+    const { data, error } = await supabase
+      .from('assets')
+      .select('*, users!assets_uploaded_by_fkey(name)')
+      .eq('project_id', projectId)
+      .order('created_at', { ascending: false })
+    if (error) throw error
+    projectAssets.value = (data || []).map(a => ({
+      asset_id: a.asset_id,
+      asset_name: a.asset_name,
+      file_name: a.file_name,
+      file_type: a.file_type,
+      file_size: a.file_size,
+      current_version: a.current_version || 1,
+      status: a.status || 'Pending',
+      author: a.users?.name || 'Unknown',
+      created_at: a.created_at,
+      file_path: a.file_path,
+    }))
+    
+    // Sync project status based on fetched assets
+    await syncProjectStatusFromAssets(projectId)
+  } catch (err) {
+    console.error('fetchProjectAssets error', err)
+    projectAssets.value = []
+  } finally {
+    projectAssetsLoading.value = false
+  }
 }
 
 // === EDIT ===
@@ -280,8 +459,9 @@ function openEditModal(proj) {
     start_date: proj.startDate || '',
     end_date: proj.endDate || '',
   }
-  editProjectFile.value = null
-  editProjectFilePreview.value = proj.project_url
+  editProjectFiles.value = []
+  editProjectFilePreviews.value = []
+  editExistingFiles.value = [...(proj.projects_files || [])]
   showEditModal.value = true
 }
 
@@ -301,11 +481,13 @@ async function updateProject() {
       end_date: editForm.value.end_date || null,
     }
 
-    // Upload new file if selected
-    if (editProjectFile.value) {
-      const url = await uploadProjectFile(editProjectFile.value, projectId)
-      if (url) payload.project_url = url
+    // Upload new files if selected
+    let finalFiles = [...editExistingFiles.value]
+    if (editProjectFiles.value.length > 0) {
+      const urls = await uploadProjectFiles(editProjectFiles.value, projectId)
+      finalFiles = finalFiles.concat(urls)
     }
+    payload.projects_file = JSON.stringify(finalFiles)
 
     const { error } = await supabase.from('projects').update(payload).eq('project_id', projectId)
     if (error) throw error
@@ -341,6 +523,33 @@ async function deleteProject(proj) {
 onMounted(() => {
   fetchProjects()
   fetchUsers()
+  
+  // Real-time subscription for projects and assets changes
+  const realtimeSubscription = supabase
+    .channel('project-changes')
+    .on('postgres_changes',
+      { event: '*', schema: 'public', table: 'projects' },
+      () => {
+        fetchProjects()
+      }
+    )
+    .on('postgres_changes',
+      { event: '*', schema: 'public', table: 'assets' },
+      () => {
+        // If detail modal is open, refresh project assets
+        if (viewingProject.value) {
+          fetchProjectAssets(viewingProject.value.project_id)
+        } else {
+          fetchProjects()
+        }
+      }
+    )
+    .subscribe()
+  
+  // Cleanup on unmount
+  onBeforeUnmount(() => {
+    supabase.removeChannel(realtimeSubscription)
+  })
 })
 </script>
 
@@ -511,14 +720,19 @@ onMounted(() => {
                 </select>
               </div>
               <div class="form-group">
-                <label>Project File (Image/Video/Doc)</label>
+                <label>Project Files (Image/Video/Doc)</label>
                 <div class="file-upload-wrapper">
-                  <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleProjectFileChange" class="file-input" id="createFile" />
-                  <label for="createFile" class="file-upload-label">
+                  <input type="file" multiple accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleProjectFilesChange" class="file-input" id="createFiles" />
+                  <label for="createFiles" class="file-upload-label">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
-                    {{ projectFile ? projectFile.name : 'Choose file' }}
+                    {{ projectFiles.length > 0 ? projectFiles.length + ' file(s) selected' : 'Choose files' }}
                   </label>
-                  <span v-if="projectFilePreview" class="file-preview-badge">📷 Image selected</span>
+                  <div v-if="projectFiles.length > 0" class="file-list">
+                    <div v-for="(f, idx) in projectFiles" :key="idx" class="file-list-item">
+                      <span>{{ f.name }}</span>
+                      <button type="button" class="file-remove-btn" @click="removeNewCreateFile(idx)">✕</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -544,20 +758,27 @@ onMounted(() => {
                 <span class="pill-badge-status" :class="viewingProject.statusClass">{{ viewingProject.status }}</span>
               </div>
               <p class="detail-client">Client: <strong>{{ viewingProject.client }}</strong></p>
+              <!-- Derived status from assets -->
+              <div class="asset-status-summary">
+                <span class="detail-label" style="display:block;margin-bottom:6px;">Project Status (from Assets)</span>
+                <span class="pill-badge-status" :class="derivedProjectStatus.class">{{ derivedProjectStatus.label }}</span>
+              </div>
             </div>
 
-            <!-- Project File Display -->
-            <div v-if="viewingProject.project_url" class="detail-file-section">
-              <span class="detail-label">Project File</span>
-              <div v-if="isImage(viewingProject.project_url)" class="file-preview-image">
-                <img :src="viewingProject.project_url" alt="Project file" @click="openFileInNewTab(viewingProject.project_url)" style="cursor:pointer" />
-              </div>
-              <div v-else-if="isVideo(viewingProject.project_url)" class="file-preview-video">
-                <video :src="viewingProject.project_url" controls style="width:100%;max-height:300px;border-radius:8px;"></video>
-              </div>
-              <div v-else class="file-preview-doc">
-                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#64748b" stroke-width="1.5"><path d="M14 2H6C4.9 2 4 2.9 4 4V20C4 21.1 4.9 22 6 22H18C19.1 22 20 21.1 20 20V8L14 2Z"/><path d="M14 2V8H20"/></svg>
-                <a :href="viewingProject.project_url" target="_blank" class="file-link">{{ getFileName(viewingProject.project_url) }}</a>
+            <!-- Project Files Display -->
+            <div v-if="viewingProject.projects_files && viewingProject.projects_files.length > 0" class="detail-file-section">
+              <span class="detail-label">Project Files ({{ viewingProject.projects_files.length }})</span>
+              <div v-for="(fileUrl, idx) in viewingProject.projects_files" :key="idx" class="file-display-item">
+                <div v-if="isImage(fileUrl)" class="file-preview-image">
+                  <img :src="fileUrl" :alt="'File ' + (idx + 1)" @click="openFileInNewTab(fileUrl)" style="cursor:pointer" />
+                </div>
+                <div v-else-if="isVideo(fileUrl)" class="file-preview-video">
+                  <video :src="fileUrl" controls style="width:100%;max-height:300px;border-radius:8px;"></video>
+                </div>
+                <div v-else class="file-preview-doc">
+                  <span class="file-icon">{{ getFileIcon(fileUrl) }}</span>
+                  <a :href="fileUrl" target="_blank" class="file-link">{{ getFileName(fileUrl) }}</a>
+                </div>
               </div>
             </div>
 
@@ -587,6 +808,23 @@ onMounted(() => {
                 <span class="detail-value">{{ formatDateFull(viewingProject.raw?.created_at) }}</span>
               </div>
             </div>
+            <!-- Assets Section -->
+            <div class="project-assets-section">
+              <span class="detail-label">Assets ({{ projectAssets.length }})</span>
+              <div v-if="projectAssetsLoading" class="assets-loading">Loading assets...</div>
+              <div v-else-if="projectAssets.length === 0" class="assets-empty">No assets in this project yet.</div>
+              <div v-else class="assets-list">
+                <div v-for="asset in projectAssets" :key="asset.asset_id" class="asset-item-row clickable" @click="viewAssetDetail(asset)">
+                  <div class="asset-item-icon">{{ getFileIconForType(asset.file_type) }}</div>
+                  <div class="asset-item-info">
+                    <span class="asset-item-name">{{ asset.asset_name }}</span>
+                    <span class="asset-item-meta">{{ asset.file_name }} · {{ asset.author }}</span>
+                  </div>
+                  <span class="asset-item-status pill-badge-status" :class="getStatusClassFromAssets(asset.status)">{{ asset.status }}</span>
+                </div>
+              </div>
+            </div>
+
             <div class="detail-actions">
               <button class="btn-secondary" @click="showDetailModal = false">Close</button>
               <button class="btn-primary" @click="showDetailModal = false; openEditModal(viewingProject)">Edit Project</button>
@@ -656,14 +894,31 @@ onMounted(() => {
                 </select>
               </div>
               <div class="form-group">
-                <label>Project File (Image/Video/Doc)</label>
+                <label>Project Files (Image/Video/Doc)</label>
+                
+                <!-- Existing files list -->
+                <div v-if="editExistingFiles.length > 0" class="file-list existing-files">
+                  <span class="file-list-label">Current files:</span>
+                  <div v-for="(fileUrl, idx) in editExistingFiles" :key="'exist-'+idx" class="file-list-item">
+                    <span class="file-icon-sm">{{ getFileIcon(fileUrl) }}</span>
+                    <a :href="fileUrl" target="_blank" class="file-link-sm">{{ getFileName(fileUrl) }}</a>
+                    <button type="button" class="file-remove-btn" @click="removeEditExistingFile(idx)">✕</button>
+                  </div>
+                </div>
+
+                <!-- New file upload -->
                 <div class="file-upload-wrapper">
-                  <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleEditProjectFileChange" class="file-input" id="editFile" />
-                  <label for="editFile" class="file-upload-label">
+                  <input type="file" multiple accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleEditProjectFilesChange" class="file-input" id="editFiles" />
+                  <label for="editFiles" class="file-upload-label">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
-                    {{ editProjectFile ? editProjectFile.name : 'Change file' }}
+                    {{ editProjectFiles.length > 0 ? editProjectFiles.length + ' new file(s)' : 'Add more files' }}
                   </label>
-                  <span v-if="editProjectFilePreview" class="file-preview-badge">📎 Current file exists</span>
+                  <div v-if="editProjectFiles.length > 0" class="file-list">
+                    <div v-for="(f, idx) in editProjectFiles" :key="'new-'+idx" class="file-list-item">
+                      <span>{{ f.name }}</span>
+                      <button type="button" class="file-remove-btn" @click="removeNewEditFile(idx)">✕</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -684,7 +939,7 @@ onMounted(() => {
   padding: 32px 40px;
   background-color: #fafbfc;
   min-height: 100vh;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .page-header-box {
@@ -700,6 +955,7 @@ onMounted(() => {
   background-color: #0152cc; color: white;
   border: none; padding: 10px 18px; border-radius: 8px;
   font-size: 13px; font-weight: 600; cursor: pointer;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 .btn-create-project:hover { background-color: #0043aa; }
 
@@ -808,7 +1064,7 @@ onMounted(() => {
   from { opacity: 0; transform: translateY(20px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.detail-card { width: 580px; }
+.detail-card { width: 620px; }
 
 .modal-header {
   display: flex; justify-content: space-between; align-items: center;
@@ -844,7 +1100,26 @@ onMounted(() => {
   transition: all 0.15s; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .file-upload-label:hover { border-color: #0152cc; background: #eff6ff; color: #0152cc; }
-.file-preview-badge { font-size: 11px; color: #10b981; margin-top: 4px; }
+
+/* File list */
+.file-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.file-list.existing-files { margin-bottom: 8px; }
+.file-list-label { font-size: 11px; font-weight: 600; color: #64748b; text-transform: uppercase; }
+.file-list-item {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px; background: #f8fafc; border-radius: 4px;
+  font-size: 12px; color: #334155;
+}
+.file-list-item .file-link-sm {
+  font-size: 12px; color: #0152cc; text-decoration: none; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file-list-item .file-link-sm:hover { text-decoration: underline; }
+.file-icon-sm { font-size: 14px; }
+.file-remove-btn {
+  background: none; border: none; color: #ef4444; cursor: pointer;
+  font-size: 12px; padding: 0 2px; margin-left: auto;
+}
+.file-remove-btn:hover { color: #dc2626; }
 
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
 .btn-cancel {
@@ -870,9 +1145,17 @@ onMounted(() => {
 
 /* File display in detail */
 .detail-file-section { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #f1f5f9; }
-.file-preview-image img { width: 100%; max-height: 300px; object-fit: cover; border-radius: 8px; margin-top: 8px; }
-.file-preview-doc { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 12px; background: #f8fafc; border-radius: 8px; }
-.file-link { font-size: 13px; color: #0152cc; font-weight: 500; text-decoration: none; }
+.detail-file-section .detail-label { margin-bottom: 8px; display: block; }
+.file-display-item { margin-bottom: 12px; }
+.file-display-item:last-child { margin-bottom: 0; }
+.file-preview-image img { width: 100%; max-height: 300px; object-fit: cover; border-radius: 8px; }
+.file-preview-video video { width: 100%; max-height: 300px; border-radius: 8px; }
+.file-preview-doc {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; background: #f8fafc; border-radius: 8px;
+}
+.file-preview-doc .file-icon { font-size: 20px; }
+.file-link { font-size: 13px; color: #0152cc; font-weight: 500; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-link:hover { text-decoration: underline; }
 
 .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
@@ -880,6 +1163,25 @@ onMounted(() => {
 .detail-label { font-size: 11px; font-weight: 600; color: #9ca3af; text-transform: uppercase; letter-spacing: 0.3px; }
 .detail-value { font-size: 14px; color: #334155; margin: 0; }
 .detail-item:first-child { grid-column: span 2; }
+.asset-status-summary { margin-top: 12px; }
+
+/* Assets Section in Detail */
+.project-assets-section { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #f1f5f9; }
+.project-assets-section .detail-label { margin-bottom: 12px; display: block; }
+.assets-loading, .assets-empty { font-size: 13px; color: #94a3b8; padding: 20px; text-align: center; }
+.assets-list { display: flex; flex-direction: column; gap: 8px; }
+.asset-item-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; background: #f8fafc; border-radius: 8px;
+}
+.asset-item-row.clickable { cursor: pointer; }
+.asset-item-row.clickable:hover { background: #eff6ff; }
+.asset-item-icon { font-size: 20px; flex-shrink: 0; }
+.asset-item-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.asset-item-name { font-size: 13px; font-weight: 600; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-item-meta { font-size: 11px; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-item-status { flex-shrink: 0; }
+
 .detail-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 16px; border-top: 1px solid #f1f5f9; }
 
 @media (max-width: 768px) {

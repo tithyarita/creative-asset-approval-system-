@@ -43,6 +43,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/admin/assets/:assetId',
+      name: 'admin-asset-detail',
+      component: () => import('../views/admin/AssetDetailView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/admin/users',
       name: 'admin-users',
       component: () => import('../views/admin/UsersView.vue'),

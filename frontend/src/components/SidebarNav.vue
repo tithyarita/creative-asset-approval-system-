@@ -17,11 +17,11 @@ const mainNavItems = [
     icon: 'users',
     route: '/admin/users',
   },
-  {
-    label: 'Role Management',
-    icon: 'roles',
-    route: '/admin/roles',
-  },
+  // {
+  //   label: 'Role Management',
+  //   icon: 'roles',
+  //   route: '/admin/roles',
+  // },
   {
     label: 'Project Management',
     icon: 'projects',
@@ -32,11 +32,11 @@ const mainNavItems = [
     icon: 'assets',
     route: '/admin/assets',
   },
-  {
-    label: 'Approval Workflow',
-    icon: 'approval',
-    route: '/admin/approval',
-  },
+  // {
+  //   label: 'Approval Workflow',
+  //   icon: 'approval',
+  //   route: '/admin/approval',
+  // },
   {
     label: 'Audit Logs',
     icon: 'audit',
@@ -130,7 +130,7 @@ async function handleLogout() {
   position: sticky;
   top: 0;
   border-right: 1px solid #f0f1f3;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; 
 }
 
 .sidebar-header {

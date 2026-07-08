@@ -232,12 +232,12 @@ async function handleRegister() {
 <style scoped>
 .register-page {
   width: 100vw;
-  height: 91vh;
+  height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  font-family: 'Segoe UI', Inter, -apple-system, sans-serif;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; 
   overflow: hidden;
 }
 
