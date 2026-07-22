@@ -16,11 +16,6 @@ const versionsLoading = ref(false)
 const assetComments = ref([])
 const commentsLoading = ref(false)
 
-// Comment modal
-const showCommentModal = ref(false)
-const newComment = ref('')
-const commentLoading = ref(false)
-
 // Version upload modal
 const showVersionModal = ref(false)
 const versionUploadLoading = ref(false)
@@ -281,8 +276,33 @@ async function uploadNewVersion() {
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    const newVersionNumber = (asset.value.current_version || 1) + 1
+    const currentVersion = asset.value.current_version || 1
+    const newVersionNumber = currentVersion + 1
 
+    // First, preserve the current version in asset_versions if not already there
+    const { data: existingVersions } = await supabase
+      .from('asset_versions')
+      .select('version_number')
+      .eq('asset_id', asset.value.asset_id)
+      .eq('version_number', currentVersion)
+
+    if (!existingVersions || existingVersions.length === 0) {
+      // Save current asset data as the old version record
+      const { error: saveOldError } = await supabase
+        .from('asset_versions')
+        .insert({
+          asset_id: asset.value.asset_id,
+          version_number: currentVersion,
+          uploaded_by: asset.value.uploaded_by,
+          file_name: asset.value.file_name,
+          file_path: asset.value.file_path,
+          file_type: asset.value.file_type,
+          file_size: asset.value.file_size,
+        })
+      if (saveOldError) throw saveOldError
+    }
+
+    // Update the assets table with new version info
     const { error: updateError } = await supabase
       .from('assets')
       .update({
@@ -295,6 +315,7 @@ async function uploadNewVersion() {
       .eq('asset_id', asset.value.asset_id)
     if (updateError) throw updateError
 
+    // Insert the new version record
     const { error: versionError } = await supabase
       .from('asset_versions')
       .insert({
@@ -318,45 +339,7 @@ async function uploadNewVersion() {
   }
 }
 
-// === COMMENTS ===
-function openCommentModal() {
-  newComment.value = ''
-  showCommentModal.value = true
-}
-
-async function submitComment() {
-  if (!newComment.value.trim() || !asset.value) {
-    alert('Please enter a comment.')
-    return
-  }
-  commentLoading.value = true
-  try {
-    const userId = authStore.user?.id
-    if (!userId) throw new Error('User not authenticated')
-
-    const { data, error } = await supabase
-      .from('comments')
-      .insert({
-        asset_id: asset.value.asset_id,
-        project_id: asset.value.project_id,
-        comment_by: userId,
-        comment: newComment.value.trim(),
-      })
-      .select('*, users!comments_comment_by_fkey(name)')
-      .single()
-    if (error) throw error
-
-    showCommentModal.value = false
-    newComment.value = ''
-    await fetchComments(asset.value.asset_id)
-  } catch (err) {
-    console.error('submitComment error', err)
-    alert('Failed to submit comment: ' + (err.message || err))
-  } finally {
-    commentLoading.value = false
-  }
-}
-
+// === COMMENTS (view-only) ===
 async function deleteComment(commentId) {
   try {
     const { error } = await supabase
@@ -471,7 +454,6 @@ onMounted(() => {
           <div class="header-actions">
             <button class="btn-secondary" @click="openFileInNewTab(asset.file_path)">Open File</button>
             <button class="btn-secondary" @click="openVersionModal">New Version</button>
-            <button class="btn-secondary" @click="openCommentModal">Add Comment</button>
             <button v-if="asset.status !== 'Approved'" class="btn-primary-sm" @click="updateStatus('Approved')">Approve</button>
             <button class="btn-danger" @click="confirmDelete">Delete</button>
           </div>
@@ -544,7 +526,6 @@ onMounted(() => {
             <div class="comments-section">
               <div class="section-header">
                 <h3>Comments</h3>
-                <button class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
               </div>
               <div v-if="commentsLoading" class="comments-loading">Loading comments...</div>
               <div v-else-if="assetComments.length === 0" class="comments-empty">No comments yet.</div>
@@ -631,32 +612,6 @@ onMounted(() => {
               </button>
             </div>
           </form>
-        </div>
-      </div>
-
-      <!-- ====== COMMENT MODAL ====== -->
-      <div v-if="showCommentModal && asset" class="modal-overlay" @click.self="showCommentModal = false">
-        <div class="modal-card comment-card">
-          <div class="modal-header">
-            <h2>Add Comment</h2>
-            <button class="modal-close" @click="showCommentModal = false">✕</button>
-          </div>
-          <div class="modal-body-form">
-            <div class="form-group">
-              <label>Asset</label>
-              <div class="comment-asset-info">{{ asset.asset_name }}</div>
-            </div>
-            <div class="form-group">
-              <label>Your Comment <span class="req">*</span></label>
-              <textarea v-model="newComment" rows="4" placeholder="Enter your comment or feedback..." class="comment-textarea"></textarea>
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="btn-cancel" @click="showCommentModal = false">Cancel</button>
-              <button type="button" class="btn-primary" :disabled="commentLoading || !newComment.trim()" @click="submitComment">
-                {{ commentLoading ? 'Submitting...' : 'Submit Comment' }}
-              </button>
-            </div>
-          </div>
         </div>
       </div>
 
@@ -951,22 +906,6 @@ onMounted(() => {
   white-space: pre-wrap;
 }
 
-.btn-add-comment {
-  background: transparent;
-  border: 1px dashed #cbd5e1;
-  border-radius: 6px;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #0152cc;
-  cursor: pointer;
-  transition: all 0.15s;
-}
-.btn-add-comment:hover {
-  border-color: #0152cc;
-  background: #eff6ff;
-}
-
 /* Approval info */
 .approval-info-card {
   display: flex;
@@ -1186,7 +1125,6 @@ onMounted(() => {
 }
 
 .confirm-card { width: 440px; }
-.comment-card { width: 480px; }
 
 .modal-header {
   display: flex;
@@ -1242,18 +1180,6 @@ onMounted(() => {
 }
 .form-group input:focus, .form-group select:focus, .form-group textarea:focus {
   border-color: #0152cc;
-}
-
-.comment-textarea {
-  resize: vertical;
-  min-height: 80px;
-}
-
-.comment-asset-info {
-  font-size: 13px;
-  color: #334155;
-  padding: 6px 0;
-  font-weight: 500;
 }
 
 .file-upload-wrapper { position: relative; }

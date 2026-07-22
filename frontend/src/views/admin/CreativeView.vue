@@ -770,9 +770,9 @@ onMounted(() => {
             <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
               <span class="dot"></span>{{ asset.status }}
             </span>
-            <span v-if="asset.approved_by_name" class="approved-by-badge" title="Approved by {{ asset.approved_by_name }}">
+            <!-- <span v-if="asset.approved_by_name" class="approved-by-badge" title="Approved by {{ asset.approved_by_name }}">
               ✅ {{ asset.approved_by_name }}
-            </span>
+            </span> -->
           </div>
 
           <div class="asset-meta-details">

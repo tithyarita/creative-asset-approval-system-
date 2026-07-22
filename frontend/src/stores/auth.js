@@ -6,6 +6,7 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref(null)
   const session = ref(null)
   const loading = ref(true)
+  const userRole = ref(null)
 
   const isAuthenticated = computed(() => !!user.value)
 
@@ -14,17 +15,82 @@ export const useAuthStore = defineStore('auth', () => {
     const { data: { session: currentSession } } = await supabase.auth.getSession()
     session.value = currentSession
     user.value = currentSession?.user ?? null
+    
+    if (user.value) {
+      await fetchUserRole()
+    }
+    
     loading.value = false
 
     supabase.auth.onAuthStateChange((_event, newSession) => {
       session.value = newSession
       user.value = newSession?.user ?? null
+      if (!newSession) {
+        userRole.value = null
+      }
     })
   }
 
+  async function fetchUserRole() {
+    if (!user.value?.id) {
+      userRole.value = null
+      return
+    }
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('role')
+        .eq('user_id', user.value.id)
+        .single()
+      if (error) throw error
+      userRole.value = data?.role || null
+    } catch (err) {
+      console.error('fetchUserRole error', err)
+      userRole.value = null
+    }
+  }
+
   async function login(email, password) {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password })
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password
+    })
+
     if (error) throw error
+
+    user.value = data.user
+    session.value = data.session
+
+    await fetchUserRole()
+
+    if (data.user) {
+      const { data: profile, error: profileError } = await supabase
+        .from("users")
+        .select("role,name")
+        .eq("user_id", data.user.id)
+        .single()
+
+      if (profileError) {
+        console.error("Profile error:", profileError)
+        return data
+      }
+
+      const { error: auditError } = await supabase
+        .from("audit_logs")
+        .insert({
+          user_id: data.user.id,
+          user_role: profile.role,
+          action: "LOGIN",
+          table_name: "auth",
+          record_id: data.user.id,
+          resource_name: profile.name,
+          description: `${profile.name} logged in`
+        })
+
+      if (auditError) {
+        console.error("Login audit error:", auditError)
+      }
+    }
 
     return data
   }
@@ -55,11 +121,40 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout() {
-    const { error } = await supabase.auth.signOut()
-    if (error) throw error
+    const { data: { user } } = await supabase.auth.getUser()
+
+    if (user) {
+      const { data: profile, error } = await supabase
+        .from("users")
+        .select("role,name")
+        .eq("user_id", user.id)
+        .single()
+
+      if (!error && profile) {
+        const { error: auditError } = await supabase
+          .from("audit_logs")
+          .insert({
+            user_id: user.id,
+            user_role: profile.role,
+            action: "LOGOUT",
+            table_name: "auth",
+            record_id: user.id,
+            resource_name: profile.name,
+            description: `${profile.name} logged out`
+          })
+
+        if (auditError) {
+          console.error(auditError)
+        }
+      }
+    }
+
+    await supabase.auth.signOut()
+
     user.value = null
     session.value = null
+    userRole.value = null
   }
 
-  return { user, session, loading, isAuthenticated, initialize, login, register, logout }
+  return { user, session, loading, isAuthenticated, userRole, fetchUserRole, initialize, login, register, logout }
 })

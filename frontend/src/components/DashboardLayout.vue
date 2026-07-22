@@ -1,12 +1,25 @@
 <script setup>
+import { useRoute } from 'vue-router'
 import SidebarNav from './SidebarNav.vue'
+import CreativeLeadSidebarNav from './CreativeLeadSidebarNav.vue'
+import ServiceSidebarNav from './ServiceSidebarNav.vue'
+import TopNav from './TopNav.vue'
+
+const route = useRoute()
+const isCreativeLeadRoute = route.path.toLowerCase().startsWith('/creativelead')
+const isServiceRoute = route.path.toLowerCase().startsWith('/service')
 </script>
 
 <template>
   <div class="dashboard-layout">
-    <SidebarNav />
+    <CreativeLeadSidebarNav v-if="isCreativeLeadRoute" />
+    <ServiceSidebarNav v-else-if="isServiceRoute" />
+    <SidebarNav v-else />
     <main class="dashboard-main">
-      <slot />
+      <TopNav />
+      <div class="dashboard-content">
+        <slot />
+      </div>
     </main>
   </div>
 </template>
@@ -21,6 +34,11 @@ import SidebarNav from './SidebarNav.vue'
 .dashboard-main {
   flex: 1;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-content {
   padding: 32px;
 }
 </style>

@@ -1,110 +1,281 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import HomeView from '../views/HomeView.vue'
 import { supabase } from '../lib/supabase'
 
+// ==============================
+// Public Routes
+// ==============================
+const publicRoutes = [
+  {
+    path: '/',
+    name: 'home',
+    component: () => import('../views/HomeView.vue'),
+  },
+  {
+    path: '/about',
+    name: 'about',
+    component: () => import('../views/AboutView.vue'),
+  },
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('../views/LoginView.vue'),
+  },
+  {
+    path: '/register',
+    name: 'register',
+    component: () => import('../views/RegisterView.vue'),
+  },
+  {
+    path: '/users',
+    name: 'users',
+    component: () => import('../views/admin/UsersView.vue'),
+    meta: { requiresAuth: true },
+  },
+]
+
+// ==============================
+// Admin Group
+// ==============================
+const adminRoutes = [
+  {
+    path: '/admin/dashboard',
+    name: 'admin-dashboard',
+    component: () => import('../views/admin/DashboardView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/assets',
+    name: 'admin-assets',
+    component: () => import('../views/admin/CreativeView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/assets/:assetId',
+    name: 'admin-asset-detail',
+    component: () => import('../views/admin/AssetDetailView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/users',
+    name: 'admin-users',
+    component: () => import('../views/admin/UsersView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/roles',
+    name: 'admin-roles',
+    component: () => import('../views/admin/DashboardView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/projects',
+    name: 'admin-projects',
+    component: () => import('../views/admin/ProjectView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/approval',
+    name: 'admin-approval',
+    component: () => import('../views/admin/CreativeView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/audit-logs',
+    name: 'admin-audit-logs',
+    component: () => import('../views/admin/AuditlogsView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
+    path: '/admin/settings',
+    name: 'admin-settings',
+    component: () => import('../views/admin/SettingsView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+]
+
+// ==============================
+// Creative Lead Group
+// ==============================
+const creativeLeadRoutes = [
+  {
+    path: '/creativelead/dashboard',
+    name: 'creativelead-dashboard',
+    component: () => import('../views/creativelead/CreativeDashboardView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
+  },
+  {
+    path: '/creativelead/designers',
+    name: 'creativelead-designer',
+    component: () => import('../views/creativelead/DesignerView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
+  },
+  {
+    path: '/creativelead/projects',
+    name: 'creativelead-projects',
+    component: () => import('../views/creativelead/CreativeProjectView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
+  },
+  {
+    path: '/creativelead/assets',
+    name: 'creativelead-assets',
+    component: () => import('../views/creativelead/CreativeLeadView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead' },
+  },
+  {
+    path: '/creativelead/assets/:assetId',
+    name: 'creativelead-asset-detail',
+    component: () => import('../views/creativelead/CreativeAssetDetailView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
+  },
+]
+
+// ==============================
+// Designer Group
+// ==============================
+const designerRoutes = [
+  {
+    path: '/designer/dashboard',
+    name: 'designer-dashboard',
+    component: () => import('../views/designer/designerdashboard.vue'),
+    meta: { requiresAuth: true, role: 'Designer Group' },
+  },
+    {
+    path: '/designer/projects',
+    name: 'designer-projects',
+    component: () => import('../views/designer/DesignerProjectView.vue'),
+    meta: { requiresAuth: true, role: 'Designer Group' },
+  },
+      {
+    path: '/designer/assets',
+    name: 'designer-assets',
+    component: () => import('../views/designer/DesignerCreativeView.vue'),
+    meta: { requiresAuth: true, role: 'Designer Group' },
+  },
+  {
+    path: '/designer/assets/:assetId',
+    name: 'designer-asset-detail',
+    component: () => import('../views/designer/DesignerAssetsDetailView.vue'),
+    meta: { requiresAuth: true, role: 'Designer Group' },
+  },
+  // {
+  //   path: '/designer/projects',
+  //   name: 'designer-projects',
+  //   component: () => import('../views/designer/DesignerProjectView.vue'),
+  //   meta: { requiresAuth: true, role: 'Designer Group' },
+  // },
+]
+
+// ==============================
+// Account Service Group
+// ==============================
+const serviceRoutes = [
+  {
+    path: '/service/dashboard',
+    name: 'service-dashboard',
+    component: () => import('../views/service/Servicedashboard.vue'),
+    meta: { requiresAuth: true, role: 'Account Service Group' },
+  },
+  {
+    path: '/service/approval-projects',
+    name: 'service-approval-projects',
+    component: () => import('../views/service/ApprovalProjectService.vue'),
+    meta: { requiresAuth: true, role: 'Account Service Group' },
+  },
+  {
+    path: '/service/revision-requests',
+    name: 'service-revision-requests',
+    component: () => import('../views/service/RevisionRequestService.vue'),
+    meta: { requiresAuth: true, role: 'Account Service Group' },
+  },
+  {
+    path: '/service/assets/:assetId',
+    name: 'service-asset-detail',
+    component: () => import('../views/service/AssetDetailServiceView.vue'),
+    meta: { requiresAuth: true, role: 'Account Service Group' },
+  },
+]
+
+// ==============================
+// Router
+// ==============================
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
-    {
-      path: '/',
-      name: 'home',
-      component: HomeView,
-    },
-    {
-      path: '/about',
-      name: 'about',
-      component: () => import('../views/AboutView.vue'),
-    },
-    {
-      path: '/register',
-      name: 'register',
-      component: () => import('../views/RegisterView.vue'),
-    },
-    {
-      path: '/login',
-      name: 'login',
-      component: () => import('../views/LoginView.vue'),
-    },
-    {
-      path: '/users',
-      name: 'users',
-      component: () => import('../views/UsersView.vue'),
-    },
-    {
-      path: '/admin/dashboard',
-      name: 'admin-dashboard',
-      component: () => import('../views/admin/DashboardView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/assets',
-      name: 'admin-assets',
-      component: () => import('../views/admin/CreativeView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/assets/:assetId',
-      name: 'admin-asset-detail',
-      component: () => import('../views/admin/AssetDetailView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/users',
-      name: 'admin-users',
-      component: () => import('../views/admin/UsersView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/roles',
-      name: 'admin-roles',
-      component: () => import('../views/admin/DashboardView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/projects',
-      name: 'admin-projects',
-      component: () => import('../views/admin/ProjectView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/approval',
-      name: 'admin-approval',
-      component: () => import('../views/admin/CreativeView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/audit-logs',
-      name: 'admin-audit-logs',
-      component: () => import('../views/admin/DashboardView.vue'),
-      meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin/settings',
-      name: 'admin-settings',
-      component: () => import('../views/admin/DashboardView.vue'),
-      meta: { requiresAuth: true },
-    },
+    ...publicRoutes,
+    ...adminRoutes,
+    ...creativeLeadRoutes,
+    ...designerRoutes,
+    ...serviceRoutes,
   ],
+  scrollBehavior() {
+    // Scroll to top on every page navigation
+    return { top: 0 }
+  },
 })
 
+// ==============================
+// Navigation Guard
+// ==============================
 router.beforeEach(async (to) => {
-  const { data: { session } } = await supabase.auth.getSession()
+  const {
+    data: { session },
+  } = await supabase.auth.getSession()
 
-  // If authenticated and going to home, send them straight to the users page
-  if (to.name === 'home' && session) {
-    return { name: 'users' }
-  }
-  // Protect admin routes
-  if (to.path.startsWith('/admin') && !session) {
-    return { name: 'login' }
-  }
-  // Redirect away from login/register if already logged in
-  if ((to.name === 'login' || to.name === 'register') && session) {
-    return { name: 'users' }
-  }
-  // Require auth for protected routes
   if (to.meta.requiresAuth && !session) {
     return { name: 'login' }
+  }
+
+  // Role-based access control
+  if (to.meta.requiresAuth && session && to.meta.role) {
+    // Fetch the user's role from public.users
+    const { data: userData, error } = await supabase
+      .from('users')
+      .select('role')
+      .eq('user_id', session.user.id)
+      .single()
+
+    if (error || !userData) {
+      return { name: 'login' }
+    }
+
+    const userRole = userData.role
+    const routeRoleGroup = to.meta.role
+
+    // Determine which role is allowed for this route group
+    let allowed = false
+    switch (routeRoleGroup) {
+      case 'Admin Group':
+        allowed = userRole === 'Admin'
+        break
+      case 'Creative Lead Group':
+        allowed = userRole === 'Creative Lead'
+        break
+      case 'Designer Group':
+        allowed = userRole === 'Designer'
+        break
+      case 'Account Service Group':
+        allowed = userRole === 'Account Service' || userRole === 'Service'
+        break
+      default:
+        allowed = true
+    }
+
+    if (!allowed) {
+      // Redirect to the user's own dashboard based on role
+      switch (userRole) {
+        case 'Admin':
+          return { name: 'admin-dashboard' }
+        case 'Creative Lead':
+          return { name: 'creativelead-dashboard' }
+        case 'Designer':
+          return { name: 'designer-dashboard' }
+        case 'Account Service':
+        case 'Service':
+          return { name: 'service-dashboard' }
+        default:
+          return { name: 'login' }
+      }
+    }
   }
 })
 

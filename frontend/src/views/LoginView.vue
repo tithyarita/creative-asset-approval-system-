@@ -142,6 +142,22 @@ function validateForm() {
   return isValid
 }
 
+function getDashboardRoute(role) {
+  switch (role) {
+    case 'Admin':
+      return '/admin/dashboard'
+    case 'Creative Lead':
+      return '/creativelead/dashboard'
+    case 'Designer':
+      return '/designer/dashboard'
+    case 'Account Service':
+    case 'Service':
+      return '/service/dashboard'
+    default:
+      return '/admin/dashboard'
+  }
+}
+
 async function handleLogin() {
   if (!validateForm()) return
 
@@ -150,7 +166,8 @@ async function handleLogin() {
 
   try {
     await authStore.login(form.email, form.password)
-    router.push('/admin/dashboard')
+    const role = authStore.userRole
+    router.push(getDashboardRoute(role))
   } catch (error) {
     console.error('Login error:', error)
     loginError.value = error.message || 'Invalid email or password'

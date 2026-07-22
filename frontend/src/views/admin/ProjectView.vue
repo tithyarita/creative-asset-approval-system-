@@ -10,6 +10,8 @@ const projects = ref([])
 const searchQuery = ref('')
 const loading = ref(false)
 const usersList = ref([])
+const creativeLeadsList = ref([])
+const designersList = ref([])
 
 // Modal states
 const showCreateModal = ref(false)
@@ -34,8 +36,8 @@ const statsCards = computed(() => [
     icon: 'active' 
   },
   { 
-    label: 'Planning', 
-    value: projects.value.filter(p => p.status === 'Planning').length.toString().padStart(1, '0'), 
+    label: 'Pending',
+    value: projects.value.filter(p => p.status === 'Pending').length.toString().padStart(1, '0'), 
     icon: 'review' 
   },
   { 
@@ -59,7 +61,7 @@ const newProject = ref({
   description: '',
   manager_lead_name: '',
   designer_name: '',
-  status: 'Planning',
+  status: 'Pending',
   start_date: '',
   end_date: '',
 })
@@ -70,7 +72,7 @@ const editForm = ref({
   description: '',
   manager_lead_name: '',
   designer_name: '',
-  status: 'Planning',
+  status: 'Pending',
   start_date: '',
   end_date: '',
 })
@@ -94,6 +96,8 @@ async function fetchUsers() {
       .order('name', { ascending: true })
     if (error) throw error
     usersList.value = data || []
+    creativeLeadsList.value = (data || []).filter(u => u.role === 'Creative Lead')
+    designersList.value = (data || []).filter(u => u.role === 'Designer')
   } catch (err) {
     console.error('fetchUsers error', err)
   }
@@ -124,12 +128,12 @@ async function fetchProjects() {
         name: p.project_name || '',
         client: p.client_name || '',
         description: p.description || '',
-        status: p.status || 'Planning',
+        status: p.status || 'Pending',
         statusClass: getStatusClass(p.status),
         dueDate: p.end_date ? formatDate(p.end_date) : 'No Due Date',
         startDate: p.start_date || null,
         endDate: p.end_date || null,
-        progress: 0,
+        progress: getProgressFromStatus(p.status),
         barColor: getStatusColor(p.status),
         manager: p.manager_lead_name || 'Unassigned',
         designer: p.designer_name || '',
@@ -147,26 +151,29 @@ async function fetchProjects() {
 
 function getStatusClass(status) {
   const map = {
-    'Planning': 'planning',
+    'Pending': 'pending',
     'In Progress': 'progress',
-    'Review Required': 'review',
-    'Urgent Attention': 'urgent',
     'Completed': 'completed',
-    'On Hold': 'planning',
   }
-  return map[status] || 'planning'
+  return map[status] || 'pending'
 }
 
 function getStatusColor(status) {
   const map = {
-    'Planning': '#475569',
-    'In Progress': '#0152cc',
-    'Review Required': '#854d0e',
-    'Urgent Attention': '#ef4444',
+    'Pending': '#6b7280',
+    'In Progress': '#3b82f6',
     'Completed': '#10b981',
-    'On Hold': '#64748b',
   }
-  return map[status] || '#475569'
+  return map[status] || '#6b7280'
+}
+
+function getProgressFromStatus(status) {
+  const map = {
+    'Pending': 0,
+    'In Progress': 50,
+    'Completed': 100,
+  }
+  return map[status] || 0
 }
 
 function formatDate(dateStr) {
@@ -290,11 +297,25 @@ async function createProject() {
   if (!newProject.value.project_name.trim()) return
   loading.value = true
   try {
+    // Look up the creative lead's user_id
+    let creativeLeadId = null
+    if (newProject.value.manager_lead_name) {
+      const { data: leadUser } = await supabase
+        .from('users')
+        .select('user_id')
+        .eq('name', newProject.value.manager_lead_name)
+        .single()
+      if (leadUser) {
+        creativeLeadId = leadUser.user_id
+      }
+    }
+
     const payload = {
       project_name: newProject.value.project_name,
       client_name: newProject.value.client_name || 'Internal Client',
       description: newProject.value.description || null,
       manager_lead_name: newProject.value.manager_lead_name || null,
+      creative_lead_id: creativeLeadId,
       designer_name: newProject.value.designer_name || null,
       status: newProject.value.status || 'Planning',
       start_date: newProject.value.start_date || null,
@@ -382,10 +403,18 @@ async function syncProjectStatusFromAssets(projectId) {
     
     const derived = getDerivedProjectStatusFromAssets(assets || [])
     
+    // Build update payload
+    const updatePayload = { status: derived.label }
+    
+    // If status is becoming "Completed", set the completed_date
+    if (derived.label === 'Completed') {
+      updatePayload.completed_date = new Date().toISOString()
+    }
+    
     // Update the project status in the database if it's different
     const { error: updateError } = await supabase
       .from('projects')
-      .update({ status: derived.label })
+      .update(updatePayload)
       .eq('project_id', projectId)
     if (updateError) throw updateError
     
@@ -470,15 +499,35 @@ async function updateProject() {
   loading.value = true
   try {
     const projectId = editingProject.value.project_id || editingProject.value.id
+
+    // Look up the creative lead's user_id
+    let creativeLeadId = null
+    if (editForm.value.manager_lead_name) {
+      const { data: leadUser } = await supabase
+        .from('users')
+        .select('user_id')
+        .eq('name', editForm.value.manager_lead_name)
+        .single()
+      if (leadUser) {
+        creativeLeadId = leadUser.user_id
+      }
+    }
+
     const payload = {
       project_name: editForm.value.project_name,
       client_name: editForm.value.client_name,
       description: editForm.value.description || null,
       manager_lead_name: editForm.value.manager_lead_name || null,
+      creative_lead_id: creativeLeadId,
       designer_name: editForm.value.designer_name || null,
       status: editForm.value.status,
       start_date: editForm.value.start_date || null,
       end_date: editForm.value.end_date || null,
+    }
+
+    // If status is being set to "Completed", set the completed_date
+    if (editForm.value.status === 'Completed') {
+      payload.completed_date = new Date().toISOString()
     }
 
     // Upload new files if selected
@@ -509,6 +558,30 @@ async function deleteProject(proj) {
   loading.value = true
   try {
     const projectId = proj.project_id || proj.id
+    
+    // First, delete all related comments for assets in this project
+    const { data: projectAssets } = await supabase
+      .from('assets')
+      .select('asset_id')
+      .eq('project_id', projectId)
+    
+    if (projectAssets && projectAssets.length > 0) {
+      const assetIds = projectAssets.map(a => a.asset_id)
+      
+      // Delete comments for these assets
+      await supabase.from('comments').delete().in('asset_id', assetIds)
+      
+      // Delete asset_versions for these assets
+      await supabase.from('asset_versions').delete().in('asset_id', assetIds)
+      
+      // Delete the assets themselves
+      await supabase.from('assets').delete().in('asset_id', assetIds)
+    }
+    
+    // Delete any remaining comments directly referencing the project
+    await supabase.from('comments').delete().eq('project_id', projectId)
+    
+    // Finally, delete the project itself
     const { error } = await supabase.from('projects').delete().eq('project_id', projectId)
     if (error) throw error
     await fetchProjects()
@@ -606,17 +679,17 @@ onMounted(() => {
       <!-- Project Grid -->
       <div v-else class="projects-masonry-grid">
         
-        <div v-for="proj in filteredProjects" :key="proj.id" class="project-board-card">
+        <div v-for="proj in filteredProjects" :key="proj.id" class="project-board-card" @click="openDetailModal(proj)" style="cursor: pointer;">
           <div class="card-top-row">
             <span class="pill-badge-status" :class="proj.statusClass">{{ proj.status }}</span>
             <div class="card-actions-top">
-              <button class="icon-btn view-btn" title="View Details" @click="openDetailModal(proj)">
+              <button class="icon-btn view-btn" title="View Details" @click.stop="openDetailModal(proj)">
                 <svg viewBox="0 0 24 24" width="15" height="15"><path d="M1 12S4 4 12 4S23 12 23 12S20 20 12 20S1 12 1 12Z" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
               </button>
-              <button class="icon-btn edit-btn" title="Edit" @click="openEditModal(proj)">
+              <button class="icon-btn edit-btn" title="Edit" @click.stop="openEditModal(proj)">
                 <svg viewBox="0 0 24 24" width="15" height="15"><path d="M11 4H4C3.46957 4 2.96086 4.21071 2.58579 4.58579C2.21071 4.96086 2 5.46957 2 6V20C2 20.5304 2.21071 21.0391 2.58579 21.4142C2.96086 21.7893 3.46957 22 4 22H18C18.5304 22 19.0391 21.7893 19.4142 21.4142C19.7893 21.0391 20 20.5304 20 20V13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M18.5 2.5C18.8978 2.10217 19.4374 1.87868 20 1.87868C20.5626 1.87868 21.1022 2.10217 21.5 2.5C21.8978 2.89782 22.1213 3.43739 22.1213 4C22.1213 4.56261 21.8978 5.10217 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
               </button>
-              <button class="icon-btn delete-btn" title="Delete" @click="deleteProject(proj)">
+              <button class="icon-btn delete-btn" title="Delete" @click.stop="deleteProject(proj)">
                 <svg viewBox="0 0 24 24" width="15" height="15"><path d="M3 6H21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M19 6V20C19 21 18 22 17 22H7C6 22 5 21 5 20V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 6V4C8 3 9 2 10 2H14C15 2 16 3 16 4V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
               </button>
             </div>
@@ -628,7 +701,7 @@ onMounted(() => {
 
           <div class="card-meta-mid-row">
             <div class="meta-chip">
-              <span class="meta-label">Manager</span>
+              <span class="meta-label">Creative Lead</span>
               <span class="meta-value">{{ proj.manager }}</span>
             </div>
             <div class="meta-chip right">
@@ -640,7 +713,7 @@ onMounted(() => {
           <div class="progress-section-container">
             <div class="progress-header-labels">
               <span>Project Progress</span>
-              <span>{{ proj.progress }}%</span>
+              <span :style="{ color: proj.barColor, fontWeight: 700 }">{{ proj.progress }}%</span>
             </div>
             <div class="progress-track-line">
               <div class="progress-fill-line" :style="{ width: proj.progress + '%', backgroundColor: proj.barColor }"></div>
@@ -685,38 +758,29 @@ onMounted(() => {
               <div class="form-group">
                 <label>Status</label>
                 <select v-model="newProject.status">
-                  <option value="Planning">Planning</option>
+                  <option value="Pending">Pending</option>
                   <option value="In Progress">In Progress</option>
-                  <option value="Review Required">Review Required</option>
-                  <option value="Urgent Attention">Urgent Attention</option>
                   <option value="Completed">Completed</option>
-                  <option value="On Hold">On Hold</option>
                 </select>
               </div>
               <div class="form-group">
-                <label>Manager Lead</label>
+                <label>Creative Lead</label>
                 <select v-model="newProject.manager_lead_name">
                   <option value="">-- Select --</option>
-                  <option v-for="u in usersList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
+                  <option v-for="u in creativeLeadsList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
                 </select>
               </div>
             </div>
-            <div class="form-row">
-              <div class="form-group">
-                <label>Start Date</label>
-                <input v-model="newProject.start_date" type="date" />
-              </div>
-              <div class="form-group">
-                <label>End Date</label>
-                <input v-model="newProject.end_date" type="date" />
-              </div>
+            <div class="form-group" style="max-width: 280px;">
+              <label>Start Date</label>
+              <input v-model="newProject.start_date" type="date" />
             </div>
             <div class="form-row">
               <div class="form-group">
                 <label>Assign Designer</label>
                 <select v-model="newProject.designer_name">
                   <option value="">-- Select --</option>
-                  <option v-for="u in usersList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
+                  <option v-for="u in designersList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
                 </select>
               </div>
               <div class="form-group">
@@ -859,19 +923,16 @@ onMounted(() => {
               <div class="form-group">
                 <label>Status</label>
                 <select v-model="editForm.status">
-                  <option value="Planning">Planning</option>
+                  <option value="Pending">Pending</option>
                   <option value="In Progress">In Progress</option>
-                  <option value="Review Required">Review Required</option>
-                  <option value="Urgent Attention">Urgent Attention</option>
                   <option value="Completed">Completed</option>
-                  <option value="On Hold">On Hold</option>
                 </select>
               </div>
               <div class="form-group">
                 <label>Manager Lead</label>
                 <select v-model="editForm.manager_lead_name">
                   <option value="">-- Select --</option>
-                  <option v-for="u in usersList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
+                  <option v-for="u in creativeLeadsList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
                 </select>
               </div>
             </div>
@@ -890,7 +951,7 @@ onMounted(() => {
                 <label>Assign Designer</label>
                 <select v-model="editForm.designer_name">
                   <option value="">-- Select --</option>
-                  <option v-for="u in usersList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
+                  <option v-for="u in designersList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
                 </select>
               </div>
               <div class="form-group">
@@ -955,7 +1016,7 @@ onMounted(() => {
   background-color: #0152cc; color: white;
   border: none; padding: 10px 18px; border-radius: 8px;
   font-size: 13px; font-weight: 600; cursor: pointer;
-  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; 
 }
 .btn-create-project:hover { background-color: #0043aa; }
 
@@ -998,10 +1059,8 @@ onMounted(() => {
 .card-top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 
 .pill-badge-status { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 12px; }
-.pill-badge-status.progress { background-color: #eff6ff; color: #0152cc; }
-.pill-badge-status.review { background-color: #fef9c3; color: #854d0e; }
-.pill-badge-status.planning { background-color: #f1f5f9; color: #475569; }
-.pill-badge-status.urgent { background-color: #fef2f2; color: #ef4444; }
+.pill-badge-status.pending { background-color: #f1f5f9; color: #6b7280; }
+.pill-badge-status.progress { background-color: #eff6ff; color: #3b82f6; }
 .pill-badge-status.completed { background-color: #f0fdf4; color: #10b981; }
 
 .card-actions-top { display: flex; gap: 4px; }
