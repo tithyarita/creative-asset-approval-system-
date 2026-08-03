@@ -166,6 +166,24 @@ const designerRoutes = [
 ]
 
 // ==============================
+// Profile & Notifications (for all authenticated users)
+// ==============================
+const profileRoutes = [
+  {
+    path: '/profile',
+    name: 'profile',
+    component: () => import('../views/ProfileView.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/notifications',
+    name: 'notifications',
+    component: () => import('../views/NotificationsView.vue'),
+    meta: { requiresAuth: true },
+  },
+]
+
+// ==============================
 // Account Service Group
 // ==============================
 const serviceRoutes = [
@@ -205,6 +223,7 @@ const router = createRouter({
     ...adminRoutes,
     ...creativeLeadRoutes,
     ...designerRoutes,
+    ...profileRoutes,
     ...serviceRoutes,
   ],
   scrollBehavior() {

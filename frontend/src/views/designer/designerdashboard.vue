@@ -131,7 +131,7 @@ async function fetchData() {
         name: p.project_name || '',
         client: p.client_name || '',
         status: p.status || 'Planning',
-        dueDate: earliestTaskDue ? formatDate(earliestTaskDue) : (p.end_date ? formatDate(p.end_date) : 'No Due Date'),
+        dueDate: earliestTaskDue ? formatDate(earliestTaskDue) : 'No Due Date',
         tasks: tasksByProject[pid] || [],
         assetsCount: assetCountMap[pid] || 0,
       }

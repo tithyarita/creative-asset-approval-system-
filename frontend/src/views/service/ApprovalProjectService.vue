@@ -289,7 +289,6 @@ async function exportProjectReport(project) {
   }
 
   addField('Start Date', formatDateFull(project.raw.start_date))
-  addField('End Date', formatDateFull(project.raw.end_date))
   addField('Created At', formatDateFull(project.raw.created_at))
 
   // Check if we need a new page
@@ -490,10 +489,6 @@ onMounted(() => {
               <div class="detail-item">
                 <span class="detail-label">Start Date</span>
                 <span class="detail-value">{{ formatDateFull(viewingProject.raw.start_date) }}</span>
-              </div>
-              <div class="detail-item">
-                <span class="detail-label">End Date</span>
-                <span class="detail-value">{{ formatDateFull(viewingProject.raw.end_date) }}</span>
               </div>
               <div class="detail-item">
                 <span class="detail-label">Created</span>

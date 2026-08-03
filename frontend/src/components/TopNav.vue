@@ -1,8 +1,10 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { supabase } from '../lib/supabase'
 
+const router = useRouter()
 const auth = useAuthStore()
 const profile = ref(null)
 
@@ -78,7 +80,7 @@ watch(
 	<header class="topnav">
 		<div class="topnav-spacer"></div>
 		<div class="topnav-actions">
-			<button class="icon-btn" aria-label="Notifications">
+			<button class="icon-btn" aria-label="Notifications" @click="router.push({ name: 'notifications' })">
 				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
 					<path d="M15 17H9m6-10a6 6 0 1 0-12 0v5l-1 2h16l-1-2V7" stroke-linecap="round" stroke-linejoin="round"/>
 				</svg>
@@ -91,7 +93,7 @@ watch(
 				</svg>
 			</button>
 
-			<div class="user-pill" title="Account">
+			<div class="user-pill" title="My Profile" @click="router.push({ name: 'profile' })">
 				<div class="user-info">
 					<div class="user-name">{{ userName }}</div>
 					<div class="user-role">{{ userRole }}</div>

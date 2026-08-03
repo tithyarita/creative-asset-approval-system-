@@ -396,9 +396,8 @@ async function fetchRecentProjects() {
         designer: p.designer_name || '',
         teamMembers: teamMembers,
         teamCount: teamMembers.length || 1,
-        dueDate: p.end_date ? formatProjectDate(p.end_date) : 'No Due Date',
+        dueDate: 'No Due Date',
         startDate: p.start_date || null,
-        endDate: p.end_date || null,
         assets: '—',
         progress: p.status === 'Completed' ? 100 : p.status === 'Planning' ? 15 : 50,
       }
@@ -454,7 +453,6 @@ const newProject = ref({
   designer_name: '',
   status: 'Pending',
   start_date: '',
-  end_date: '',
 })
 
 async function fetchUsersForModal() {
@@ -518,7 +516,7 @@ function openCreateModal() {
   newProject.value = {
     project_name: '', client_name: '', description: '',
     manager_lead_name: '', designer_name: '',
-    status: 'Pending', start_date: '', end_date: '',
+    status: 'Pending', start_date: '',
   }
   projectFiles.value = []
   projectFilePreviews.value = []
@@ -551,7 +549,6 @@ async function createProject() {
       designer_name: newProject.value.designer_name || null,
       status: newProject.value.status || 'Pending',
       start_date: newProject.value.start_date || null,
-      end_date: newProject.value.end_date || null,
     }
 
     // Insert the project and get back the id

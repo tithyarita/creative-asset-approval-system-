@@ -70,14 +70,6 @@ const statsCards = computed(() => [
     value: projects.value.filter(p => p.status === 'Completed').length.toString().padStart(1, '0'), 
     icon: 'approved' 
   },
-  { 
-    label: 'Overdue Tasks', 
-    value: projects.value.filter(p => {
-      if (!p.endDate || p.status === 'Completed') return false
-      return new Date(p.endDate) < new Date()
-    }).length.toString().padStart(1, '0'), 
-    icon: 'overdue' 
-  }
 ])
 
 // ===== TASK MANAGEMENT STATE =====
@@ -103,7 +95,6 @@ const newProject = ref({
   designer_name: '',
   status: 'Planning',
   start_date: '',
-  end_date: '',
 })
 
 const editForm = ref({
@@ -114,7 +105,6 @@ const editForm = ref({
   designer_name: '',
   status: 'Planning',
   start_date: '',
-  end_date: '',
 })
 
 // Filter
@@ -201,9 +191,7 @@ async function fetchProjects() {
         description: p.description || '',
         status: p.status || 'Planning',
         statusClass: getStatusClass(p.status),
-        dueDate: earliestTaskDue ? formatDate(earliestTaskDue) : (p.end_date ? formatDate(p.end_date) : 'No Due Date'),
         startDate: p.start_date || null,
-        endDate: p.end_date || null,
         progress: getProgressFromStatus(p.status),
         barColor: getStatusColor(p.status),
         manager: p.manager_lead_name || 'Unassigned',
@@ -357,7 +345,7 @@ function openCreateModal() {
   newProject.value = {
     project_name: '', client_name: '', description: '',
     manager_lead_name: '', designer_name: '',
-    status: 'Planning', start_date: '', end_date: '',
+    status: 'Planning', start_date: '',
   }
   projectFiles.value = []
   projectFilePreviews.value = []
@@ -379,7 +367,6 @@ async function createProject() {
       designer_name: newProject.value.designer_name || null,
       status: newProject.value.status || 'Planning',
       start_date: newProject.value.start_date || null,
-      end_date: newProject.value.end_date || null,
     }
     const { data: inserted, error } = await supabase
       .from('projects')
@@ -433,7 +420,7 @@ function getStatusClassFromAssets(status) {
 
 // Derive project status from assets table statuses
 function getDerivedProjectStatusFromAssets(assets) {
-  if (!assets || assets.length === 0) return { label: 'Planning', class: 'planning' }
+  if (!assets || assets.length === 0) return { label: 'Pending', class: 'planning' }
   
   const statuses = assets.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
@@ -443,7 +430,7 @@ function getDerivedProjectStatusFromAssets(assets) {
   if (allApproved) return { label: 'Completed', class: 'completed' }
   if (anyRevision) return { label: 'In Progress', class: 'progress' }
   if (anyPending) return { label: 'In Progress', class: 'progress' }
-  return { label: 'Planning', class: 'planning' }
+  return { label: 'Pending', class: 'planning' }
 }
 
 const derivedProjectStatus = computed(() => {
@@ -666,7 +653,6 @@ function openEditModal(proj) {
     designer_name: proj.designer || '',
     status: proj.status,
     start_date: proj.startDate || '',
-    end_date: proj.endDate || '',
   }
   editProjectFiles.value = []
   editProjectFilePreviews.value = []
@@ -687,7 +673,6 @@ async function updateProject() {
       designer_name: editForm.value.designer_name || null,
       status: editForm.value.status,
       start_date: editForm.value.start_date || null,
-      end_date: editForm.value.end_date || null,
     }
 
     // If status is being set to "Completed", set the completed_date
@@ -1151,10 +1136,6 @@ onMounted(() => {
               <span class="meta-label">Creative Lead</span>
               <span class="meta-value">{{ proj.manager }}</span>
             </div>
-            <div class="meta-chip right">
-              <span class="meta-label">Due Date</span>
-              <span class="meta-value" :class="{ 'text-danger': proj.statusClass === 'urgent' }">{{ proj.dueDate }}</span>
-            </div>
           </div>
 
           <div class="progress-section-container">
@@ -1216,10 +1197,6 @@ onMounted(() => {
               <div class="form-group">
                 <label>Start Date</label>
                 <input v-model="newProject.start_date" type="date" />
-              </div>
-              <div class="form-group">
-                <label>Completed Date</label>
-                <input v-model="newProject.end_date" type="date" />
               </div>
             </div>
 
@@ -1317,7 +1294,7 @@ onMounted(() => {
                   {{ formatDateFull(viewingProject.raw.completed_date) }}
                 </span>
                 <span class="detail-value" v-else>
-                  {{ viewingProject.endDate ? formatDateFull(viewingProject.endDate) : 'Not yet completed' }}
+                  Not yet completed
                 </span>
               </div>
             </div>
@@ -1492,10 +1469,6 @@ onMounted(() => {
               <div class="form-group">
                 <label>Start Date</label>
                 <input v-model="editForm.start_date" type="date" />
-              </div>
-              <div class="form-group">
-                <label>Due date</label>
-                <input v-model="editForm.end_date" type="date" />
               </div>
             </div>
             <div class="form-row">

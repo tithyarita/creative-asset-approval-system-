@@ -6,6 +6,81 @@ import { supabase } from '../../lib/supabase'
 // ── State ────────────────────────────────────────────────────────────
 const allLogs = ref([])
 const loading = ref(false)
+const selectedLog = ref(null)
+const relatedVersion = ref(null)
+const uploaderName = ref('—')
+const oldUploaderName = ref('—')
+const userMap = ref({})
+
+const assetDetails = computed(() => {
+  if (!selectedLog.value) return null
+  
+  const log = selectedLog.value
+  const isUpdate = log.action === 'UPDATE'
+  const isDelete = log.action === 'DELETE'
+  
+  const getVal = (payload, field) => {
+    if (!payload) return null
+    return payload[field]
+  }
+
+  const formatVersion = (ver) => {
+    if (ver === undefined || ver === null) return null
+    return `v${ver}`
+  }
+
+  const formatSizeVal = (size) => {
+    return formatFileSize(size)
+  }
+
+  const formatTypeVal = (type) => {
+    return formatFileType(type)
+  }
+
+  if (isUpdate) {
+    return {
+      assetName: {
+        before: getVal(log.old_data, 'asset_name') || log.resource || '—',
+        after: getVal(log.new_data, 'asset_name') || log.resource || '—'
+      },
+      fileName: {
+        before: getVal(log.old_data, 'file_name') || '—',
+        after: getVal(log.new_data, 'file_name') || '—'
+      },
+      version: {
+        before: formatVersion(getVal(log.old_data, 'current_version') || getVal(log.old_data, 'version_number')) || '—',
+        after: formatVersion(getVal(log.new_data, 'current_version') || getVal(log.new_data, 'version_number')) || '—'
+      },
+      fileType: {
+        before: formatTypeVal(getVal(log.old_data, 'file_type')),
+        after: formatTypeVal(getVal(log.new_data, 'file_type'))
+      },
+      fileSize: {
+        before: formatSizeVal(getVal(log.old_data, 'file_size')),
+        after: formatSizeVal(getVal(log.new_data, 'file_size'))
+      }
+    }
+  } else if (isDelete) {
+    const data = log.old_data || {}
+    return {
+      assetName: getVal(data, 'asset_name') || log.resource || '—',
+      fileName: getVal(data, 'file_name') || '—',
+      version: formatVersion(getVal(data, 'current_version') || getVal(data, 'version_number')) || '—',
+      fileType: formatTypeVal(getVal(data, 'file_type')),
+      fileSize: formatSizeVal(getVal(data, 'file_size'))
+    }
+  } else {
+    // CREATE or UPLOAD
+    const data = log.new_data || {}
+    return {
+      assetName: getVal(data, 'asset_name') || log.resource || '—',
+      fileName: getVal(data, 'file_name') || '—',
+      version: formatVersion(getVal(data, 'current_version') || getVal(data, 'version_number')) || '—',
+      fileType: formatTypeVal(getVal(data, 'file_type')),
+      fileSize: formatSizeVal(getVal(data, 'file_size'))
+    }
+  }
+})
 
 // ── Filters ────────────────────────────────────────────────────────
 const searchQuery = ref('')
@@ -14,31 +89,97 @@ const dateRange = ref('7d')
 const currentPage = ref(1)
 const rowsPerPage = ref(10)
 
+async function fetchUsers() {
+  try {
+    const { data } = await supabase
+      .from('users')
+      .select('user_id, name')
+    if (data) {
+      const map = {}
+      data.forEach(u => {
+        map[u.user_id] = u.name
+      })
+      userMap.value = map
+    }
+  } catch (err) {
+    console.error('Error fetching users map:', err)
+  }
+}
+
 // ── Fetch Audit Logs from Database ──────────────────────────────────
 async function fetchAuditLogs() {
   loading.value = true
   try {
     const { data, error } = await supabase
       .from('audit_logs')
-      .select('*')
+      .select(`
+        *,
+        actor:user_id (
+          name
+        )
+      `)
       .order('created_at', { ascending: false })
     if (error) throw error
-    allLogs.value = (data || []).map(log => ({
-      id: log.audit_id,
-      timestamp: log.created_at,
-      user: {
-        name: log.resource_name || 'System',
-        initials: getInitials(log.resource_name || 'System'),
-        role: log.user_role || 'User'
-      },
-      action: log.action,
-      actionLabel: log.action === 'LOGIN' ? 'Logged In' : log.action === 'LOGOUT' ? 'Logged Out' : log.action,
-      resource: log.resource_name || log.table_name,
-      resourceType: log.table_name || 'system',
-      detail: log.description || '',
-      ip: '—',
-      status: 'success',
-    }))
+    allLogs.value = (data || [])
+      .map(log => {
+        const payload = log.new_data || log.old_data
+        const realUserId = payload?.uploaded_by || payload?.comment_by || payload?.user_id || log.user_id
+        const actorName = userMap.value[realUserId] || log.actor?.name || 'System'
+        const normAction = log.action ? log.action.toUpperCase() : ''
+        
+        // Map human-friendly action labels
+        const actionLabelMap = {
+          CREATE: log.table_name === 'asset_versions' ? 'Uploaded Version' : 'Created',
+          UPDATE: 'Updated',
+          DELETE: 'Deleted',
+          LOGIN: 'Logged In',
+          LOGOUT: 'Logged Out',
+          APPROVE: 'Approved',
+          REJECT: 'Rejected',
+          UPLOAD: 'Uploaded',
+          COMMENT: 'Commented'
+        }
+        
+        return {
+          id: log.audit_id,
+          timestamp: log.created_at,
+          recordId: log.record_id,
+          user: {
+            name: actorName,
+            initials: getInitials(actorName),
+            role: log.user_role
+          },
+          action: normAction,
+          actionLabel: actionLabelMap[normAction] || normAction,
+          resource: log.resource_name || log.table_name,
+          resourceType: log.table_name || 'system',
+          detail: log.description || '',
+          description: log.description || '',
+          tableName: log.table_name,
+          ip: '—',
+          new_data: log.new_data,
+          old_data: log.old_data
+        }
+      })
+      .filter(log => {
+        if (log.tableName === 'asset_versions') {
+          // Avoid duplicate entries for version 1 since it's logged under the assets table
+          let versionNum = null
+          const dataObj = log.new_data || log.old_data
+          if (dataObj) {
+            if (typeof dataObj === 'string') {
+              try {
+                const parsed = JSON.parse(dataObj)
+                versionNum = parsed.version_number
+              } catch (e) {}
+            } else {
+              versionNum = dataObj.version_number
+            }
+          }
+          return versionNum && parseInt(versionNum) > 1
+        }
+        return true
+      })
   } catch (err) {
     console.error('fetchAuditLogs error', err)
     allLogs.value = []
@@ -50,9 +191,10 @@ async function fetchAuditLogs() {
 // ── Computed ───────────────────────────────────────────────────────
 const actionOptions = [
   { value: 'all', label: 'All Actions' },
-  { value: 'CREATE', label: 'Creations' },
-  { value: 'UPDATE', label: 'Updates' },
+  { value: 'CREATE', label: 'Creations & Uploads' },
+  { value: 'UPDATE', label: 'Updates & Reviews' },
   { value: 'DELETE', label: 'Deletions' },
+  { value: 'COMMENT', label: 'Comments' },
   { value: 'LOGIN', label: 'Logins' },
   { value: 'LOGOUT', label: 'Logouts' },
 ]
@@ -70,7 +212,13 @@ const filteredLogs = computed(() => {
 
   // Action filter
   if (actionFilter.value !== 'all') {
-    logs = logs.filter(l => l.action === actionFilter.value)
+    if (actionFilter.value === 'CREATE') {
+      logs = logs.filter(l => ['CREATE', 'UPLOAD'].includes(l.action))
+    } else if (actionFilter.value === 'UPDATE') {
+      logs = logs.filter(l => ['UPDATE', 'APPROVE', 'REJECT'].includes(l.action))
+    } else {
+      logs = logs.filter(l => l.action === actionFilter.value)
+    }
   }
 
   // Search
@@ -113,7 +261,7 @@ const showingInfo = computed(() => {
 // ── Stats ──────────────────────────────────────────────────────────
 const statsCards = computed(() => [
   { label: 'Total Events', value: allLogs.value.length.toLocaleString(), icon: 'events', bg: '#eef2ff', color: '#4f46e5' },
-  { label: 'Creations', value: allLogs.value.filter(l => l.action === 'CREATE').length.toString(), icon: 'create', bg: '#f0fdf4', color: '#16a34a' },
+  { label: 'Creations', value: allLogs.value.filter(l => ['CREATE', 'UPLOAD'].includes(l.action)).length.toString(), icon: 'create', bg: '#f0fdf4', color: '#16a34a' },
   { label: 'Updates', value: allLogs.value.filter(l => ['UPDATE', 'APPROVE', 'REJECT'].includes(l.action)).length.toString(), icon: 'update', bg: '#ecfeff', color: '#0891b2' },
   { label: 'Deletions', value: allLogs.value.filter(l => l.action === 'DELETE').length.toString(), icon: 'delete', bg: '#fef2f2', color: '#ef4444' },
   { label: 'Logins', value: allLogs.value.filter(l => l.action === 'LOGIN').length.toString(), icon: 'login', bg: '#f0fdf4', color: '#22c55e' },
@@ -142,7 +290,135 @@ function formatFullDate(ts) {
   })
 }
 
-function getActionBadge(action) {
+function formatTableTimestamp(ts) {
+  if (!ts) return '—'
+  const d = new Date(ts)
+  if (isNaN(d.getTime())) return ts
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const date = String(d.getDate()).padStart(2, '0')
+  const hours = String(d.getHours()).padStart(2, '0')
+  const minutes = String(d.getMinutes()).padStart(2, '0')
+  return `${year}-${month}-${date} ${hours}:${minutes}`
+}
+
+function formatDialogTimestamp(ts) {
+  if (!ts) return '—'
+  const d = new Date(ts)
+  if (isNaN(d.getTime())) return ts
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const date = String(d.getDate()).padStart(2, '0')
+  const hours = String(d.getHours()).padStart(2, '0')
+  const minutes = String(d.getMinutes()).padStart(2, '0')
+  const seconds = String(d.getSeconds()).padStart(2, '0')
+  return `${year}-${month}-${date} ${hours}:${minutes}:${seconds}`
+}
+
+async function openDetails(log) {
+  selectedLog.value = log
+  relatedVersion.value = null
+  uploaderName.value = '—'
+  oldUploaderName.value = '—'
+
+  // Fetch uploader name for new_data if exists
+  const newUploaderId = log.new_data?.uploaded_by || log.new_data?.comment_by || log.new_data?.user_id
+  if (newUploaderId) {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('name')
+        .eq('user_id', newUploaderId)
+        .single()
+      if (!error && data) {
+        uploaderName.value = data.name
+      }
+    } catch (err) {
+      console.error('Error fetching new uploader:', err)
+    }
+  } else {
+    uploaderName.value = log.user.name || 'System'
+  }
+
+  // Fetch uploader name for old_data if exists
+  const oldUploaderId = log.old_data?.uploaded_by || log.old_data?.comment_by || log.old_data?.user_id
+  if (oldUploaderId) {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('name')
+        .eq('user_id', oldUploaderId)
+        .single()
+      if (!error && data) {
+        oldUploaderName.value = data.name
+      }
+    } catch (err) {
+      console.error('Error fetching old uploader:', err)
+    }
+  } else {
+    oldUploaderName.value = log.user.name || 'System'
+  }
+
+  if (log.tableName === 'assets' && log.recordId) {
+    try {
+      const { data, error } = await supabase
+        .from('asset_versions')
+        .select('*, users!asset_versions_uploaded_by_fkey(name)')
+        .eq('asset_id', log.recordId)
+        .order('version_number', { ascending: false })
+      if (!error && data && data.length > 0) {
+        relatedVersion.value = data[0]
+      }
+    } catch (err) {
+      console.error('Error fetching asset version:', err)
+    }
+  }
+}
+
+function closeDetails() {
+  selectedLog.value = null
+  relatedVersion.value = null
+  uploaderName.value = '—'
+  oldUploaderName.value = '—'
+}
+
+function formatFileSize(bytes) {
+  if (bytes === undefined || bytes === null) return '—'
+  if (bytes === 0) return '0 Bytes'
+  const k = 1024
+  const sizes = ['Bytes', 'KB', 'MB', 'GB']
+  const i = Math.floor(Math.log(bytes) / Math.log(k))
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
+}
+
+function formatFileType(type) {
+  if (!type) return '—'
+  if (type.includes('/')) {
+    const parts = type.split('/')
+    return parts[1].toUpperCase()
+  }
+  return type.toUpperCase()
+}
+
+function getPreviousValues(log) {
+  if (log.action !== 'UPDATE') return null
+  return log.old_data || null
+}
+
+function getNewValues(log) {
+  if (!['CREATE', 'UPDATE', 'UPLOAD'].includes(log.action)) return null
+  return log.new_data || null
+}
+
+function formatValues(val) {
+  if (!val) return '—'
+  return JSON.stringify(val, null, 2)
+}
+
+function getActionBadge(action, tableName = '') {
+  if (action === 'CREATE' && tableName === 'asset_versions') {
+    return { bg: '#eff6ff', text: '#2563eb' } // Blue badge for version upload
+  }
   const map = {
     CREATE: { bg: '#f0fdf4', text: '#16a34a' },
     UPDATE: { bg: '#ecfeff', text: '#0891b2' },
@@ -155,15 +431,6 @@ function getActionBadge(action) {
     COMMENT: { bg: '#f5f3ff', text: '#7c3aed' },
   }
   return map[action] || { bg: '#f3f4f6', text: '#6b7280' }
-}
-
-function getStatusDot(status) {
-  const map = {
-    success: '#22c55e',
-    warning: '#f59e0b',
-    danger: '#ef4444',
-  }
-  return map[status] || '#9ca3af'
 }
 
 function getInitials(name) {
@@ -183,8 +450,9 @@ function resetPage() {
 }
 
 // ── Mounted ────────────────────────────────────────────────────────
-onMounted(() => {
-  fetchAuditLogs()
+onMounted(async () => {
+  await fetchUsers()
+  await fetchAuditLogs()
 })
 </script>
 
@@ -261,25 +529,24 @@ onMounted(() => {
               <th class="col-action">Action</th>
               <th class="col-resource">Resource</th>
               <th class="col-detail">Details</th>
-              <th class="col-status">Status</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="log in paginatedLogs" :key="log.id" class="log-row">
-              <!-- Timestamp (displayed like Supabase created_at) -->
+              <!-- Timestamp -->
               <td class="timestamp-cell">
-                <div class="timestamp-primary">{{ log.timestamp }}</div>
+                <div class="timestamp-primary">{{ formatTableTimestamp(log.timestamp) }}</div>
               </td>
 
               <!-- User -->
               <td>
                 <div class="user-cell">
-                  <div class="user-avatar" :style="{ background: getActionBadge(log.action).text + '18' }">
-                    <span :style="{ color: getActionBadge(log.action).text }">{{ log.user.initials }}</span>
+                  <div class="user-avatar" :style="{ background: getActionBadge(log.action, log.tableName).text + '18' }">
+                    <span :style="{ color: getActionBadge(log.action, log.tableName).text }">{{ log.user.initials }}</span>
                   </div>
                   <div class="user-info">
                     <span class="user-name">{{ log.user.name }}</span>
-                    <span class="user-role">{{ log.user.role }}</span>
+                    <span v-if="log.user.name !== 'System' && log.user.role" class="user-role">{{ log.user.role }}</span>
                   </div>
                 </div>
               </td>
@@ -288,9 +555,9 @@ onMounted(() => {
               <td>
                 <span
                   class="action-badge"
-                  :style="{ background: getActionBadge(log.action).bg, color: getActionBadge(log.action).text }"
+                  :style="{ background: getActionBadge(log.action, log.tableName).bg, color: getActionBadge(log.action, log.tableName).text }"
                 >
-                  <span class="action-dot" :style="{ background: getActionBadge(log.action).text }"></span>
+                  <span class="action-dot" :style="{ background: getActionBadge(log.action, log.tableName).text }"></span>
                   {{ log.actionLabel }}
                 </span>
               </td>
@@ -315,18 +582,15 @@ onMounted(() => {
 
               <!-- Details -->
               <td class="detail-cell">
-                <div class="detail-text">{{ log.detail }}</div>
-              </td>
-
-              <!-- Status -->
-              <td>
-                <span class="status-dot" :style="{ background: getStatusDot(log.status) }" :title="log.status"></span>
+                <button class="view-details-btn" @click="openDetails(log)">
+                  View Details
+                </button>
               </td>
             </tr>
 
             <!-- Empty State -->
             <tr v-if="paginatedLogs.length === 0">
-              <td colspan="6" class="empty-state">
+              <td colspan="5" class="empty-state">
                 <div class="empty-content">
                   <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="#d1d5db" stroke-width="1">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
@@ -417,7 +681,7 @@ onMounted(() => {
           <div class="timeline-list">
             <div v-for="log in allLogs.slice(0, 4)" :key="log.id" class="timeline-item">
               <div class="timeline-marker">
-                <div class="timeline-dot" :style="{ background: getStatusDot(log.status) }"></div>
+                <div class="timeline-dot"></div>
                 <div class="timeline-line"></div>
               </div>
               <div class="timeline-content">
@@ -427,6 +691,204 @@ onMounted(() => {
                 </div>
                 <p class="timeline-desc">{{ log.detail }}</p>
                 <span class="timeline-time">{{ formatTime(log.timestamp) }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═══ Audit Log Details Dialog ═══ -->
+      <div v-if="selectedLog" class="modal-overlay" @click.self="closeDetails">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div class="modal-header-left">
+              <div class="modal-icon" :style="{ background: getActionBadge(selectedLog.action).bg, color: getActionBadge(selectedLog.action).text }">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/>
+                </svg>
+              </div>
+              <div>
+                <h2 class="modal-title">Audit Log Details</h2>
+                <p class="modal-subtitle">Event ID: {{ selectedLog.id }}</p>
+              </div>
+            </div>
+            <button class="modal-close-btn" @click="closeDetails">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M18 6L6 18M6 6l12 12"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="modal-body">
+            <!-- Asset-Specific Layout (CREATE / DELETE) -->
+            <div v-if="(selectedLog.tableName === 'assets' || selectedLog.tableName === 'asset_versions') && selectedLog.action !== 'UPDATE'" class="details-grid">
+              <div class="detail-item">
+                <span class="detail-label">Asset Name</span>
+                <span class="detail-value bold">{{ assetDetails.assetName }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">File Name</span>
+                <span class="detail-value bold">{{ assetDetails.fileName }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">Version Number</span>
+                <span class="detail-value code-font">{{ assetDetails.version }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">File Type</span>
+                <span class="detail-value">{{ assetDetails.fileType }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">File Size</span>
+                <span class="detail-value">{{ assetDetails.fileSize }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">Uploaded By</span>
+                <span class="detail-value bold">{{ selectedLog.action === 'DELETE' ? oldUploaderName : uploaderName }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">Action</span>
+                <span class="detail-value">
+                  <span class="action-badge" :style="{ background: getActionBadge(selectedLog.action).bg, color: getActionBadge(selectedLog.action).text }">
+                    <span class="action-dot" :style="{ background: getActionBadge(selectedLog.action).text }"></span>
+                    {{ selectedLog.actionLabel }}
+                  </span>
+                </span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">Timestamp</span>
+                <span class="detail-value">{{ formatDialogTimestamp(selectedLog.timestamp) }}</span>
+              </div>
+            </div>
+
+            <!-- Asset-Specific Layout (UPDATE) -->
+            <div v-else-if="(selectedLog.tableName === 'assets' || selectedLog.tableName === 'asset_versions') && selectedLog.action === 'UPDATE'" class="details-grid">
+              <div class="detail-item full-width update-row">
+                <div class="detail-col">
+                  <span class="detail-label">Asset Name</span>
+                  <div class="update-compare">
+                    <div class="compare-before"><span class="badge-label">Before:</span> {{ assetDetails.assetName.before }}</div>
+                    <div class="compare-after"><span class="badge-label">After:</span> {{ assetDetails.assetName.after }}</div>
+                  </div>
+                </div>
+              </div>
+              
+              <div class="detail-item full-width update-row">
+                <div class="detail-col">
+                  <span class="detail-label">File Name</span>
+                  <div class="update-compare">
+                    <div class="compare-before"><span class="badge-label">Before:</span> {{ assetDetails.fileName.before }}</div>
+                    <div class="compare-after"><span class="badge-label">After:</span> {{ assetDetails.fileName.after }}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="detail-item full-width update-row">
+                <div class="detail-col">
+                  <span class="detail-label">Version Number</span>
+                  <div class="update-compare">
+                    <div class="compare-before"><span class="badge-label">Before:</span> {{ assetDetails.version.before }}</div>
+                    <div class="compare-after"><span class="badge-label">After:</span> {{ assetDetails.version.after }}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="detail-item full-width update-row">
+                <div class="detail-col">
+                  <span class="detail-label">File Type</span>
+                  <div class="update-compare">
+                    <div class="compare-before"><span class="badge-label">Before:</span> {{ assetDetails.fileType.before }}</div>
+                    <div class="compare-after"><span class="badge-label">After:</span> {{ assetDetails.fileType.after }}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="detail-item full-width update-row">
+                <div class="detail-col">
+                  <span class="detail-label">File Size</span>
+                  <div class="update-compare">
+                    <div class="compare-before"><span class="badge-label">Before:</span> {{ assetDetails.fileSize.before }}</div>
+                    <div class="compare-after"><span class="badge-label">After:</span> {{ assetDetails.fileSize.after }}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="detail-item full-width update-row">
+                <div class="detail-col">
+                  <span class="detail-label">Uploaded By</span>
+                  <div class="update-compare">
+                    <div class="compare-before"><span class="badge-label">Before:</span> {{ oldUploaderName }}</div>
+                    <div class="compare-after"><span class="badge-label">After:</span> {{ uploaderName }}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="detail-item">
+                <span class="detail-label">Action</span>
+                <span class="detail-value">
+                  <span class="action-badge" :style="{ background: getActionBadge(selectedLog.action).bg, color: getActionBadge(selectedLog.action).text }">
+                    <span class="action-dot" :style="{ background: getActionBadge(selectedLog.action).text }"></span>
+                    {{ selectedLog.actionLabel }}
+                  </span>
+                </span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">Timestamp</span>
+                <span class="detail-value">{{ formatDialogTimestamp(selectedLog.timestamp) }}</span>
+              </div>
+            </div>
+
+            <!-- General/Fallback Layout -->
+            <div v-else class="details-grid">
+              <div class="detail-item">
+                <span class="detail-label">Resource</span>
+                <span class="detail-value bold">{{ selectedLog.resource }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">Action</span>
+                <span class="detail-value">
+                  <span class="action-badge" :style="{ background: getActionBadge(selectedLog.action).bg, color: getActionBadge(selectedLog.action).text }">
+                    <span class="action-dot" :style="{ background: getActionBadge(selectedLog.action).text }"></span>
+                    {{ selectedLog.actionLabel }}
+                  </span>
+                </span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">User</span>
+                <span class="detail-value bold">{{ uploaderName }}</span>
+              </div>
+              <div class="detail-item">
+                <span class="detail-label">Role</span>
+                <span class="detail-value">{{ uploaderName === 'System' ? '—' : (selectedLog.user.role || '—') }}</span>
+              </div>
+              <div class="detail-item full-width">
+                <span class="detail-label">Timestamp</span>
+                <span class="detail-value">{{ formatDialogTimestamp(selectedLog.timestamp) }}</span>
+              </div>
+              <div class="detail-item full-width">
+                <span class="detail-label">Description</span>
+                <span class="detail-value desc-text">{{ selectedLog.description || '—' }}</span>
+              </div>
+              <div v-if="selectedLog.tableName" class="detail-item full-width">
+                <span class="detail-label">Table Name</span>
+                <span class="detail-value code-font">{{ selectedLog.tableName }}</span>
+              </div>
+
+              <!-- Previous Values (for UPDATE actions) -->
+              <div v-if="selectedLog.action === 'UPDATE'" class="detail-item full-width values-section">
+                <span class="detail-label">Before</span>
+                <div class="values-box old-values">
+                  <pre>{{ formatValues(getPreviousValues(selectedLog)) }}</pre>
+                </div>
+              </div>
+
+              <!-- New Values (for CREATE/UPDATE actions) -->
+              <div v-if="['CREATE', 'UPDATE', 'UPLOAD'].includes(selectedLog.action)" class="detail-item full-width values-section">
+                <span class="detail-label">After</span>
+                <div class="values-box new-values">
+                  <pre>{{ formatValues(getNewValues(selectedLog)) }}</pre>
+                </div>
               </div>
             </div>
           </div>
@@ -795,15 +1257,6 @@ onMounted(() => {
   overflow: hidden;
 }
 
-/* Status Dot */
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  display: inline-block;
-  box-shadow: 0 0 0 2px rgba(0,0,0,0.04);
-}
-
 /* ── Empty State ─────────────────────────────── */
 .empty-state {
   text-align: center;
@@ -1049,5 +1502,246 @@ onMounted(() => {
 .col-action { width: 110px; }
 .col-resource { width: 160px; }
 .col-detail { width: auto; }
-.col-status { width: 50px; }
+
+/* ── View Details Button ── */
+.view-details-btn {
+  background: none;
+  border: none;
+  color: #0152cc;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 6px;
+  transition: all 0.2s;
+  display: inline-flex;
+  align-items: center;
+  font-family: inherit;
+}
+
+.view-details-btn:hover {
+  background-color: #f0f4fc;
+  color: #003e9c;
+  text-decoration: none;
+}
+
+/* ── Modal Dialog Overlay ── */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  animation: fadeIn 0.2s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(16px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.modal-card {
+  background: white;
+  border-radius: 16px;
+  width: 540px;
+  max-width: 90vw;
+  max-height: 85vh;
+  overflow-y: auto;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  animation: slideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Modal Header */
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.modal-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.modal-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.modal-subtitle {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #64748b;
+  font-family: monospace;
+}
+
+.modal-close-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: none;
+  background: #f1f5f9;
+  color: #64748b;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s;
+}
+
+.modal-close-btn:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+/* Modal Body */
+.modal-body {
+  padding: 24px;
+  overflow-y: auto;
+}
+
+/* Details Grid */
+.details-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.detail-item.full-width {
+  grid-column: span 2;
+}
+
+.detail-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.detail-value {
+  font-size: 13px;
+  color: #334155;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.detail-value.bold {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.detail-value.desc-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: #334155;
+}
+
+.detail-value.code-font {
+  font-family: monospace;
+  background: #f1f5f9;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  display: inline-block;
+  width: fit-content;
+}
+
+/* Values section */
+.values-section {
+  margin-top: 8px;
+}
+
+.values-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 4px;
+  overflow-x: auto;
+  max-height: 180px;
+}
+
+.values-box pre {
+  margin: 0;
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 11px;
+  color: #334155;
+  line-height: 1.4;
+}
+
+/* Compare styling for update rows */
+.update-row {
+  border-bottom: 1px solid #f1f5f9;
+  padding-bottom: 12px;
+  margin-bottom: 8px;
+}
+.update-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+.update-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  background: #f8fafc;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border-left: 3px solid #6366f1;
+}
+.compare-before {
+  color: #ef4444;
+  font-size: 12px;
+  font-family: 'Consolas', 'Monaco', monospace;
+}
+.compare-after {
+  color: #10b981;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: 'Consolas', 'Monaco', monospace;
+}
+.badge-label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.7;
+  margin-right: 4px;
+  background: #f1f5f9;
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: #475569;
+}
 </style>
