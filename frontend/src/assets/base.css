@@ -27,3 +27,370 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
+
+/* ── Dark Mode Overrides ── */
+html.dark,
+html.dark body {
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+}
+
+html.dark .dashboard-layout {
+  background-color: #0f172a !important;
+}
+
+html.dark .dashboard-main,
+html.dark .dashboard-content,
+html.dark .dashboard-container,
+html.dark .project-management-container,
+html.dark .audit-page,
+html.dark .creative-view-container,
+html.dark .asset-detail-container,
+html.dark .notifications-page,
+html.dark .settings-page,
+html.dark .section-card,
+html.dark .creative-view-main {
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+}
+
+/* Sidebar Override */
+html.dark .sidebar {
+  background-color: #020617 !important;
+  border-right: 1px solid #1e293b !important;
+}
+
+html.dark .sidebar-logo {
+  color: #f8fafc !important;
+}
+
+html.dark .nav-item {
+  color: #94a3b8 !important;
+}
+
+html.dark .nav-item:hover,
+html.dark .nav-item.active {
+  background-color: #1e293b !important;
+  color: #3b82f6 !important;
+}
+
+/* TopNav Override */
+html.dark .topnav {
+  background-color: #0f172a !important;
+  border-bottom: 1px solid #1e293b !important;
+}
+
+html.dark .user-name {
+  color: #f8fafc !important;
+}
+
+html.dark .user-role {
+  color: #94a3b8 !important;
+}
+
+html.dark .user-pill:hover {
+  background-color: #1e293b !important;
+}
+
+html.dark .icon-btn {
+  color: #cbd5e1 !important;
+}
+
+html.dark .icon-btn:hover {
+  background-color: #1e293b !important;
+}
+
+/* Cards, Content Blocks & Lists */
+html.dark .stat-card,
+html.dark .project-card,
+html.dark .asset-card,
+html.dark .comment-card,
+html.dark .metric-card,
+html.dark .card,
+html.dark .project-board-card,
+html.dark .activity-card,
+html.dark .settings-card,
+html.dark .content-card,
+html.dark .timeline-card,
+html.dark .task-card,
+html.dark .summary-card,
+html.dark .detail-card,
+html.dark .table-card,
+html.dark .section-card {
+  background-color: #1e293b !important;
+  border: 1px solid #334155 !important;
+  color: #f8fafc !important;
+  box-shadow: 0 4px 6px -1px rgba(0,0,0,0.2) !important;
+}
+
+html.dark .stat-label,
+html.dark .stat-value {
+  color: #f8fafc !important;
+}
+
+/* Buttons */
+html.dark .btn-secondary,
+html.dark .btn-cancel,
+html.dark .button-secondary,
+html.dark .btn-secondary-outline {
+  background-color: #1e293b !important;
+  border: 1px solid #334155 !important;
+  color: #cbd5e1 !important;
+}
+
+html.dark .btn-secondary:hover,
+html.dark .btn-cancel:hover,
+html.dark .button-secondary:hover {
+  background-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+html.dark .modal-close {
+  color: #cbd5e1 !important;
+  background: transparent !important;
+}
+
+html.dark .modal-close:hover {
+  background: #334155 !important;
+  color: #f8fafc !important;
+}
+
+/* Status Badges, Chips, Pills */
+html.dark .status-badge,
+html.dark .pill-badge,
+html.dark .status-pill,
+html.dark .status-chip {
+  border: 1px solid transparent !important;
+}
+
+html.dark .status-badge.approved,
+html.dark .pill-badge.approved,
+html.dark .status-chip.approved,
+html.dark .status-pill.client-approved {
+  background-color: rgba(16, 185, 129, 0.2) !important;
+  color: #34d399 !important;
+}
+
+html.dark .status-badge.pending,
+html.dark .pill-badge.pending,
+html.dark .status-chip.pending,
+html.dark .status-pill.awaiting-approval {
+  background-color: rgba(59, 130, 246, 0.2) !important;
+  color: #60a5fa !important;
+}
+
+html.dark .status-badge.revision,
+html.dark .pill-badge.revision,
+html.dark .status-chip.revision,
+html.dark .status-pill.revision-requested {
+  background-color: rgba(239, 68, 68, 0.2) !important;
+  color: #f87171 !important;
+}
+
+html.dark .status-badge.draft,
+html.dark .pill-badge.draft,
+html.dark .status-chip.draft {
+  background-color: rgba(107, 114, 128, 0.2) !important;
+  color: #9ca3af !important;
+}
+
+/* Headers */
+html.dark h1,
+html.dark h2,
+html.dark h3,
+html.dark h4,
+html.dark h5,
+html.dark h6,
+html.dark .main-title,
+html.dark .page-title,
+html.dark .section-title,
+html.dark .modal-title,
+html.dark .project-title {
+  color: #f8fafc !important;
+}
+
+/* Subtitles / Labels */
+html.dark p,
+html.dark span,
+html.dark label,
+html.dark .sub-title,
+html.dark .page-subtitle,
+html.dark .field-label,
+html.dark .user-initials,
+html.dark .detail-label,
+html.dark .detail-value {
+  color: #cbd5e1 !important;
+}
+
+/* Tables & Table Containers */
+html.dark table,
+html.dark .audit-table,
+html.dark .approvals-table,
+html.dark .users-table,
+html.dark .responsive-table-wrapper,
+html.dark .responsive-table,
+html.dark .table-container {
+  border-color: #334155 !important;
+  background-color: transparent !important;
+}
+
+html.dark th,
+html.dark td,
+html.dark tr,
+html.dark .log-row,
+html.dark .table-row,
+html.dark .user-row,
+html.dark .asset-row {
+  border-color: #334155 !important;
+  background-color: transparent !important;
+}
+
+/* Force readable font colors for all text inside table cells */
+html.dark th,
+html.dark th *,
+html.dark td,
+html.dark td * {
+  color: #cbd5e1 !important;
+}
+
+/* Emphasize column values like user names, primary text */
+html.dark .user-name,
+html.dark .timestamp-primary,
+html.dark .resource-type,
+html.dark th {
+  color: #f8fafc !important;
+}
+
+html.dark thead,
+html.dark .table-header-box,
+html.dark .table-card-header,
+html.dark .table-card .table-header-box {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+}
+
+html.dark th {
+  border-bottom: 2px solid #334155 !important;
+}
+
+html.dark tr:hover,
+html.dark .log-row:hover,
+html.dark .table-row:hover,
+html.dark .user-row:hover,
+html.dark .asset-row:hover {
+  background-color: #3341554d !important;
+}
+
+html.dark .table-footer,
+html.dark .table-utility-actions {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+}
+
+html.dark .table-footer *,
+html.dark .table-utility-actions * {
+  color: #cbd5e1 !important;
+}
+
+/* Modals */
+html.dark .modal-overlay {
+  background-color: rgba(15, 23, 42, 0.8) !important;
+}
+
+html.dark .modal-content,
+html.dark .modal-header,
+html.dark .modal-body,
+html.dark .modal-footer {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+/* Inputs, Textareas, Selects */
+html.dark input,
+html.dark textarea,
+html.dark select {
+  background-color: #0f172a !important;
+  border: 1px solid #334155 !important;
+  color: #f8fafc !important;
+}
+
+html.dark input:focus,
+html.dark textarea:focus,
+html.dark select:focus {
+  border-color: #3b82f6 !important;
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2) !important;
+}
+
+html.dark option {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+}
+
+/* Comments & Chat Feed */
+html.dark .comment-item,
+html.dark .comment-box,
+html.dark .activity-item,
+html.dark .comment-card {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+html.dark .comment-input,
+html.dark .reply-input {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+/* Timeline & History */
+html.dark .detail-row,
+html.dark .info-row,
+html.dark .timeline-dot,
+html.dark .timeline-item {
+  border-color: #334155 !important;
+}
+
+html.dark .timeline-icon,
+html.dark .activity-dot {
+  background-color: #334155 !important;
+}
+
+html.dark .timeline-text,
+html.dark .activity-time {
+  color: #cbd5e1 !important;
+}
+
+html.dark .dark-strong {
+  color: #60a5fa !important;
+}
+
+/* Scrollbars */
+html.dark ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html.dark ::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 4px;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Audit log specific styling */
+html.dark .detail-text {
+  color: #cbd5e1 !important;
+}
+
+html.dark .action-badge {
+  box-shadow: none !important;
+}

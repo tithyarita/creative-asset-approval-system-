@@ -183,7 +183,7 @@ export const useAdminStore = defineStore('admin', () => {
 
       recentActivity.value = data.map(log => ({
         type: mapActionType(log.action),
-        user: userMap[log.user_id] || 'System',
+        user: log.user_name || userMap[log.user_id] || 'System',
         detail: log.description || 'No details',
         time: formatRelativeTime(log.created_at),
       }))

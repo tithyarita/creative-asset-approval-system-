@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, computed } from 'vue'
+import { onMounted, ref, computed, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { useAdminStore } from '../../stores/admin'
@@ -630,6 +630,8 @@ async function fetchProjectStatus() {
   projectStatusLoading.value = false
 }
 
+let realtimeSubscription = null
+
 onMounted(() => {
   adminStore.fetchStats()
   adminStore.fetchRecentActivity()
@@ -638,6 +640,31 @@ onMounted(() => {
   fetchAssetActivity()
   fetchProjectStatus()
   fetchProjectsForUpload()
+
+  // Realtime updates for Dashboard stats and activities
+  realtimeSubscription = supabase
+    .channel('dashboard-changes')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      adminStore.fetchStats()
+      fetchRecentProjects()
+      fetchProjectStatus()
+      fetchProjectsForUpload()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      adminStore.fetchStats()
+      fetchPendingAssets()
+      fetchAssetActivity()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_logs' }, () => {
+      adminStore.fetchRecentActivity()
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (realtimeSubscription) {
+    supabase.removeChannel(realtimeSubscription)
+  }
 })
 </script>
 

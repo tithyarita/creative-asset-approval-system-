@@ -163,9 +163,28 @@ function openFileInNewTab(url) {
 // === FETCH DATA ===
 async function fetchProjects() {
   try {
+    const userId = authStore.user?.id
+    if (!userId) return
+
+    const { data: assignedTasks, error: assignError } = await supabase
+      .from('task_assignments')
+      .select('project_tasks!task_assignments_task_id_fkey(project_id)')
+      .eq('designer_id', userId)
+    if (assignError) throw assignError
+
+    const projectIds = [...new Set((assignedTasks || [])
+      .map(a => a.project_tasks?.project_id)
+      .filter(Boolean))]
+
+    if (projectIds.length === 0) {
+      projects.value = []
+      return
+    }
+
     const { data, error } = await supabase
       .from('projects')
       .select('project_id, project_name, client_name')
+      .in('project_id', projectIds)
       .order('project_name', { ascending: true })
     if (error) throw error
     projects.value = data || []

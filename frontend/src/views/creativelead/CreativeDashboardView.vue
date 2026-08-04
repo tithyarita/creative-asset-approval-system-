@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
@@ -173,7 +173,34 @@ function timeAgo(dateStr) {
   return new Date(dateStr).toLocaleDateString()
 }
 
-onMounted(fetchDashboardData)
+let realtimeSubscription = null
+
+onMounted(() => {
+  fetchDashboardData()
+
+  // Realtime updates for Creative Lead Dashboard
+  realtimeSubscription = supabase
+    .channel('creative-dashboard-changes')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchDashboardData()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      fetchDashboardData()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => {
+      fetchDashboardData()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_logs' }, () => {
+      fetchDashboardData()
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (realtimeSubscription) {
+    supabase.removeChannel(realtimeSubscription)
+  }
+})
 
 function getMetricIcon(icon) {
   const icons = {

@@ -1,37 +1,77 @@
 -- =========================================================================
--- MIGRATION: Create audit_logs table
--- Schema: audit_id (uuid PK), user_id (uuid FK), user_role (varchar),
---          action (audit_action enum), table_name (varchar),
---          record_id (uuid), resource_name (text), description (text),
---          created_at (timestamptz)
+-- MIGRATION: Recreate audit_logs table and trigger system
 -- =========================================================================
 
--- Create enum type for audit actions
-do $$ begin
-  create type audit_action as enum (
-    'LOGIN', 'LOGOUT', 'create', 'update', 'delete', 'approve', 'reject', 'upload', 'comment'
-  );
-exception
-  when duplicate_object then null;
-end $$;
+-- Fix project status check constraint to allow 'Planning' status
+alter table if exists public.projects drop constraint if exists projects_status_check;
+alter table if exists public.projects add constraint projects_status_check check (status in ('Planning', 'Pending', 'In Progress', 'Completed', 'On Hold', 'Approved', 'Rejected'));
 
--- Create extension for uuid generation
-create extension if not exists "uuid-ossp";
+-- Safe enablement of Supabase Realtime for audited tables
+do $$
+begin
+  begin
+    alter publication supabase_realtime add table public.projects;
+  exception when others then null;
+  end;
+  begin
+    alter publication supabase_realtime add table public.assets;
+  exception when others then null;
+  end;
+  begin
+    alter publication supabase_realtime add table public.audit_logs;
+  exception when others then null;
+  end;
+  begin
+    alter publication supabase_realtime add table public.task_assignments;
+  exception when others then null;
+  end;
+end;
+$$;
 
--- ── 1. Create audit_logs table ──────────────────────────────────────────
-create table if not exists public.audit_logs (
-  audit_id uuid not null default uuid_generate_v4() primary key,
-  user_id uuid references auth.users(id) on delete set null,
-  user_role varchar,
-  action audit_action not null,
-  table_name varchar not null,
-  record_id uuid,
-  resource_name text,
-  description text not null,
-  created_at timestamptz not null default timezone('Asia/Phnom_Penh', now())
+-- ── 1. Drop existing triggers to avoid duplicates ────────────────────────
+DROP TRIGGER IF EXISTS projects_audit_trigger ON public.projects;
+DROP TRIGGER IF EXISTS assets_audit_trigger ON public.assets;
+DROP TRIGGER IF EXISTS comments_audit_trigger ON public.comments;
+DROP TRIGGER IF EXISTS asset_versions_audit_trigger ON public.asset_versions;
+DROP TRIGGER IF EXISTS users_audit_trigger ON public.users;
+DROP TRIGGER IF EXISTS project_tasks_audit_trigger ON public.project_tasks;
+DROP TRIGGER IF EXISTS task_assignments_audit_trigger ON public.task_assignments;
+
+-- Drop function and table/enum cascades
+DROP FUNCTION IF EXISTS public.create_audit_log() CASCADE;
+DROP TABLE IF EXISTS public.audit_logs CASCADE;
+DROP TYPE IF EXISTS public.audit_action CASCADE;
+
+-- ── 2. Create ENUM type for audit actions ────────────────────────────────
+CREATE TYPE public.audit_action AS ENUM (
+ 'LOGIN',
+ 'LOGOUT',
+ 'CREATE',
+ 'UPDATE',
+ 'DELETE',
+ 'COMMENT',
+ 'APPROVE',
+ 'REJECT',
+ 'UPLOAD'
 );
 
--- Indexes for faster queries
+-- ── 3. Create audit_logs table ──────────────────────────────────────────
+CREATE TABLE public.audit_logs (
+  audit_id uuid primary key default gen_random_uuid(),
+  user_id uuid references public.users(user_id) on delete set null,
+  user_name text,
+  user_role text,
+  action public.audit_action,
+  table_name text,
+  record_id uuid,
+  resource_name text,
+  description text,
+  old_data jsonb,
+  new_data jsonb,
+  created_at timestamptz default now()
+);
+
+-- Create indexes for performance
 create index if not exists idx_audit_logs_created_at on public.audit_logs(created_at desc);
 create index if not exists idx_audit_logs_action on public.audit_logs(action);
 create index if not exists idx_audit_logs_table_name on public.audit_logs(table_name);
@@ -40,15 +80,13 @@ create index if not exists idx_audit_logs_user_id on public.audit_logs(user_id);
 -- Enable Row Level Security
 alter table if exists public.audit_logs enable row level security;
 
--- RLS: Allow all authenticated users to read and insert audit logs
-drop policy if exists "authenticated can read audit logs" on public.audit_logs;
+-- RLS policies
 create policy "authenticated can read audit logs"
 on public.audit_logs
 for select
 to authenticated
 using (true);
 
-drop policy if exists "authenticated can insert audit logs" on public.audit_logs;
 create policy "authenticated can insert audit logs"
 on public.audit_logs
 for insert
@@ -56,7 +94,7 @@ to authenticated
 with check (true);
 
 -- =========================================================================
--- 2. FUNCTION: create_audit_log()
+-- 4. FUNCTION: create_audit_log()
 -- Called by database triggers to automatically log INSERT/UPDATE/DELETE
 -- =========================================================================
 create or replace function public.create_audit_log()
@@ -68,170 +106,303 @@ as $$
 declare
   v_user_id uuid;
   v_user_role text;
-  v_action audit_action;
+  v_user_name text;
+  v_action public.audit_action;
   v_resource_name text;
   v_record_id uuid;
   v_description text;
+  v_old_data jsonb := null;
+  v_new_data jsonb := null;
 begin
-  -- Get the current authenticated user ID
+  -- Get the current authenticated user ID (always the logged-in user)
   v_user_id := auth.uid();
 
-  -- Look up user role from public.users
-  select u.role into v_user_role
+  -- Bypass logging for background system / service role events
+  if v_user_id is null then
+    if tg_op = 'DELETE' then
+      return old;
+    else
+      return new;
+    end if;
+  end if;
+
+  -- Look up user role and name from public.users using auth.uid()
+  select u.role, u.name into v_user_role, v_user_name
   from public.users u
   where u.user_id = v_user_id;
 
-  -- Default role if not found
+  -- Default values if not found
   if v_user_role is null then
     v_user_role := 'User';
   end if;
+  if v_user_name is null then
+    v_user_name := 'Guest';
+  end if;
 
-  -- Determine action and build description based on TG_OP and table
+  -- Capture before/after values in old_data and new_data
+  if tg_op = 'INSERT' then
+    v_new_data := to_jsonb(new);
+  elsif tg_op = 'UPDATE' then
+    v_old_data := to_jsonb(old);
+    v_new_data := to_jsonb(new);
+  elsif tg_op = 'DELETE' then
+    v_old_data := to_jsonb(old);
+  end if;
+
+  -- Detect primary keys correctly to fix "record new has no field id"
+  if tg_table_name = 'projects' then
+    v_record_id := coalesce(new.project_id, old.project_id);
+  elsif tg_table_name = 'assets' then
+    v_record_id := coalesce(new.asset_id, old.asset_id);
+  elsif tg_table_name = 'comments' then
+    v_record_id := coalesce(new.comment_id, old.comment_id);
+  elsif tg_table_name = 'asset_versions' then
+    v_record_id := coalesce(new.version_id, old.version_id);
+  elsif tg_table_name = 'users' then
+    v_record_id := coalesce(new.user_id, old.user_id);
+  elsif tg_table_name = 'project_tasks' then
+    v_record_id := coalesce(new.task_id, old.task_id);
+  elsif tg_table_name = 'task_assignments' then
+    v_record_id := coalesce(new.assignment_id, old.assignment_id);
+  else
+    v_record_id := null;
+  end if;
+
+  -- Determine action and build description based on TG_OP and table name
   if tg_table_name = 'projects' then
     if tg_op = 'INSERT' then
-      v_action := 'create';
+      v_action := 'CREATE';
       v_resource_name := new.project_name;
-      v_record_id := new.project_id;
-      v_description := 'Created project "' || new.project_name || '"';
+      v_description := 'Created project ' || new.project_name || ' by ' || v_user_name;
     elsif tg_op = 'UPDATE' then
-      v_action := 'update';
       v_resource_name := new.project_name;
-      v_record_id := new.project_id;
-
-      -- Check if status changed to derive a more specific action
-      if old.status is distinct from new.status then
-        if new.status = 'Approved' then
-          v_action := 'approve';
-          v_description := 'Approved project "' || new.project_name || '"';
-        else
-          v_description := 'Updated project "' || new.project_name || '" status to ' || new.status;
-        end if;
+      if old.status is distinct from new.status and new.status = 'Approved' then
+        v_action := 'APPROVE';
+        v_description := 'Approved project ' || new.project_name || ' by ' || v_user_name;
       else
-        v_description := 'Updated project "' || new.project_name || '"';
+        v_action := 'UPDATE';
+        v_description := 'Updated project ' || new.project_name;
+
+        -- Check assignments and append to description
+        declare
+          v_assignments text := '';
+        begin
+          -- Creative Lead assignment
+          if (old.creative_lead_id is null and new.creative_lead_id is not null) or 
+             (old.creative_lead_id is distinct from new.creative_lead_id and new.creative_lead_id is not null) then
+            declare
+              v_lead_name text;
+            begin
+              select name into v_lead_name from public.users where user_id = new.creative_lead_id;
+              if v_lead_name is not null then
+                v_assignments := v_assignments || ' and assigned Creative Lead ' || v_lead_name;
+              end if;
+            end;
+          end if;
+
+          -- Designer assignment
+          if (old.designer_name is null and new.designer_name is not null) or 
+             (old.designer_name is distinct from new.designer_name and new.designer_name is not null) then
+            v_assignments := v_assignments || ' and assigned Designer ' || new.designer_name;
+          end if;
+
+          -- Account Service (manager_lead_name) assignment
+          if (old.manager_lead_name is null and new.manager_lead_name is not null) or 
+             (old.manager_lead_name is distinct from new.manager_lead_name and new.manager_lead_name is not null) then
+            v_assignments := v_assignments || ' and assigned Account Service ' || new.manager_lead_name;
+          end if;
+
+          if v_assignments <> '' then
+            v_description := v_description || v_assignments;
+          end if;
+        end;
+
+        v_description := v_description || ' by ' || v_user_name;
       end if;
     elsif tg_op = 'DELETE' then
-      v_action := 'delete';
+      v_action := 'DELETE';
       v_resource_name := old.project_name;
-      v_record_id := old.project_id;
-      v_description := 'Deleted project "' || old.project_name || '"';
+      v_description := 'Deleted project ' || old.project_name || ' by ' || v_user_name;
     end if;
 
   elsif tg_table_name = 'assets' then
     if tg_op = 'INSERT' then
-      v_action := 'upload';
+      v_action := 'UPLOAD';
       v_resource_name := new.asset_name;
-      v_record_id := new.asset_id;
-      v_description := 'Uploaded asset "' || new.asset_name || '"';
+      v_description := 'Uploaded asset ' || new.asset_name || ' by ' || v_user_name;
     elsif tg_op = 'UPDATE' then
       v_resource_name := new.asset_name;
-      v_record_id := new.asset_id;
-
-      -- Check if status changed
       if old.status is distinct from new.status then
         if new.status = 'Approved' then
-          v_action := 'approve';
-          v_description := 'Approved asset "' || new.asset_name || '"';
+          v_action := 'APPROVE';
+          v_description := 'Approved asset ' || new.asset_name || ' by ' || v_user_name;
         elsif new.status = 'Revision' then
-          v_action := 'reject';
-          v_description := 'Requested revision for asset "' || new.asset_name || '"';
+          v_action := 'REJECT';
+          v_description := 'Requested revision for asset ' || new.asset_name || ' by ' || v_user_name;
         else
-          v_action := 'update';
-          v_description := 'Updated asset "' || new.asset_name || '" status to ' || new.status;
+          v_action := 'UPDATE';
+          v_description := 'Updated asset ' || new.asset_name || ' status to ' || new.status || ' by ' || v_user_name;
         end if;
       else
-        v_action := 'update';
-        v_description := 'Updated asset "' || new.asset_name || '"';
+        v_action := 'UPDATE';
+        v_description := 'Updated asset ' || new.asset_name || ' by ' || v_user_name;
       end if;
     elsif tg_op = 'DELETE' then
-      v_action := 'delete';
+      v_action := 'DELETE';
       v_resource_name := old.asset_name;
-      v_record_id := old.asset_id;
-      v_description := 'Deleted asset "' || old.asset_name || '"';
+      v_description := 'Deleted asset ' || old.asset_name || ' by ' || v_user_name;
     end if;
 
   elsif tg_table_name = 'asset_versions' then
     if tg_op = 'INSERT' then
-      v_action := 'upload';
-      -- Get asset name from parent asset
+      v_action := 'UPLOAD';
       select a.asset_name into v_resource_name
       from public.assets a
       where a.asset_id = new.asset_id;
-      v_record_id := new.asset_id;
-      v_description := 'Uploaded new version for asset "' || coalesce(v_resource_name, 'unknown') || '"';
+      v_description := 'Uploaded new version for asset ' || coalesce(v_resource_name, 'unknown') || ' by ' || v_user_name;
     elsif tg_op = 'DELETE' then
-      v_action := 'delete';
+      v_action := 'DELETE';
       select a.asset_name into v_resource_name
       from public.assets a
       where a.asset_id = old.asset_id;
-      v_record_id := old.asset_id;
-      v_description := 'Deleted version of asset "' || coalesce(v_resource_name, 'unknown') || '"';
+      v_description := 'Deleted version of asset ' || coalesce(v_resource_name, 'unknown') || ' by ' || v_user_name;
     else
       return null;
     end if;
 
   elsif tg_table_name = 'comments' then
     if tg_op = 'INSERT' then
-      v_action := 'comment';
-      -- Get asset name for the comment context
+      v_action := 'COMMENT';
       select a.asset_name into v_resource_name
       from public.assets a
       where a.asset_id = new.asset_id;
-      v_record_id := new.asset_id;
-      v_description := 'Commented on asset "' || coalesce(v_resource_name, 'unknown') || '"';
+      v_description := 'Added comment on ' || coalesce(v_resource_name, 'unknown asset') || ' by ' || v_user_name;
     elsif tg_op = 'DELETE' then
-      v_action := 'comment';
+      v_action := 'DELETE';
       select a.asset_name into v_resource_name
       from public.assets a
       where a.asset_id = old.asset_id;
-      v_record_id := old.asset_id;
-      v_description := 'Deleted comment on asset "' || coalesce(v_resource_name, 'unknown') || '"';
+      v_description := 'Deleted comment on ' || coalesce(v_resource_name, 'unknown asset') || ' by ' || v_user_name;
     else
       return null;
     end if;
 
+  elsif tg_table_name = 'users' then
+    if tg_op = 'INSERT' then
+      v_action := 'CREATE';
+      v_resource_name := new.name;
+      v_description := 'Created user ' || new.name || ' by ' || v_user_name;
+    elsif tg_op = 'UPDATE' then
+      v_action := 'UPDATE';
+      v_resource_name := new.name;
+      v_description := 'Updated user ' || new.name || ' by ' || v_user_name;
+    elsif tg_op = 'DELETE' then
+      v_action := 'DELETE';
+      v_resource_name := old.name;
+      v_description := 'Deleted user ' || old.name || ' by ' || v_user_name;
+    end if;
+
+  elsif tg_table_name = 'project_tasks' then
+    declare
+      v_proj_name text;
+    begin
+      select project_name into v_proj_name 
+      from public.projects 
+      where project_id = coalesce(new.project_id, old.project_id);
+      
+      v_resource_name := coalesce(new.task_name, old.task_name);
+      
+      if tg_op = 'INSERT' then
+        v_action := 'CREATE';
+        v_description := 'Created task "' || new.task_name || '" for project ' || v_resource_name || ' by ' || v_user_name;
+      elsif tg_op = 'UPDATE' then
+        v_action := 'UPDATE';
+        if old.status is distinct from new.status then
+          v_description := 'Updated task "' || new.task_name || '" status to ' || new.status || ' for project ' || v_resource_name || ' by ' || v_user_name;
+        else
+          v_description := 'Updated task "' || new.task_name || '" for project ' || v_resource_name || ' by ' || v_user_name;
+        end if;
+      elsif tg_op = 'DELETE' then
+        v_action := 'DELETE';
+        v_description := 'Deleted task "' || old.task_name || '" from project ' || v_resource_name || ' by ' || v_user_name;
+      end if;
+    end;
+
+  elsif tg_table_name = 'task_assignments' then
+    declare
+      v_task_id uuid;
+      v_designer_id uuid;
+      v_task_name text;
+      v_designer_name text;
+      v_proj_id uuid;
+      v_proj_name text;
+    begin
+      v_task_id := coalesce(new.task_id, old.task_id);
+      v_designer_id := coalesce(new.designer_id, old.designer_id);
+      
+      select task_name, project_id into v_task_name, v_proj_id from public.project_tasks where task_id = v_task_id;
+      select name into v_designer_name from public.users where user_id = v_designer_id;
+      select project_name into v_proj_name from public.projects where project_id = v_proj_id;
+      
+      v_resource_name := coalesce(v_task_name, 'unknown task');
+      
+      if tg_op = 'INSERT' then
+        v_action := 'CREATE';
+        v_description := 'Assigned task "' || coalesce(v_task_name, 'unknown task') || '" to designer ' || coalesce(v_designer_name, 'unknown designer') || ' by ' || v_user_name;
+      elsif tg_op = 'DELETE' then
+        v_action := 'DELETE';
+        v_description := 'Unassigned task "' || coalesce(v_task_name, 'unknown task') || '" from designer ' || coalesce(v_designer_name, 'unknown designer') || ' by ' || v_user_name;
+      end if;
+    end;
+
   else
     -- For any other table, use generic values
     if tg_op = 'INSERT' then
-      v_action := 'create';
-      v_description := 'Created ' || tg_table_name || ' record';
+      v_action := 'CREATE';
+      v_description := 'Created ' || tg_table_name || ' record by ' || v_user_name;
     elsif tg_op = 'UPDATE' then
-      v_action := 'update';
-      v_description := 'Updated ' || tg_table_name || ' record';
+      v_action := 'UPDATE';
+      v_description := 'Updated ' || tg_table_name || ' record by ' || v_user_name;
     elsif tg_op = 'DELETE' then
-      v_action := 'delete';
-      v_description := 'Deleted ' || tg_table_name || ' record';
+      v_action := 'DELETE';
+      v_description := 'Deleted ' || tg_table_name || ' record by ' || v_user_name;
     end if;
     v_resource_name := null;
-    v_record_id := null;
   end if;
 
-  -- Insert the audit log entry using the new schema columns
+  -- Insert EXACTLY ONE audit log entry.
   insert into public.audit_logs (
-    user_id, user_role,
-    action, table_name, record_id, resource_name, description, created_at
+    user_id, user_name, user_role,
+    action, table_name, record_id, resource_name, description,
+    old_data, new_data, created_at
   ) values (
     v_user_id,
+    v_user_name,
     v_user_role,
     v_action,
     tg_table_name,
     v_record_id,
     v_resource_name,
     v_description,
-    timezone('Asia/Phnom_Penh', now())
+    v_old_data,
+    v_new_data,
+    now()
   );
 
-  return null; -- For AFTER triggers, return value is ignored
+  if tg_op = 'DELETE' then
+    return old;
+  else
+    return new;
+  end if;
 end;
 $$;
 
 
 -- =========================================================================
--- 3. DATABASE TRIGGERS
--- Automatically log INSERT, UPDATE, DELETE on key tables
+-- 5. DATABASE TRIGGERS RECREATION
 -- =========================================================================
 
 -- Projects
-drop trigger if exists projects_audit_trigger on public.projects;
 create trigger projects_audit_trigger
 after insert or update or delete
 on public.projects
@@ -239,7 +410,6 @@ for each row
 execute function public.create_audit_log();
 
 -- Assets
-drop trigger if exists assets_audit_trigger on public.assets;
 create trigger assets_audit_trigger
 after insert or update or delete
 on public.assets
@@ -247,7 +417,6 @@ for each row
 execute function public.create_audit_log();
 
 -- Asset Versions
-drop trigger if exists asset_versions_audit_trigger on public.asset_versions;
 create trigger asset_versions_audit_trigger
 after insert or delete
 on public.asset_versions
@@ -255,9 +424,29 @@ for each row
 execute function public.create_audit_log();
 
 -- Comments
-drop trigger if exists comments_audit_trigger on public.comments;
 create trigger comments_audit_trigger
 after insert or delete
 on public.comments
+for each row
+execute function public.create_audit_log();
+
+-- Users
+create trigger users_audit_trigger
+after insert or update or delete
+on public.users
+for each row
+execute function public.create_audit_log();
+
+-- Project Tasks
+create trigger project_tasks_audit_trigger
+after insert or update or delete
+on public.project_tasks
+for each row
+execute function public.create_audit_log();
+
+-- Task Assignments
+create trigger task_assignments_audit_trigger
+after insert or delete
+on public.task_assignments
 for each row
 execute function public.create_audit_log();

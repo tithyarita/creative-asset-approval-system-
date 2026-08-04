@@ -1,8 +1,27 @@
 -- =========================================================================
--- MIGRATION: Create notifications table
--- Enables real-time alerts for designers when they are assigned tasks, 
--- comments are added, assets are uploaded/approved/rejected, etc.
+-- MIGRATION: Create notifications table and assignment/comment/asset triggers
+-- Enables real-time alerts for creative leads when assigned projects,
+-- designers when assigned tasks, designers when their assets receive comments,
+-- designers when assets are approved, and designers when projects are completed.
 -- =========================================================================
+
+-- Safe enablement of Supabase Realtime for notifications
+do $$
+begin
+  begin
+    alter publication supabase_realtime add table public.notifications;
+  exception when others then
+    null;
+  end;
+end;
+$$;
+
+-- Drop triggers if they exist
+drop trigger if exists projects_notification_trigger on public.projects;
+drop trigger if exists task_assignments_notification_trigger on public.task_assignments;
+drop trigger if exists comments_notification_trigger on public.comments;
+drop trigger if exists assets_notification_trigger on public.assets;
+drop function if exists public.create_assignment_notification() cascade;
 
 -- 1. Create notifications table
 create table if not exists public.notifications (
@@ -21,7 +40,8 @@ create table if not exists public.notifications (
       'comment_added',
       'revision_requested',
       'project_assigned',
-      'deadline_reminder'
+      'deadline_reminder',
+      'project_completed'
     )
   ),
   is_read boolean not null default false,
@@ -55,3 +75,206 @@ create policy "authenticated can insert notifications"
 on public.notifications for insert
 to authenticated
 with check (true);
+
+-- =========================================================================
+-- 5. FUNCTION: create_assignment_notification()
+-- Fired automatically to generate notifications on assignments, comments,
+-- asset status updates, and project completion.
+-- =========================================================================
+create or replace function public.create_assignment_notification()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_task_name text;
+  v_project_id uuid;
+  v_project_name text;
+begin
+  if tg_table_name = 'projects' then
+    -- Check if creative_lead_id was assigned or updated
+    if (tg_op = 'INSERT' and new.creative_lead_id is not null) or
+       (tg_op = 'UPDATE' and coalesce(old.creative_lead_id, '00000000-0000-0000-0000-000000000000'::uuid) is distinct from coalesce(new.creative_lead_id, '00000000-0000-0000-0000-000000000000'::uuid) and new.creative_lead_id is not null) then
+      
+      insert into public.notifications (
+        user_id,
+        project_id,
+        title,
+        message,
+        type
+      ) values (
+        new.creative_lead_id,
+        new.project_id,
+        'Project Assigned',
+        'You have been assigned as Creative Lead for project "' || new.project_name || '".',
+        'project_assigned'
+      );
+    end if;
+
+    -- Check if project is marked as Completed
+    if tg_op = 'UPDATE' and old.status is distinct from new.status and new.status = 'Completed' then
+      declare
+        v_designer_rec record;
+      begin
+        for v_designer_rec in (
+          select distinct ta.designer_id
+          from public.task_assignments ta
+          join public.project_tasks pt on pt.task_id = ta.task_id
+          where pt.project_id = new.project_id
+        ) loop
+          insert into public.notifications (
+            user_id,
+            project_id,
+            title,
+            message,
+            type
+          ) values (
+            v_designer_rec.designer_id,
+            new.project_id,
+            'Project Completed',
+            'The project "' || new.project_name || '" has been completed.',
+            'project_completed'
+          );
+        end loop;
+      end;
+    end if;
+    return new;
+
+  elsif tg_table_name = 'task_assignments' then
+    if tg_op = 'INSERT' then
+      -- Get task details
+      select project_id, task_name into v_project_id, v_task_name
+      from public.project_tasks
+      where task_id = new.task_id;
+
+      -- Get project details
+      select project_name into v_project_name
+      from public.projects
+      where project_id = v_project_id;
+
+      insert into public.notifications (
+        user_id,
+        project_id,
+        title,
+        message,
+        type
+      ) values (
+        new.designer_id,
+        v_project_id,
+        'Task Assigned',
+        'You have been assigned to task "' || coalesce(v_task_name, 'unknown task') || '" in project "' || coalesce(v_project_name, 'unknown project') || '".',
+        'project_assigned'
+      );
+    end if;
+    return new;
+
+  elsif tg_table_name = 'comments' then
+    if tg_op = 'INSERT' then
+      declare
+        v_uploader_id uuid;
+        v_asset_name text;
+        v_commenter_name text;
+      begin
+        -- Get asset uploader, name and project reference
+        select uploaded_by, asset_name, project_id into v_uploader_id, v_asset_name, v_project_id
+        from public.assets
+        where asset_id = new.asset_id;
+
+        -- Get commenter name
+        select name into v_commenter_name
+        from public.users
+        where user_id = new.comment_by;
+
+        -- Notify designer (uploader) if they are not the author of the comment
+        if v_uploader_id is not null and v_uploader_id is distinct from new.comment_by then
+          insert into public.notifications (
+            user_id,
+            project_id,
+            asset_id,
+            title,
+            message,
+            type
+          ) values (
+            v_uploader_id,
+            v_project_id,
+            new.asset_id,
+            'New Comment',
+            coalesce(v_commenter_name, 'Someone') || ' commented on your asset "' || coalesce(v_asset_name, 'unknown') || '".',
+            'comment_added'
+          );
+        end if;
+      end;
+    end if;
+    return new;
+
+  elsif tg_table_name = 'assets' then
+    if tg_op = 'UPDATE' then
+      -- If the asset status changes
+      if old.status is distinct from new.status then
+        if new.status = 'Approved' then
+          insert into public.notifications (
+            user_id,
+            project_id,
+            asset_id,
+            title,
+            message,
+            type
+          ) values (
+            new.uploaded_by,
+            new.project_id,
+            new.asset_id,
+            'Asset Approved',
+            'Your asset "' || new.asset_name || '" has been approved.',
+            'asset_approved'
+          );
+        elsif new.status = 'Revision' then
+          insert into public.notifications (
+            user_id,
+            project_id,
+            asset_id,
+            title,
+            message,
+            type
+          ) values (
+            new.uploaded_by,
+            new.project_id,
+            new.asset_id,
+            'Revision Requested',
+            'Revision has been requested for your asset "' || new.asset_name || '".',
+            'revision_requested'
+          );
+        end if;
+      end if;
+    end if;
+    return new;
+  end if;
+
+  return null;
+end;
+$$;
+
+-- 6. Create Database Triggers
+create trigger projects_notification_trigger
+after insert or update
+on public.projects
+for each row
+execute function public.create_assignment_notification();
+
+create trigger task_assignments_notification_trigger
+after insert
+on public.task_assignments
+for each row
+execute function public.create_assignment_notification();
+
+create trigger comments_notification_trigger
+after insert
+on public.comments
+for each row
+execute function public.create_assignment_notification();
+
+create trigger assets_notification_trigger
+after update
+on public.assets
+for each row
+execute function public.create_assignment_notification();

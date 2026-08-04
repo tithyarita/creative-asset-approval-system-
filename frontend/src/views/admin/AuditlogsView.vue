@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 
@@ -124,7 +124,7 @@ async function fetchAuditLogs() {
       .map(log => {
         const payload = log.new_data || log.old_data
         const realUserId = payload?.uploaded_by || payload?.comment_by || payload?.user_id || log.user_id
-        const actorName = userMap.value[realUserId] || log.actor?.name || 'System'
+        const actorName = log.user_name || userMap.value[realUserId] || log.actor?.name || 'System'
         const normAction = log.action ? log.action.toUpperCase() : ''
         
         // Map human-friendly action labels
@@ -450,9 +450,27 @@ function resetPage() {
 }
 
 // ── Mounted ────────────────────────────────────────────────────────
+let realtimeSubscription = null
+
 onMounted(async () => {
   await fetchUsers()
   await fetchAuditLogs()
+
+  realtimeSubscription = supabase
+    .channel('audit-logs-changes')
+    .on('postgres_changes',
+      { event: '*', schema: 'public', table: 'audit_logs' },
+      () => {
+        fetchAuditLogs()
+      }
+    )
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (realtimeSubscription) {
+    supabase.removeChannel(realtimeSubscription)
+  }
 })
 </script>
 
@@ -582,9 +600,12 @@ onMounted(async () => {
 
               <!-- Details -->
               <td class="detail-cell">
-                <button class="view-details-btn" @click="openDetails(log)">
-                  View Details
-                </button>
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+                  <span class="detail-text" :title="log.detail">{{ log.detail }}</span>
+                  <button class="view-details-btn" style="flex-shrink: 0;" @click="openDetails(log)">
+                    View Data
+                  </button>
+                </div>
               </td>
             </tr>
 
