@@ -1,11 +1,13 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth'
+import ProjectGantt from '../../components/ProjectGantt.vue'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 
 const projects = ref([])
@@ -75,10 +77,12 @@ const statsCards = computed(() => [
 // ===== TASK MANAGEMENT STATE =====
 const showTaskModal = ref(false)
 const editingTask = ref(null)
+const taskViewMode = ref('list')
 const taskForm = ref({
   task_name: '',
   description: '',
   status: 'Pending',
+  start_date: '',
   due_date: '',
   designer_ids: [],
 })
@@ -201,6 +205,15 @@ async function fetchProjects() {
         raw: p,
       }
     })
+
+    // Auto-open project detail modal if projectId query parameter is present
+    const queryProjectId = route.query.projectId
+    if (queryProjectId) {
+      const proj = projects.value.find(p => p.project_id === queryProjectId)
+      if (proj) {
+        openDetailModal(proj)
+      }
+    }
   } catch (err) {
     console.error('fetchProjects error', err)
   } finally {
@@ -803,6 +816,7 @@ function openCreateTaskModal(projectId) {
     task_name: '',
     description: '',
     status: 'Pending',
+    start_date: '',
     due_date: '',
     designer_ids: [],
   }
@@ -815,6 +829,7 @@ function openEditTaskModal(task) {
     task_name: task.task_name,
     description: task.description || '',
     status: task.status,
+    start_date: task.start_date ? task.start_date.split('T')[0] : '',
     due_date: task.due_date ? task.due_date.split('T')[0] : '',
     designer_ids: [],
   }
@@ -827,6 +842,27 @@ function openEditTaskModal(task) {
       taskForm.value.designer_ids = (data || []).map(a => a.designer_id)
     })
   showTaskModal.value = true
+}
+
+async function handleTaskDatesUpdate({ task_id, start_date, due_date }) {
+  try {
+    const { error } = await supabase
+      .from('project_tasks')
+      .update({ start_date, due_date })
+      .eq('task_id', task_id)
+    if (error) throw error
+    
+    // Update local dates immediately
+    const t = projectTasks.value.find(task => task.task_id === task_id)
+    if (t) {
+      t.start_date = start_date
+      t.due_date = due_date
+      t.parsedStart = new Date(start_date)
+      t.parsedDue = new Date(due_date)
+    }
+  } catch (err) {
+    console.error('handleTaskDatesUpdate error', err)
+  }
 }
 
 async function saveTask() {
@@ -850,6 +886,7 @@ async function saveTask() {
           task_name: taskForm.value.task_name,
           description: taskForm.value.description || null,
           status: taskForm.value.status,
+          start_date: taskForm.value.start_date || null,
           due_date: taskForm.value.due_date || null,
         })
         .eq('task_id', editingTask.value.task_id)
@@ -863,6 +900,7 @@ async function saveTask() {
           task_name: taskForm.value.task_name,
           description: taskForm.value.description || null,
           status: taskForm.value.status,
+          start_date: taskForm.value.start_date || null,
           due_date: taskForm.value.due_date || null,
           created_by: userId,
         })
@@ -1300,43 +1338,78 @@ onMounted(() => {
             </div>
             <!-- Tasks Section -->
             <div class="project-tasks-section">
-              <div class="tasks-section-header">
-                <span class="detail-label">Tasks ({{ projectTasks.length }})</span>
+              <div class="tasks-section-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+                <div style="display: flex; align-items: center; gap: 16px;">
+                  <span class="detail-label" style="margin-bottom: 0;">Tasks ({{ projectTasks.length }})</span>
+                  
+                  <!-- List/Timeline View Toggle -->
+                  <div class="view-toggle-group" style="display: flex; background: #e2e8f0; padding: 2px; border-radius: 6px;">
+                    <button 
+                      type="button"
+                      class="toggle-btn"
+                      :style="taskViewMode === 'list' ? 'background: white; color: #0f172a; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;' : 'background: transparent; color: #64748b; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;'"
+                      @click="taskViewMode = 'list'"
+                    >
+                      LIST
+                    </button>
+                    <button 
+                      type="button"
+                      class="toggle-btn"
+                      :style="taskViewMode === 'timeline' ? 'background: white; color: #0f172a; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;' : 'background: transparent; color: #64748b; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;'"
+                      @click="taskViewMode = 'timeline'"
+                    >
+                      TIMELINE
+                    </button>
+                  </div>
+                </div>
+
                 <button class="btn-add-task" @click="openCreateTaskModal(viewingProject.project_id)">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5V19"/><path d="M5 12H19"/></svg>
                   Add Task
                 </button>
               </div>
+
               <div v-if="tasksLoading" class="tasks-loading">Loading tasks...</div>
               <div v-else-if="projectTasks.length === 0" class="tasks-empty">No tasks defined yet. Create tasks and assign designers.</div>
-              <div v-else class="tasks-list">
-                <div v-for="task in projectTasks" :key="task.task_id" class="task-item-row">
-                  <div class="task-item-left">
-                    <span class="task-status-dot" :class="getTaskStatusClass(task.status)"></span>
-                    <div class="task-item-info">
-                      <span class="task-item-name">{{ task.task_name }}</span>
-                      <span class="task-item-meta">
-                        <span class="task-status-text" :class="getTaskStatusClass(task.status)">{{ task.status }}</span>
-                        <span v-if="task.due_date" class="task-due"> · Due: {{ formatTaskDate(task.due_date) }}</span>
-                      </span>
-                      <div v-if="taskDesignersMap[task.task_id] && taskDesignersMap[task.task_id].length > 0" class="task-designers">
-                        <span class="task-designer-label">Designers:</span>
-                        <div class="task-designer-tags">
-                          <span v-for="(name, idx) in taskDesignersMap[task.task_id]" :key="idx" class="designer-tag">{{ name }}</span>
+              <div v-else>
+                <!-- List View -->
+                <div v-if="taskViewMode === 'list'" class="tasks-list">
+                  <div v-for="task in projectTasks" :key="task.task_id" class="task-item-row">
+                    <div class="task-item-left">
+                      <span class="task-status-dot" :class="getTaskStatusClass(task.status)"></span>
+                      <div class="task-item-info">
+                        <span class="task-item-name">{{ task.task_name }}</span>
+                        <span class="task-item-meta">
+                          <span class="task-status-text" :class="getTaskStatusClass(task.status)">{{ task.status }}</span>
+                          <span v-if="task.due_date" class="task-due"> · Due: {{ formatTaskDate(task.due_date) }}</span>
+                        </span>
+                        <div v-if="taskDesignersMap[task.task_id] && taskDesignersMap[task.task_id].length > 0" class="task-designers">
+                          <span class="task-designer-label">Designers:</span>
+                          <div class="task-designer-tags">
+                            <span v-for="(name, idx) in taskDesignersMap[task.task_id]" :key="idx" class="designer-tag">{{ name }}</span>
+                          </div>
                         </div>
+                        <div v-else class="task-no-designers">No designers assigned</div>
                       </div>
-                      <div v-else class="task-no-designers">No designers assigned</div>
+                    </div>
+                    <div class="task-item-actions">
+                      <button class="task-action-btn edit" title="Edit Task" @click="openEditTaskModal(task)">
+                        <svg viewBox="0 0 24 24" width="13" height="13"><path d="M11 4H4C3.46957 4 2.96086 4.21071 2.58579 4.58579C2.21071 4.96086 2 5.46957 2 6V20C2 20.5304 2.21071 21.0391 2.58579 21.4142C2.96086 21.7893 3.46957 22 4 22H18C18.5304 22 19.0391 21.7893 19.4142 21.4142C19.7893 21.0391 20 20.5304 20 20V13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M18.5 2.5C18.8978 2.10217 19.4374 1.87868 20 1.87868C20.5626 1.87868 21.1022 2.10217 21.5 2.5C21.8978 2.89782 22.1213 3.43739 22.1213 4C22.1213 4.56261 21.8978 5.10217 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                      </button>
+                      <button class="task-action-btn delete" title="Delete Task" @click="deleteTask(task)">
+                        <svg viewBox="0 0 24 24" width="13" height="13"><path d="M3 6H21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M19 6V20C19 21 18 22 17 22H7C6 22 5 21 5 20V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 6V4C8 3 9 2 10 2H14C15 2 16 3 16 4V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                      </button>
                     </div>
                   </div>
-                  <div class="task-item-actions">
-                    <button class="task-action-btn edit" title="Edit Task" @click="openEditTaskModal(task)">
-                      <svg viewBox="0 0 24 24" width="13" height="13"><path d="M11 4H4C3.46957 4 2.96086 4.21071 2.58579 4.58579C2.21071 4.96086 2 5.46957 2 6V20C2 20.5304 2.21071 21.0391 2.58579 21.4142C2.96086 21.7893 3.46957 22 4 22H18C18.5304 22 19.0391 21.7893 19.4142 21.4142C19.7893 21.0391 20 20.5304 20 20V13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M18.5 2.5C18.8978 2.10217 19.4374 1.87868 20 1.87868C20.5626 1.87868 21.1022 2.10217 21.5 2.5C21.8978 2.89782 22.1213 3.43739 22.1213 4C22.1213 4.56261 21.8978 5.10217 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-                    </button>
-                    <button class="task-action-btn delete" title="Delete Task" @click="deleteTask(task)">
-                      <svg viewBox="0 0 24 24" width="13" height="13"><path d="M3 6H21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M19 6V20C19 21 18 22 17 22H7C6 22 5 21 5 20V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 6V4C8 3 9 2 10 2H14C15 2 16 3 16 4V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-                    </button>
-                  </div>
                 </div>
+
+                <!-- Timeline View -->
+                <ProjectGantt 
+                  v-else
+                  :tasks="projectTasks"
+                  :designers-map="taskDesignersMap"
+                  @update-dates="handleTaskDatesUpdate"
+                />
               </div>
             </div>
 
@@ -1534,7 +1607,7 @@ onMounted(() => {
               <label>Description</label>
               <textarea v-model="taskForm.description" placeholder="Brief description of the task..." rows="2"></textarea>
             </div>
-            <div class="form-row">
+            <div class="form-row" style="grid-template-columns: 1fr 1fr 1fr;">
               <div class="form-group">
                 <label>Status</label>
                 <select v-model="taskForm.status">
@@ -1543,6 +1616,10 @@ onMounted(() => {
                   <option value="Completed">Completed</option>
                   <option value="On Hold">On Hold</option>
                 </select>
+              </div>
+              <div class="form-group">
+                <label>Start Date</label>
+                <input v-model="taskForm.start_date" type="date" />
               </div>
               <div class="form-group">
                 <label>Due Date</label>

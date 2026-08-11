@@ -1,10 +1,11 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 
 const router = useRouter()
+const route = useRoute()
 
 const projects = ref([])
 const searchQuery = ref('')
@@ -130,6 +131,15 @@ async function fetchProjects() {
         raw: p,
       }
     })
+
+    // Auto-open project detail modal if projectId query parameter is present
+    const queryProjectId = route.query.projectId
+    if (queryProjectId) {
+      const proj = projects.value.find(p => p.project_id === queryProjectId)
+      if (proj) {
+        openDetailModal(proj)
+      }
+    }
   } catch (err) {
     console.error('fetchProjects error', err)
   } finally {

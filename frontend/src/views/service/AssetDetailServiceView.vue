@@ -1,9 +1,11 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import AssetAnnotator from '../../components/AssetAnnotator.vue'
+import VersionComparer from '../../components/VersionComparer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -11,6 +13,30 @@ const authStore = useAuthStore()
 
 const asset = ref(null)
 const loading = ref(true)
+const assetVersions = ref([])
+
+const computedVersions = computed(() => {
+  if (assetVersions.value.length > 0) {
+    return assetVersions.value
+  }
+  if (asset.value) {
+    return [{
+      version_id: 'current',
+      version_number: asset.value.current_version || 1,
+      file_name: asset.value.file_name,
+      file_path: asset.value.file_path,
+      file_type: asset.value.file_type,
+      file_size: asset.value.file_size,
+      author: asset.value.author || 'Unknown',
+      created_at: asset.value.created_at || new Date().toISOString(),
+      isActive: true
+    }]
+  }
+  return []
+})
+
+const versionsLoading = ref(false)
+const showCompareModal = ref(false)
 const assetComments = ref([])
 const commentsLoading = ref(false)
 
@@ -123,11 +149,32 @@ async function fetchAsset() {
     }
 
     await fetchComments(assetId)
+    await fetchVersions(assetId)
   } catch (err) {
     console.error('fetchAsset error', err)
     goBack()
   } finally {
     loading.value = false
+  }
+}
+
+async function fetchVersions(assetId) {
+  versionsLoading.value = true
+  try {
+    const { data, error } = await supabase
+      .from('asset_versions')
+      .select('*, users!asset_versions_uploaded_by_fkey(name)')
+      .eq('asset_id', assetId)
+      .order('version_number', { ascending: false })
+    if (error) throw error
+    assetVersions.value = (data || []).map(v => ({
+      ...v,
+      author: v.users?.name || 'Unknown',
+    }))
+  } catch (err) {
+    console.error('fetchVersions error', err)
+  } finally {
+    versionsLoading.value = false
   }
 }
 
@@ -157,8 +204,9 @@ function openCommentModal() {
   showCommentModal.value = true
 }
 
-async function submitComment() {
-  if (!newComment.value.trim() || !asset.value) return
+async function submitComment(commentText = '', annotation = null) {
+  const text = typeof commentText === 'string' && commentText ? commentText : newComment.value
+  if (!text.trim() || !asset.value) return
   commentLoading.value = true
   try {
     const userId = authStore.user?.id
@@ -170,7 +218,8 @@ async function submitComment() {
         asset_id: asset.value.asset_id,
         project_id: asset.value.project_id,
         comment_by: userId,
-        comment: newComment.value.trim(),
+        comment: text.trim(),
+        annotation: annotation // stores { x, y } coordinates in JSON
       })
     if (error) throw error
 
@@ -238,7 +287,11 @@ onMounted(() => {
           <div class="detail-left">
             <div class="file-preview-card">
               <div v-if="isImage(asset.file_type)" class="file-preview-image">
-                <img :src="getPublicUrl(asset.file_path)" :alt="asset.asset_name" @click="openFileInNewTab(asset.file_path)" style="cursor:pointer" />
+                <AssetAnnotator 
+                  :asset="asset" 
+                  :comments="assetComments" 
+                  @comment-added="data => submitComment(data.commentText, data.annotation)" 
+                />
               </div>
               <div v-else class="file-preview-doc">
                 <span class="file-icon-large">{{ getFileIcon(asset.file_type) }}</span>
@@ -306,6 +359,34 @@ onMounted(() => {
                 </div>
               </div>
             </div>
+
+            <!-- Version History -->
+            <div class="version-history-section">
+              <div class="section-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; margin-top: 24px;">
+                <h3>Version History</h3>
+                <button v-if="computedVersions.length > 1" class="btn-secondary btn-sm" @click="showCompareModal = true" style="padding: 4px 8px; font-size: 11px;">Compare Versions</button>
+              </div>
+              <div v-if="versionsLoading" class="versions-loading">Loading versions...</div>
+              <div v-else-if="computedVersions.length === 0" class="versions-empty">No version history available.</div>
+              <div v-else class="version-list">
+                <div v-for="ver in computedVersions" :key="ver.version_id" class="version-item">
+                  <div class="version-number-badge" :style="ver.isActive ? 'background: #10b981;' : ''">v{{ ver.version_number }}</div>
+                  <div class="version-details">
+                    <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
+                      {{ ver.file_name }}
+                      <span v-if="ver.isActive" style="font-size: 10px; color: #10b981; margin-left: 4px; font-weight: 800;">(Active)</span>
+                    </a>
+                    <div class="version-meta-row">
+                      <span>{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
+                      <span class="version-separator">·</span>
+                      <span>{{ ver.author }}</span>
+                      <span class="version-separator">·</span>
+                      <span>{{ formatDate(ver.created_at) }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -334,6 +415,14 @@ onMounted(() => {
             </div>
           </div>
         </div>
+
+        <!-- ====== VERSION COMPARER MODAL ====== -->
+        <VersionComparer 
+          v-if="showCompareModal && asset" 
+          :asset="asset" 
+          :versions="assetVersions" 
+          @close="showCompareModal = false" 
+        />
       </template>
     </div>
   </DashboardLayout>
@@ -672,5 +761,81 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+/* Version History Section */
+.version-history-section {
+  background: white;
+  border-radius: 12px;
+  padding: 20px;
+  border: 1px solid #e2e8f0;
+  margin-top: 24px;
+}
+
+.versions-loading, .versions-empty {
+  text-align: center;
+  padding: 24px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.version-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #f1f5f9;
+  background: #f8fafc;
+  transition: all 0.2s;
+}
+
+.version-number-badge {
+  background: #0152cc;
+  color: white;
+  font-size: 11px;
+  font-weight: 800;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.version-details {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.version-file-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e293b;
+  text-decoration: none;
+}
+
+.version-file-name:hover {
+  color: #0152cc;
+}
+
+.version-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.version-separator {
+  color: #cbd5e1;
 }
 </style>

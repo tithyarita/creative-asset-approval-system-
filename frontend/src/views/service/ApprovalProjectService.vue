@@ -1,12 +1,13 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { jsPDF } from 'jspdf'
 import { useAuthStore } from '../../stores/auth'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 
 const filters = ['All projects', 'Pending approval', 'In review', 'Completed']
@@ -189,6 +190,15 @@ async function fetchProjects() {
       badge: 'on-track',
       notes: 'All Reviews Completed',
     }))
+
+    // Auto-open project detail modal if projectId query parameter is present
+    const queryProjectId = route.query.projectId
+    if (queryProjectId) {
+      const proj = projects.value.find(p => p.raw.project_id === queryProjectId)
+      if (proj) {
+        openDetailModal(proj)
+      }
+    }
   } catch (err) {
     console.error('Error fetching completed projects:', err)
     projects.value = []

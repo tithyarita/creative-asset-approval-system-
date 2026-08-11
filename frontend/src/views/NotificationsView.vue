@@ -120,25 +120,29 @@ function goToRelated(notif) {
   // Mark as read when clicked
   if (!notif.is_read) markAsRead(notif.notification_id)
 
-  // Navigate based on notification type
-  if (notif.project_id) {
-    // Navigate to the appropriate project view based on user role
-    const role = auth.userRole
-    if (role === 'Designer') {
-      router.push({ name: 'designer-projects' })
-    } else if (role === 'Creative Lead') {
-      router.push({ name: 'creativelead-projects' })
-    } else if (role === 'Admin') {
-      router.push({ name: 'admin-projects' })
-    }
-  } else if (notif.asset_id) {
-    const role = auth.userRole
+  const role = auth.userRole
+
+  // Navigate based on notification type - check asset_id first for comment / asset notifications
+  if (notif.asset_id) {
     if (role === 'Designer') {
       router.push({ name: 'designer-asset-detail', params: { assetId: notif.asset_id } })
     } else if (role === 'Creative Lead') {
       router.push({ name: 'creativelead-asset-detail', params: { assetId: notif.asset_id } })
     } else if (role === 'Admin') {
       router.push({ name: 'admin-asset-detail', params: { assetId: notif.asset_id } })
+    } else if (role === 'Account Service' || role === 'Service') {
+      router.push({ name: 'service-asset-detail', params: { assetId: notif.asset_id } })
+    }
+  } else if (notif.project_id) {
+    // Navigate to the appropriate project view based on user role and pass query parameter
+    if (role === 'Designer') {
+      router.push({ name: 'designer-projects', query: { projectId: notif.project_id } })
+    } else if (role === 'Creative Lead') {
+      router.push({ name: 'creativelead-projects', query: { projectId: notif.project_id } })
+    } else if (role === 'Admin') {
+      router.push({ name: 'admin-projects', query: { projectId: notif.project_id } })
+    } else if (role === 'Account Service' || role === 'Service') {
+      router.push({ name: 'service-approval-projects', query: { projectId: notif.project_id } })
     }
   }
 }

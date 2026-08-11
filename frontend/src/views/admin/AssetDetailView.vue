@@ -1,17 +1,40 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import AssetAnnotator from '../../components/AssetAnnotator.vue'
+import VersionComparer from '../../components/VersionComparer.vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
+const showCompareModal = ref(false)
 const asset = ref(null)
 const loading = ref(true)
 const assetVersions = ref([])
+
+const computedVersions = computed(() => {
+  if (assetVersions.value.length > 0) {
+    return assetVersions.value
+  }
+  if (asset.value) {
+    return [{
+      version_id: 'current',
+      version_number: asset.value.current_version || 1,
+      file_name: asset.value.file_name,
+      file_path: asset.value.file_path,
+      file_type: asset.value.file_type,
+      file_size: asset.value.file_size,
+      author: asset.value.author || 'Unknown',
+      created_at: asset.value.created_at || new Date().toISOString(),
+      isActive: true
+    }]
+  }
+  return []
+})
 const versionsLoading = ref(false)
 const assetComments = ref([])
 const commentsLoading = ref(false)
@@ -465,7 +488,11 @@ onMounted(() => {
             <!-- File preview -->
             <div class="file-preview-card">
               <div v-if="isImage(asset.file_type)" class="file-preview-image">
-                <img :src="getPublicUrl(asset.file_path)" :alt="asset.asset_name" @click="openFileInNewTab(asset.file_path)" style="cursor:pointer" />
+                <AssetAnnotator 
+                  :asset="asset" 
+                  :comments="assetComments" 
+                  :read-only="true"
+                />
               </div>
               <div v-else class="file-preview-doc">
                 <span class="file-icon-large">{{ getFileIcon(asset.file_type) }}</span>
@@ -543,8 +570,9 @@ onMounted(() => {
 
             <!-- Version History -->
             <div class="version-history-section">
-              <div class="section-header">
+              <div class="section-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                 <h3>Version History</h3>
+                <button v-if="computedVersions.length > 1" class="btn-secondary btn-sm" @click="showCompareModal = true" style="padding: 4px 8px; font-size: 11px;">Compare Versions</button>
               </div>
 
               <!-- Approval info -->
@@ -557,12 +585,15 @@ onMounted(() => {
               </div>
 
               <div v-if="versionsLoading" class="versions-loading">Loading versions...</div>
-              <div v-else-if="assetVersions.length === 0" class="versions-empty">No version history available.</div>
+              <div v-else-if="computedVersions.length === 0" class="versions-empty">No version history available.</div>
               <div v-else class="version-list">
-                <div v-for="ver in assetVersions" :key="ver.version_id" class="version-item">
-                  <div class="version-number-badge">v{{ ver.version_number }}</div>
+                <div v-for="ver in computedVersions" :key="ver.version_id" class="version-item">
+                  <div class="version-number-badge" :style="ver.isActive ? 'background: #10b981;' : ''">v{{ ver.version_number }}</div>
                   <div class="version-details">
-                    <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">{{ ver.file_name }}</a>
+                    <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
+                      {{ ver.file_name }}
+                      <span v-if="ver.isActive" style="font-size: 10px; color: #10b981; margin-left: 4px; font-weight: 800;">(Active)</span>
+                    </a>
                     <div class="version-meta-row">
                       <span>{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
                       <span class="version-separator">·</span>
@@ -635,6 +666,14 @@ onMounted(() => {
           </div>
         </div>
       </div>
+
+      <!-- ====== VERSION COMPARER MODAL ====== -->
+      <VersionComparer 
+        v-if="showCompareModal && asset" 
+        :asset="asset" 
+        :versions="assetVersions" 
+        @close="showCompareModal = false" 
+      />
     </div>
   </DashboardLayout>
 </template>

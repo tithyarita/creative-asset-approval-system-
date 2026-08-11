@@ -1,12 +1,14 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import DesignerSidebarNav from '../../components/DesignerSidebarNav.vue'
 import TopNav from '../../components/TopNav.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth'
+import ProjectGantt from '../../components/ProjectGantt.vue'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 
 const projects = ref([])
@@ -101,6 +103,7 @@ function formatDateTime(dateStr) {
 const projectTasks = ref([])
 const taskDesignersMap = ref({})
 const tasksLoading = ref(false)
+const taskViewMode = ref('list')
 
 const statsCards = computed(() => [
   { 
@@ -263,6 +266,15 @@ async function fetchProjects() {
         raw: p,
       }
     })
+
+    // Auto-open project detail modal if projectId query parameter is present
+    const queryProjectId = route.query.projectId
+    if (queryProjectId) {
+      const proj = projects.value.find(p => p.project_id === queryProjectId)
+      if (proj) {
+        openDetailModal(proj)
+      }
+    }
   } catch (err) {
     console.error('fetchProjects error', err)
   } finally {
@@ -953,38 +965,72 @@ onMounted(() => {
             </div>
             <!-- My Tasks Section (Designer View) -->
             <div class="project-tasks-section">
-              <div class="tasks-section-header">
-                <span class="detail-label">My Tasks ({{ projectTasks.length }})</span>
+              <div class="tasks-section-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+                <div style="display: flex; align-items: center; gap: 16px;">
+                  <span class="detail-label" style="margin-bottom: 0;">My Tasks ({{ projectTasks.length }})</span>
+                  
+                  <!-- List/Timeline View Toggle -->
+                  <div class="view-toggle-group" style="display: flex; background: #e2e8f0; padding: 2px; border-radius: 6px;">
+                    <button 
+                      type="button"
+                      class="toggle-btn"
+                      :style="taskViewMode === 'list' ? 'background: white; color: #0f172a; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;' : 'background: transparent; color: #64748b; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;'"
+                      @click="taskViewMode = 'list'"
+                    >
+                      LIST
+                    </button>
+                    <button 
+                      type="button"
+                      class="toggle-btn"
+                      :style="taskViewMode === 'timeline' ? 'background: white; color: #0f172a; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;' : 'background: transparent; color: #64748b; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;'"
+                      @click="taskViewMode = 'timeline'"
+                    >
+                      TIMELINE
+                    </button>
+                  </div>
+                </div>
               </div>
+
               <div v-if="tasksLoading" class="tasks-loading">Loading tasks...</div>
               <div v-else-if="projectTasks.length === 0" class="tasks-empty">No tasks assigned to you in this project.</div>
-              <div v-else class="tasks-list">
-                <div v-for="task in projectTasks" :key="task.task_id" class="task-item-row">
-                  <div class="task-item-left">
-                    <span class="task-status-dot" :class="getTaskStatusClass(task.status)"></span>
-                    <div class="task-item-info">
-                      <span class="task-item-name">{{ task.task_name }}</span>
-                      <span class="task-item-meta">
-                        <span class="task-status-text" :class="getTaskStatusClass(task.status)">{{ task.status }}</span>
-                        <span v-if="task.due_date" class="task-due"> · Due: {{ formatTaskDate(task.due_date) }}</span>
-                      </span>
-                      <div v-if="task.description" class="task-description-text">{{ task.description }}</div>
-                      <div v-if="taskDesignersMap[task.task_id] && taskDesignersMap[task.task_id].length > 0" class="task-designers">
-                        <span class="task-designer-label">Team:</span>
-                        <div class="task-designer-tags">
-                          <span v-for="(name, idx) in taskDesignersMap[task.task_id]" :key="idx" class="designer-tag">{{ name }}</span>
+              <div v-else>
+                <!-- List View -->
+                <div v-if="taskViewMode === 'list'" class="tasks-list">
+                  <div v-for="task in projectTasks" :key="task.task_id" class="task-item-row">
+                    <div class="task-item-left">
+                      <span class="task-status-dot" :class="getTaskStatusClass(task.status)"></span>
+                      <div class="task-item-info">
+                        <span class="task-item-name">{{ task.task_name }}</span>
+                        <span class="task-item-meta">
+                          <span class="task-status-text" :class="getTaskStatusClass(task.status)">{{ task.status }}</span>
+                          <span v-if="task.due_date" class="task-due"> · Due: {{ formatTaskDate(task.due_date) }}</span>
+                        </span>
+                        <div v-if="task.description" class="task-description-text">{{ task.description }}</div>
+                        <div v-if="taskDesignersMap[task.task_id] && taskDesignersMap[task.task_id].length > 0" class="task-designers">
+                          <span class="task-designer-label">Team:</span>
+                          <div class="task-designer-tags">
+                            <span v-for="(name, idx) in taskDesignersMap[task.task_id]" :key="idx" class="designer-tag">{{ name }}</span>
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                  <div class="task-item-actions">
-                    <select class="task-status-select" :value="task.status" @change="updateTaskStatus(task, $event.target.value)">
-                      <option value="Pending">⏳ Pending</option>
-                      <option value="In Progress">🔄 In Progress</option>
-                      <option value="Completed">✅ Completed</option>
-                    </select>
+                    <div class="task-item-actions">
+                      <select class="task-status-select" :value="task.status" @change="updateTaskStatus(task, $event.target.value)">
+                        <option value="Pending">⏳ Pending</option>
+                        <option value="In Progress">🔄 In Progress</option>
+                        <option value="Completed">✅ Completed</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
+
+                <!-- Timeline View -->
+                <ProjectGantt 
+                  v-else
+                  :tasks="projectTasks"
+                  :designers-map="taskDesignersMap"
+                  :read-only="true"
+                />
               </div>
             </div>
 

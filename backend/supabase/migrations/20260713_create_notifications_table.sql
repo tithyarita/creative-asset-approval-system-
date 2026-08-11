@@ -175,19 +175,105 @@ begin
         v_uploader_id uuid;
         v_asset_name text;
         v_commenter_name text;
+        v_commenter_role text;
+        v_creative_lead_id uuid;
       begin
-        -- Get asset uploader, name and project reference
-        select uploaded_by, asset_name, project_id into v_uploader_id, v_asset_name, v_project_id
-        from public.assets
-        where asset_id = new.asset_id;
-
-        -- Get commenter name
-        select name into v_commenter_name
+        -- Get commenter name and role
+        select name, role into v_commenter_name, v_commenter_role
         from public.users
         where user_id = new.comment_by;
 
-        -- Notify designer (uploader) if they are not the author of the comment
-        if v_uploader_id is not null and v_uploader_id is distinct from new.comment_by then
+        -- Get project details (creative lead and project name)
+        select creative_lead_id, project_name into v_creative_lead_id, v_project_name
+        from public.projects
+        where project_id = new.project_id;
+
+        -- If comment is on an asset, get asset details for notifying uploader
+        if new.asset_id is not null then
+          select uploaded_by, asset_name into v_uploader_id, v_asset_name
+          from public.assets
+          where asset_id = new.asset_id;
+
+          -- Notify designer (uploader) if they are not the author of the comment
+          if v_uploader_id is not null and v_uploader_id is distinct from new.comment_by then
+            insert into public.notifications (
+              user_id,
+              project_id,
+              asset_id,
+              title,
+              message,
+              type
+            ) values (
+              v_uploader_id,
+              new.project_id,
+              new.asset_id,
+              'New Comment',
+              coalesce(v_commenter_name, 'Someone') || ' commented on your asset "' || coalesce(v_asset_name, 'unknown') || '".',
+              'comment_added'
+            );
+          end if;
+        end if;
+
+        -- Notify creative lead if the commenter is a service role and is not the creative lead themselves
+        if v_creative_lead_id is not null 
+           and v_creative_lead_id is distinct from new.comment_by 
+           and v_commenter_role in ('Account Service', 'Service', 'Client Reviewer') then
+          
+          if new.asset_id is not null then
+            insert into public.notifications (
+              user_id,
+              project_id,
+              asset_id,
+              title,
+              message,
+              type
+            ) values (
+              v_creative_lead_id,
+              new.project_id,
+              new.asset_id,
+              'New Comment',
+              coalesce(v_commenter_name, 'Someone') || ' commented on asset "' || coalesce(v_asset_name, 'unknown') || '" in project "' || coalesce(v_project_name, 'unknown') || '".',
+              'comment_added'
+            );
+          else
+            insert into public.notifications (
+              user_id,
+              project_id,
+              title,
+              message,
+              type
+            ) values (
+              v_creative_lead_id,
+              new.project_id,
+              'New Project Comment',
+              coalesce(v_commenter_name, 'Someone') || ' commented on project "' || coalesce(v_project_name, 'unknown') || '".',
+              'comment_added'
+            );
+          end if;
+        end if;
+      end;
+    end if;
+    return new;
+
+  elsif tg_table_name = 'assets' then
+    if tg_op = 'INSERT' then
+      declare
+        v_creative_lead_id uuid;
+        v_project_name text;
+        v_uploader_name text;
+      begin
+        -- Get project details (creative lead and project name)
+        select creative_lead_id, project_name into v_creative_lead_id, v_project_name
+        from public.projects
+        where project_id = new.project_id;
+
+        -- Get uploader (designer) name
+        select name into v_uploader_name
+        from public.users
+        where user_id = new.uploaded_by;
+
+        -- Notify creative lead if they are assigned and not the uploader
+        if v_creative_lead_id is not null and v_creative_lead_id is distinct from new.uploaded_by then
           insert into public.notifications (
             user_id,
             project_id,
@@ -196,20 +282,16 @@ begin
             message,
             type
           ) values (
-            v_uploader_id,
-            v_project_id,
+            v_creative_lead_id,
+            new.project_id,
             new.asset_id,
-            'New Comment',
-            coalesce(v_commenter_name, 'Someone') || ' commented on your asset "' || coalesce(v_asset_name, 'unknown') || '".',
-            'comment_added'
+            'Asset Uploaded',
+            coalesce(v_uploader_name, 'A designer') || ' uploaded a new asset "' || new.asset_name || '" to project "' || coalesce(v_project_name, 'unknown') || '".',
+            'asset_uploaded'
           );
         end if;
       end;
-    end if;
-    return new;
-
-  elsif tg_table_name = 'assets' then
-    if tg_op = 'UPDATE' then
+    elsif tg_op = 'UPDATE' then
       -- If the asset status changes
       if old.status is distinct from new.status then
         if new.status = 'Approved' then
@@ -273,8 +355,9 @@ on public.comments
 for each row
 execute function public.create_assignment_notification();
 
+drop trigger if exists assets_notification_trigger on public.assets;
 create trigger assets_notification_trigger
-after update
+after insert or update
 on public.assets
 for each row
 execute function public.create_assignment_notification();
