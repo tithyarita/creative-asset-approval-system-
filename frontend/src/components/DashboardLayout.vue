@@ -3,16 +3,20 @@ import { useRoute } from 'vue-router'
 import SidebarNav from './SidebarNav.vue'
 import CreativeLeadSidebarNav from './CreativeLeadSidebarNav.vue'
 import ServiceSidebarNav from './ServiceSidebarNav.vue'
+import DesignerSidebarNav from './DesignerSidebarNav.vue'
 import TopNav from './TopNav.vue'
+import CommandBar from './CommandBar.vue'
 
 const route = useRoute()
+const isDesignerRoute = route.path.toLowerCase().startsWith('/designer')
 const isCreativeLeadRoute = route.path.toLowerCase().startsWith('/creativelead')
 const isServiceRoute = route.path.toLowerCase().startsWith('/service')
 </script>
 
 <template>
   <div class="dashboard-layout">
-    <CreativeLeadSidebarNav v-if="isCreativeLeadRoute" />
+    <DesignerSidebarNav v-if="isDesignerRoute" />
+    <CreativeLeadSidebarNav v-else-if="isCreativeLeadRoute" />
     <ServiceSidebarNav v-else-if="isServiceRoute" />
     <SidebarNav v-else />
     <main class="dashboard-main">
@@ -21,6 +25,7 @@ const isServiceRoute = route.path.toLowerCase().startsWith('/service')
         <slot />
       </div>
     </main>
+    <CommandBar />
   </div>
 </template>
 

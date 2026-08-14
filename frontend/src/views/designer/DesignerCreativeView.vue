@@ -29,6 +29,46 @@ const uploadForm = ref({
 const uploadFile = ref(null)
 const uploadCoverFile = ref(null)
 
+// Drag-and-drop states
+const isDraggingMain = ref(false)
+const isDraggingVersion = ref(false)
+
+function handleDragOverMain(e) {
+  e.preventDefault()
+  isDraggingMain.value = true
+}
+
+function handleDragLeaveMain() {
+  isDraggingMain.value = false
+}
+
+function handleDropMain(e) {
+  e.preventDefault()
+  isDraggingMain.value = false
+  const files = e.dataTransfer.files
+  if (files && files.length > 0) {
+    uploadFile.value = files[0]
+  }
+}
+
+function handleDragOverVersion(e) {
+  e.preventDefault()
+  isDraggingVersion.value = true
+}
+
+function handleDragLeaveVersion() {
+  isDraggingVersion.value = false
+}
+
+function handleDropVersion(e) {
+  e.preventDefault()
+  isDraggingVersion.value = false
+  const files = e.dataTransfer.files
+  if (files && files.length > 0) {
+    versionFile.value = files[0]
+  }
+}
+
 // Version upload modal
 const showVersionModal = ref(false)
 const versionAsset = ref(null)
@@ -868,7 +908,14 @@ onMounted(() => {
             </div>
             <div class="form-group">
               <label>File <span class="req">*</span></label>
-              <div class="file-upload-wrapper">
+              <div 
+                class="file-upload-wrapper"
+                :class="{ 'dragging': isDraggingMain }"
+                @dragover.prevent="handleDragOverMain"
+                @dragenter.prevent="isDraggingMain = true"
+                @dragleave.prevent="handleDragLeaveMain"
+                @drop.prevent="handleDropMain"
+              >
                 <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg" @change="handleUploadFileChange" class="file-input" id="assetUploadFile" />
                 <label for="assetUploadFile" class="file-upload-label">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
@@ -919,7 +966,14 @@ onMounted(() => {
             </div>
             <div class="form-group">
               <label>New File <span class="req">*</span></label>
-              <div class="file-upload-wrapper">
+              <div 
+                class="file-upload-wrapper"
+                :class="{ 'dragging': isDraggingVersion }"
+                @dragover.prevent="handleDragOverVersion"
+                @dragenter.prevent="isDraggingVersion = true"
+                @dragleave.prevent="handleDragLeaveVersion"
+                @drop.prevent="handleDropVersion"
+              >
                 <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg" @change="handleVersionFileChange" class="file-input" id="versionFileUpload" />
                 <label for="versionFileUpload" class="file-upload-label">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
@@ -1785,6 +1839,12 @@ onMounted(() => {
 
 /* File Upload */
 .file-upload-wrapper { position: relative; }
+.file-upload-wrapper.dragging .file-upload-label {
+  border-color: #22c55e;
+  background: #f0fdf4;
+  color: #16a34a;
+  transform: scale(1.02);
+}
 .file-input { position: absolute; opacity: 0; width: 0; height: 0; }
 .file-upload-label {
   display: flex;

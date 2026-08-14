@@ -40,7 +40,7 @@ const adminRoutes = [
   {
     path: '/admin/dashboard',
     name: 'admin-dashboard',
-    component: () => import('../views/admin/DashboardView.vue'),
+    component: () => import('../views/DashboardView.vue'),
     meta: { requiresAuth: true, role: 'Admin Group' },
   },
   {
@@ -100,7 +100,7 @@ const creativeLeadRoutes = [
   {
     path: '/creativelead/dashboard',
     name: 'creativelead-dashboard',
-    component: () => import('../views/creativelead/CreativeDashboardView.vue'),
+    component: () => import('../views/DashboardView.vue'),
     meta: { requiresAuth: true, role: 'Creative Lead Group' },
   },
   {
@@ -136,7 +136,7 @@ const designerRoutes = [
   {
     path: '/designer/dashboard',
     name: 'designer-dashboard',
-    component: () => import('../views/designer/designerdashboard.vue'),
+    component: () => import('../views/DashboardView.vue'),
     meta: { requiresAuth: true, role: 'Designer Group' },
   },
     {
@@ -190,7 +190,7 @@ const serviceRoutes = [
   {
     path: '/service/dashboard',
     name: 'service-dashboard',
-    component: () => import('../views/service/Servicedashboard.vue'),
+    component: () => import('../views/DashboardView.vue'),
     meta: { requiresAuth: true, role: 'Account Service Group' },
   },
   {

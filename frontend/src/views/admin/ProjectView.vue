@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
@@ -587,6 +587,17 @@ async function deleteProject(proj) {
     loading.value = false
   }
 }
+
+watch(() => route.query.projectId, (newProjectId) => {
+  if (newProjectId) {
+    const proj = projects.value.find(p => p.project_id === newProjectId)
+    if (proj) {
+      openDetailModal(proj)
+    }
+  } else {
+    showDetailModal.value = false
+  }
+})
 
 onMounted(() => {
   fetchProjects()

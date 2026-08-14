@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import DesignerSidebarNav from '../../components/DesignerSidebarNav.vue'
 import TopNav from '../../components/TopNav.vue'
@@ -625,6 +625,26 @@ async function updateTaskStatus(task, newStatus) {
   }
 }
 
+function handleTaskDragStart(e, task) {
+  e.dataTransfer.setData('text/plain', JSON.stringify({ task_id: task.task_id }))
+  e.dataTransfer.effectAllowed = 'move'
+}
+
+async function handleTaskDrop(e, columnStatus) {
+  e.preventDefault()
+  try {
+    const dataStr = e.dataTransfer.getData('text/plain')
+    if (!dataStr) return
+    const { task_id } = JSON.parse(dataStr)
+    const task = projectTasks.value.find(t => t.task_id === task_id)
+    if (task && task.status !== columnStatus) {
+      await updateTaskStatus(task, columnStatus)
+    }
+  } catch (err) {
+    console.error('handleTaskDrop error', err)
+  }
+}
+
 function getTaskStatusClass(status) {
   const map = {
     'Pending': 'planning',
@@ -772,6 +792,17 @@ async function deleteProject(proj) {
     loading.value = false
   }
 }
+
+watch(() => route.query.projectId, (newProjectId) => {
+  if (newProjectId) {
+    const proj = projects.value.find(p => p.project_id === newProjectId)
+    if (proj) {
+      openDetailModal(proj)
+    }
+  } else {
+    showDetailModal.value = false
+  }
+})
 
 onMounted(() => {
   fetchProjects()
@@ -982,6 +1013,14 @@ onMounted(() => {
                     <button 
                       type="button"
                       class="toggle-btn"
+                      :style="taskViewMode === 'kanban' ? 'background: white; color: #0f172a; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;' : 'background: transparent; color: #64748b; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;'"
+                      @click="taskViewMode = 'kanban'"
+                    >
+                      KANBAN
+                    </button>
+                    <button 
+                      type="button"
+                      class="toggle-btn"
                       :style="taskViewMode === 'timeline' ? 'background: white; color: #0f172a; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;' : 'background: transparent; color: #64748b; font-weight: 800; font-size: 10px; border: none; padding: 4px 10px; border-radius: 4px; cursor: pointer;'"
                       @click="taskViewMode = 'timeline'"
                     >
@@ -1020,6 +1059,46 @@ onMounted(() => {
                         <option value="In Progress">🔄 In Progress</option>
                         <option value="Completed">✅ Completed</option>
                       </select>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Kanban Board View -->
+                <div v-else-if="taskViewMode === 'kanban'" class="kanban-board-container">
+                  <div class="kanban-board">
+                    <div 
+                      v-for="col in ['Pending', 'In Progress', 'Completed']" 
+                      :key="col" 
+                      class="kanban-column"
+                      @dragover.prevent
+                      @drop="handleTaskDrop($event, col)"
+                    >
+                      <div class="kanban-column-header">
+                        <span class="kanban-column-dot" :class="col.toLowerCase().replace(' ', '-')"></span>
+                        <h4>{{ col }}</h4>
+                        <span class="kanban-card-count">{{ projectTasks.filter(t => t.status === col).length }}</span>
+                      </div>
+                      
+                      <div class="kanban-column-body">
+                        <div v-if="projectTasks.filter(t => t.status === col).length === 0" class="kanban-column-empty">
+                          No tasks here
+                        </div>
+                        <div 
+                          v-for="task in projectTasks.filter(t => t.status === col)" 
+                          :key="task.task_id"
+                          class="kanban-card"
+                          draggable="true"
+                          @dragstart="handleTaskDragStart($event, task)"
+                        >
+                          <div class="kanban-card-title">{{ task.task_name }}</div>
+                          <p v-if="task.description" class="kanban-card-desc">{{ task.description }}</p>
+                          <div class="kanban-card-meta">
+                            <span v-if="task.due_date" class="kanban-card-date">
+                              📅 {{ formatTaskDate(task.due_date) }}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1564,6 +1643,115 @@ onMounted(() => {
 }
 
 .detail-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 16px; border-top: 1px solid #f1f5f9; }
+
+/* Kanban Board */
+.kanban-board-container {
+  margin-top: 16px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+.kanban-board {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  min-width: 600px;
+}
+.kanban-column {
+  background: #f8fafc;
+  border: 1px solid #edf2f7;
+  border-radius: 10px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  min-height: 320px;
+}
+.kanban-column-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.kanban-column-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.kanban-column-dot.pending { background: #d97706; }
+.kanban-column-dot.in-progress { background: #0152cc; }
+.kanban-column-dot.completed { background: #16a34a; }
+.kanban-column-header h4 {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1e293b;
+  margin: 0;
+  flex: 1;
+}
+.kanban-card-count {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  background: #cbd5e1;
+  color: #475569;
+  border-radius: 99px;
+}
+.kanban-column-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+.kanban-column-empty {
+  border: 2px dashed #e2e8f0;
+  border-radius: 8px;
+  padding: 16px;
+  text-align: center;
+  font-size: 11px;
+  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  background: #fff;
+}
+.kanban-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px;
+  cursor: grab;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+  transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s;
+}
+.kanban-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+  border-color: #cbd5e1;
+}
+.kanban-card:active {
+  cursor: grabbing;
+}
+.kanban-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 4px;
+}
+.kanban-card-desc {
+  font-size: 11px;
+  color: #64748b;
+  margin-bottom: 8px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.kanban-card-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  color: #94a3b8;
+}
 
 @media (max-width: 768px) {
   .project-management-container { padding: 20px; }
