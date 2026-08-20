@@ -216,6 +216,15 @@ async function fetchProjects() {
       .in('project_id', projectIds)
       .order('created_at', { ascending: false })
     if (error) throw error
+
+    // Fetch all client approval comments to determine client sign-off status
+    const { data: approvalComments } = await supabase
+      .from('comments')
+      .select('project_id')
+      .is('asset_id', null)
+      .like('comment', '[Client Approval%')
+
+    const approvedProjectIds = new Set((approvalComments || []).map(c => c.project_id))
     
     // Fetch earliest due date from project_tasks for these projects
     const dueDateMap = {}
@@ -264,6 +273,7 @@ async function fetchProjects() {
         projects_files: files,
         teamCount: 1,
         raw: p,
+        clientApproved: approvedProjectIds.has(p.project_id),
       }
     })
 
@@ -895,7 +905,10 @@ onMounted(() => {
         
         <div v-for="proj in filteredProjects" :key="proj.id" class="project-board-card" @click="openDetailModal(proj)">
           <div class="card-top-row">
-            <span class="pill-badge-status" :class="proj.statusClass">{{ proj.status }}</span>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <span class="pill-badge-status" :class="proj.statusClass">{{ proj.status }}</span>
+              <span v-if="proj.clientApproved" class="client-approved-small-badge">✓ Client Approved</span>
+            </div>
             <div class="card-actions-top">
               <button class="icon-btn view-btn" title="View Details" @click.stop="openDetailModal(proj)">
                 <svg viewBox="0 0 24 24" width="15" height="15"><path d="M1 12S4 4 12 4S23 12 23 12S20 20 12 20S1 12 1 12Z" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
@@ -1760,5 +1773,18 @@ onMounted(() => {
   .form-row { grid-template-columns: 1fr; }
   .detail-grid { grid-template-columns: 1fr; }
   .detail-item:first-child { grid-column: span 1; }
+}
+
+.client-approved-small-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #10b981;
+  background-color: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 </style>

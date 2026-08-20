@@ -17,6 +17,27 @@ export const useAdminStore = defineStore('admin', () => {
   const recentActivity = ref([])
   const loading = ref(false)
 
+  // New admin dashboard states
+  const pendingAssets = ref([])
+  const pendingLoading = ref(false)
+
+  const assetActivity = ref([])
+  const assetActivityLoading = ref(false)
+
+  const recentProjects = ref([])
+  const projectsLoading = ref(false)
+
+  const projectStatus = ref({
+    inProgress: 0,
+    completed: 0,
+    onHold: 0,
+    total: 0,
+    inProgressPct: 0,
+    completedPct: 0,
+    onHoldPct: 0,
+  })
+  const projectStatusLoading = ref(false)
+
   // SVG icons for stats cards
   const icons = {
     assets: '<path d="M14 2H6C4.9 2 4 2.9 4 4V20C4 21.1 4.9 22 6 22H18C19.1 22 20 21.1 20 20V8L14 2Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><path d="M14 2V8H20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><path d="M9 15L11 17L15 13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
@@ -194,6 +215,229 @@ export const useAdminStore = defineStore('admin', () => {
     loading.value = false
   }
 
+  // ── New Dashboard actions ──────────────────────────────────────────
+  async function fetchPendingAssets() {
+    pendingLoading.value = true
+    try {
+      const { data, error } = await supabase
+        .from('assets')
+        .select('*, users!assets_uploaded_by_fkey(name, role, avatar_url), projects!assets_project_id_fkey(project_name)')
+        .in('status', ['Pending', 'Draft', 'Revision'])
+        .order('created_at', { ascending: false })
+        .limit(10)
+      if (error) throw error
+
+      pendingAssets.value = (data || []).map(a => ({
+        id: a.asset_id,
+        asset_id: a.asset_id,
+        fileName: a.asset_name,
+        file_name: a.file_name,
+        file_path: a.file_path,
+        file_type: a.file_type,
+        file_size: a.file_size,
+        project: a.projects?.project_name || 'Unknown Project',
+        project_id: a.project_id,
+        uploader: a.users?.name || 'Unknown',
+        uploaderInitials: getInitials(a.users?.name || 'U'),
+        uploaderAvatar: a.users?.avatar_url || null,
+        role: a.users?.role || 'User',
+        cover_url: a.cover_url,
+        status: a.status || 'Pending',
+        submitted: formatRelativeTime(a.created_at),
+        created_at: a.created_at,
+      }))
+    } catch (err) {
+      console.error('fetchPendingAssets error', err)
+    } finally {
+      pendingLoading.value = false
+    }
+  }
+
+  async function fetchAssetActivity() {
+    assetActivityLoading.value = true
+    try {
+      const now = new Date()
+      const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+      const dayMap = {}
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(now)
+        d.setDate(d.getDate() - i)
+        const dateKey = d.toISOString().split('T')[0]
+        const dayName = dayNames[d.getDay()]
+        dayMap[dateKey] = { name: dayName, count: 0, date: dateKey }
+      }
+
+      const startDate = new Date(now)
+      startDate.setDate(startDate.getDate() - 6)
+      startDate.setHours(0, 0, 0, 0)
+
+      const endDate = new Date(now)
+      endDate.setHours(23, 59, 59, 999)
+
+      const { data, error } = await supabase
+        .from('audit_logs')
+        .select('created_at')
+        .gte('created_at', startDate.toISOString())
+        .lte('created_at', endDate.toISOString())
+        .in('table_name', ['assets', 'asset_versions'])
+
+      if (!error && data) {
+        data.forEach(log => {
+          const dateKey = new Date(log.created_at).toISOString().split('T')[0]
+          if (dayMap[dateKey]) {
+            dayMap[dateKey].count++
+          }
+        })
+      }
+
+      const counts = Object.values(dayMap).map(d => d.count)
+      const maxCount = Math.max(...counts, 1)
+
+      assetActivity.value = Object.values(dayMap).map(d => ({
+        ...d,
+        heightPercent: Math.max(5, Math.round((d.count / maxCount) * 100)),
+        isToday: d.date === now.toISOString().split('T')[0],
+      }))
+    } catch (err) {
+      console.error('fetchAssetActivity error', err)
+      assetActivity.value = []
+    }
+    assetActivityLoading.value = false
+  }
+
+  async function fetchRecentProjects() {
+    projectsLoading.value = true
+    try {
+      const { data, error } = await supabase
+        .from('projects')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(5)
+      if (error) throw error
+
+      const { data: usersData } = await supabase
+        .from('users')
+        .select('name, role, avatar_url')
+      const userMap = {}
+      if (usersData) {
+        usersData.forEach(u => {
+          userMap[u.name] = u
+        })
+      }
+
+      recentProjects.value = (data || []).map(p => {
+        const teamMembers = []
+        if (p.manager_lead_name && p.manager_lead_name !== 'Unassigned') {
+          const userInfo = userMap[p.manager_lead_name]
+          teamMembers.push({
+            name: p.manager_lead_name,
+            role: userInfo?.role || 'Manager',
+            initials: getInitials(p.manager_lead_name),
+            avatar_url: userInfo?.avatar_url || null,
+          })
+        }
+        if (p.designer_name && p.designer_name !== 'Not assigned' && p.designer_name !== p.manager_lead_name) {
+          const userInfo = userMap[p.designer_name]
+          teamMembers.push({
+            name: p.designer_name,
+            role: userInfo?.role || 'Designer',
+            initials: getInitials(p.designer_name),
+            avatar_url: userInfo?.avatar_url || null,
+          })
+        }
+
+        const mapStatus = {
+          'Planning': 'planning',
+          'In Progress': 'progress',
+          'Review Required': 'review',
+          'Urgent Attention': 'urgent',
+          'Completed': 'completed',
+          'On Hold': 'planning',
+        }
+        const statusClass = mapStatus[p.status] || 'planning'
+
+        const mapColor = {
+          'Planning': '#475569',
+          'In Progress': '#0152cc',
+          'Completed': '#10b981',
+        }
+        const barColor = mapColor[p.status] || '#475569'
+
+        return {
+          id: p.project_id || p.id,
+          project_id: p.project_id,
+          name: p.project_name || '',
+          client: p.client_name || '',
+          status: p.status || 'Planning',
+          statusClass: statusClass,
+          barColor: barColor,
+          manager: p.manager_lead_name || 'Unassigned',
+          designer: p.designer_name || '',
+          teamMembers: teamMembers,
+          teamCount: teamMembers.length || 1,
+          dueDate: 'No Due Date',
+          startDate: p.start_date || null,
+          assets: '—',
+          progress: p.status === 'Completed' ? 100 : p.status === 'Planning' ? 15 : 50,
+        }
+      })
+    } catch (err) {
+      console.error('fetchRecentProjects error', err)
+    } finally {
+      projectsLoading.value = false
+    }
+  }
+
+  async function fetchProjectStatus() {
+    projectStatusLoading.value = true
+    try {
+      const { data, error } = await supabase
+        .from('projects')
+        .select('status')
+      if (error) throw error
+
+      let total = 0
+      let inProgress = 0
+      let completed = 0
+      let onHold = 0
+
+      if (data) {
+        data.forEach(p => {
+          total++
+          if (p.status === 'In Progress') inProgress++
+          else if (p.status === 'Completed') completed++
+          else onHold++
+        })
+      }
+
+      projectStatus.value = {
+        total,
+        inProgress,
+        completed,
+        onHold,
+        inProgressPct: total > 0 ? Math.round((inProgress / total) * 100) : 0,
+        completedPct: total > 0 ? Math.round((completed / total) * 100) : 0,
+        onHoldPct: total > 0 ? Math.round((onHold / total) * 100) : 0,
+      }
+    } catch (err) {
+      console.error('fetchProjectStatus error', err)
+    } finally {
+      projectStatusLoading.value = false
+    }
+  }
+
+  async function updateAssetStatus(assetId, newStatus, userId) {
+    const updateData = { status: newStatus }
+    if (newStatus === 'Approved' && userId) {
+      updateData.approved_by = userId
+    }
+    const { error } = await supabase
+      .from('assets')
+      .update(updateData)
+      .eq('asset_id', assetId)
+    if (error) throw error
+  }
+
   return {
     stats,
     recentActivity,
@@ -201,5 +445,19 @@ export const useAdminStore = defineStore('admin', () => {
     getIcon,
     fetchStats,
     fetchRecentActivity,
+    // New states and actions
+    pendingAssets,
+    pendingLoading,
+    assetActivity,
+    assetActivityLoading,
+    recentProjects,
+    projectsLoading,
+    projectStatus,
+    projectStatusLoading,
+    fetchPendingAssets,
+    fetchAssetActivity,
+    fetchRecentProjects,
+    fetchProjectStatus,
+    updateAssetStatus,
   }
 })

@@ -1,16 +1,26 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 
 // ── State ────────────────────────────────────────────────────────────
 const allLogs = ref([])
+const totalRows = ref(0)
 const loading = ref(false)
 const selectedLog = ref(null)
 const relatedVersion = ref(null)
 const uploaderName = ref('—')
 const oldUploaderName = ref('—')
 const userMap = ref({})
+
+const statsCounts = ref({
+  total: 0,
+  creations: 0,
+  updates: 0,
+  deletions: 0,
+  logins: 0,
+  logouts: 0,
+})
 
 const assetDetails = computed(() => {
   if (!selectedLog.value) return null
@@ -106,11 +116,17 @@ async function fetchUsers() {
   }
 }
 
-// ── Fetch Audit Logs from Database ──────────────────────────────────
+// ── Fetch Audit Logs from Database (Server-side paginated & filtered) ──
 async function fetchAuditLogs() {
   loading.value = true
   try {
-    const { data, error } = await supabase
+    // 1. Base Query for count
+    let queryCount = supabase
+      .from('audit_logs')
+      .select('*', { count: 'exact', head: true })
+
+    // 2. Base Query for select records
+    let queryFetch = supabase
       .from('audit_logs')
       .select(`
         *,
@@ -118,8 +134,55 @@ async function fetchAuditLogs() {
           name
         )
       `)
+
+    // Action filter
+    if (actionFilter.value !== 'all') {
+      if (actionFilter.value === 'CREATE') {
+        queryCount = queryCount.in('action', ['CREATE', 'UPLOAD'])
+        queryFetch = queryFetch.in('action', ['CREATE', 'UPLOAD'])
+      } else if (actionFilter.value === 'UPDATE') {
+        queryCount = queryCount.in('action', ['UPDATE', 'APPROVE', 'REJECT'])
+        queryFetch = queryFetch.in('action', ['UPDATE', 'APPROVE', 'REJECT'])
+      } else {
+        queryCount = queryCount.eq('action', actionFilter.value)
+        queryFetch = queryFetch.eq('action', actionFilter.value)
+      }
+    }
+
+    // Date range filter
+    if (dateRange.value !== 'all') {
+      const now = new Date()
+      const ranges = { '24h': 1, '7d': 7, '30d': 30, '90d': 90 }
+      const days = ranges[dateRange.value] || 7
+      const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000)
+      queryCount = queryCount.gte('created_at', cutoff.toISOString())
+      queryFetch = queryFetch.gte('created_at', cutoff.toISOString())
+    }
+
+    // Search query filter (or matching user_name, resource_name, or description)
+    if (searchQuery.value.trim()) {
+      const q = `%${searchQuery.value.trim()}%`
+      const orFilter = `user_name.ilike.${q},resource_name.ilike.${q},description.ilike.${q}`
+      queryCount = queryCount.or(orFilter)
+      queryFetch = queryFetch.or(orFilter)
+    }
+
+    // Perform count query
+    const { count, error: countError } = await queryCount
+    if (countError) throw countError
+    totalRows.value = count || 0
+
+    // Perform query range for pagination
+    const from = (currentPage.value - 1) * rowsPerPage.value
+    const to = from + rowsPerPage.value - 1
+
+    queryFetch = queryFetch
       .order('created_at', { ascending: false })
+      .range(from, to)
+
+    const { data, error } = await queryFetch
     if (error) throw error
+
     allLogs.value = (data || [])
       .map(log => {
         const payload = log.new_data || log.old_data
@@ -161,32 +224,54 @@ async function fetchAuditLogs() {
           old_data: log.old_data
         }
       })
-      .filter(log => {
-        if (log.tableName === 'asset_versions') {
-          // Avoid duplicate entries for version 1 since it's logged under the assets table
-          let versionNum = null
-          const dataObj = log.new_data || log.old_data
-          if (dataObj) {
-            if (typeof dataObj === 'string') {
-              try {
-                const parsed = JSON.parse(dataObj)
-                versionNum = parsed.version_number
-              } catch (e) {}
-            } else {
-              versionNum = dataObj.version_number
-            }
-          }
-          return versionNum && parseInt(versionNum) > 1
-        }
-        return true
-      })
   } catch (err) {
     console.error('fetchAuditLogs error', err)
     allLogs.value = []
+    totalRows.value = 0
   } finally {
     loading.value = false
   }
 }
+
+async function fetchStatsCounts() {
+  try {
+    const [
+      { count: total },
+      { count: creations },
+      { count: updates },
+      { count: deletions },
+      { count: logins },
+      { count: logouts }
+    ] = await Promise.all([
+      supabase.from('audit_logs').select('*', { count: 'exact', head: true }),
+      supabase.from('audit_logs').select('*', { count: 'exact', head: true }).in('action', ['CREATE', 'UPLOAD']),
+      supabase.from('audit_logs').select('*', { count: 'exact', head: true }).in('action', ['UPDATE', 'APPROVE', 'REJECT']),
+      supabase.from('audit_logs').select('*', { count: 'exact', head: true }).eq('action', 'DELETE'),
+      supabase.from('audit_logs').select('*', { count: 'exact', head: true }).eq('action', 'LOGIN'),
+      supabase.from('audit_logs').select('*', { count: 'exact', head: true }).eq('action', 'LOGOUT'),
+    ])
+    statsCounts.value = {
+      total: total || 0,
+      creations: creations || 0,
+      updates: updates || 0,
+      deletions: deletions || 0,
+      logins: logins || 0,
+      logouts: logouts || 0
+    }
+  } catch (err) {
+    console.error('Error fetching stats counts:', err)
+  }
+}
+
+// ── Watchers ───────────────────────────────────────────────────────
+watch([actionFilter, dateRange, searchQuery], () => {
+  currentPage.value = 1
+  fetchAuditLogs()
+})
+
+watch(currentPage, () => {
+  fetchAuditLogs()
+})
 
 // ── Computed ───────────────────────────────────────────────────────
 const actionOptions = [
@@ -207,65 +292,25 @@ const dateOptions = [
   { value: 'all', label: 'All Time' },
 ]
 
-const filteredLogs = computed(() => {
-  let logs = allLogs.value
+const totalPages = computed(() => Math.max(1, Math.ceil(totalRows.value / rowsPerPage.value)))
 
-  // Action filter
-  if (actionFilter.value !== 'all') {
-    if (actionFilter.value === 'CREATE') {
-      logs = logs.filter(l => ['CREATE', 'UPLOAD'].includes(l.action))
-    } else if (actionFilter.value === 'UPDATE') {
-      logs = logs.filter(l => ['UPDATE', 'APPROVE', 'REJECT'].includes(l.action))
-    } else {
-      logs = logs.filter(l => l.action === actionFilter.value)
-    }
-  }
-
-  // Search
-  if (searchQuery.value.trim()) {
-    const q = searchQuery.value.toLowerCase()
-    logs = logs.filter(l =>
-      l.user.name.toLowerCase().includes(q) ||
-      l.resource.toLowerCase().includes(q) ||
-      l.detail.toLowerCase().includes(q) ||
-      l.ip.includes(q)
-    )
-  }
-
-  // Date range filter
-  if (dateRange.value !== 'all') {
-    const now = Date.now()
-    const ranges = { '24h': 86400000, '7d': 604800000, '30d': 2592000000, '90d': 7776000000 }
-    const cutoff = now - (ranges[dateRange.value] || 0)
-    logs = logs.filter(l => new Date(l.timestamp).getTime() >= cutoff)
-  }
-
-  return logs
-})
-
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredLogs.value.length / rowsPerPage.value)))
-
-const paginatedLogs = computed(() => {
-  const start = (currentPage.value - 1) * rowsPerPage.value
-  return filteredLogs.value.slice(start, start + rowsPerPage.value)
-})
+const paginatedLogs = computed(() => allLogs.value)
 
 const showingInfo = computed(() => {
-  const total = filteredLogs.value.length
+  const total = totalRows.value
   if (total === 0) return 'No events found'
   const start = (currentPage.value - 1) * rowsPerPage.value + 1
   const end = Math.min(currentPage.value * rowsPerPage.value, total)
   return `Showing ${start}-${end} of ${total} events`
 })
 
-// ── Stats ──────────────────────────────────────────────────────────
 const statsCards = computed(() => [
-  { label: 'Total Events', value: allLogs.value.length.toLocaleString(), icon: 'events', bg: '#eef2ff', color: '#4f46e5' },
-  { label: 'Creations', value: allLogs.value.filter(l => ['CREATE', 'UPLOAD'].includes(l.action)).length.toString(), icon: 'create', bg: '#f0fdf4', color: '#16a34a' },
-  { label: 'Updates', value: allLogs.value.filter(l => ['UPDATE', 'APPROVE', 'REJECT'].includes(l.action)).length.toString(), icon: 'update', bg: '#ecfeff', color: '#0891b2' },
-  { label: 'Deletions', value: allLogs.value.filter(l => l.action === 'DELETE').length.toString(), icon: 'delete', bg: '#fef2f2', color: '#ef4444' },
-  { label: 'Logins', value: allLogs.value.filter(l => l.action === 'LOGIN').length.toString(), icon: 'login', bg: '#f0fdf4', color: '#22c55e' },
-  { label: 'Logouts', value: allLogs.value.filter(l => l.action === 'LOGOUT').length.toString(), icon: 'logout', bg: '#f3f4f6', color: '#6b7280' },
+  { label: 'Total Events', value: statsCounts.value.total.toLocaleString(), icon: 'events', bg: '#eef2ff', color: '#4f46e5' },
+  { label: 'Creations', value: statsCounts.value.creations.toLocaleString(), icon: 'create', bg: '#f0fdf4', color: '#16a34a' },
+  { label: 'Updates', value: statsCounts.value.updates.toLocaleString(), icon: 'update', bg: '#ecfeff', color: '#0891b2' },
+  { label: 'Deletions', value: statsCounts.value.deletions.toLocaleString(), icon: 'delete', bg: '#fef2f2', color: '#ef4444' },
+  { label: 'Logins', value: statsCounts.value.logins.toLocaleString(), icon: 'login', bg: '#f0fdf4', color: '#22c55e' },
+  { label: 'Logouts', value: statsCounts.value.logouts.toLocaleString(), icon: 'logout', bg: '#f3f4f6', color: '#6b7280' },
 ])
 
 // ── Helpers ────────────────────────────────────────────────────────
@@ -321,7 +366,6 @@ async function openDetails(log) {
   uploaderName.value = '—'
   oldUploaderName.value = '—'
 
-  // Fetch uploader name for new_data if exists
   const newUploaderId = log.new_data?.uploaded_by || log.new_data?.comment_by || log.new_data?.user_id
   if (newUploaderId) {
     try {
@@ -340,7 +384,6 @@ async function openDetails(log) {
     uploaderName.value = log.user.name || 'System'
   }
 
-  // Fetch uploader name for old_data if exists
   const oldUploaderId = log.old_data?.uploaded_by || log.old_data?.comment_by || log.old_data?.user_id
   if (oldUploaderId) {
     try {
@@ -417,7 +460,7 @@ function formatValues(val) {
 
 function getActionBadge(action, tableName = '') {
   if (action === 'CREATE' && tableName === 'asset_versions') {
-    return { bg: '#eff6ff', text: '#2563eb' } // Blue badge for version upload
+    return { bg: '#eff6ff', text: '#2563eb' }
   }
   const map = {
     CREATE: { bg: '#f0fdf4', text: '#16a34a' },
@@ -454,14 +497,16 @@ let realtimeSubscription = null
 
 onMounted(async () => {
   await fetchUsers()
+  await fetchStatsCounts()
   await fetchAuditLogs()
 
   realtimeSubscription = supabase
     .channel('audit-logs-changes')
     .on('postgres_changes',
       { event: '*', schema: 'public', table: 'audit_logs' },
-      () => {
-        fetchAuditLogs()
+      async () => {
+        await fetchStatsCounts()
+        await fetchAuditLogs()
       }
     )
     .subscribe()
@@ -662,35 +707,35 @@ onBeforeUnmount(() => {
                 <span class="breakdown-dot" style="background: #16a34a"></span>
                 <span>Creations</span>
               </div>
-              <div class="breakdown-right">{{ allLogs.filter(l => l.action === 'CREATE').length }}</div>
+              <div class="breakdown-right">{{ statsCounts.creations }}</div>
             </div>
             <div class="breakdown-item">
               <div class="breakdown-left">
                 <span class="breakdown-dot" style="background: #0891b2"></span>
                 <span>Updates</span>
               </div>
-              <div class="breakdown-right">{{ allLogs.filter(l => ['UPDATE', 'APPROVE', 'REJECT'].includes(l.action)).length }}</div>
+              <div class="breakdown-right">{{ statsCounts.updates }}</div>
             </div>
             <div class="breakdown-item">
               <div class="breakdown-left">
                 <span class="breakdown-dot" style="background: #dc2626"></span>
                 <span>Deletions</span>
               </div>
-              <div class="breakdown-right">{{ allLogs.filter(l => l.action === 'DELETE').length }}</div>
+              <div class="breakdown-right">{{ statsCounts.deletions }}</div>
             </div>
             <div class="breakdown-item">
               <div class="breakdown-left">
                 <span class="breakdown-dot" style="background: #22c55e"></span>
                 <span>Logins</span>
               </div>
-              <div class="breakdown-right">{{ allLogs.filter(l => l.action === 'LOGIN').length }}</div>
+              <div class="breakdown-right">{{ statsCounts.logins }}</div>
             </div>
             <div class="breakdown-item">
               <div class="breakdown-left">
                 <span class="breakdown-dot" style="background: #6b7280"></span>
                 <span>Logouts</span>
               </div>
-              <div class="breakdown-right">{{ allLogs.filter(l => l.action === 'LOGOUT').length }}</div>
+              <div class="breakdown-right">{{ statsCounts.logouts }}</div>
             </div>
           </div>
         </div>
@@ -918,8 +963,7 @@ onBeforeUnmount(() => {
     </div>
   </DashboardLayout>
 </template>
-
-<style scoped>
+\n\n<style scoped>
 /* ═══════════════════════════════════════════════
    AUDIT LOGS PAGE — Modern, Clean Design
    ═══════════════════════════════════════════════ */

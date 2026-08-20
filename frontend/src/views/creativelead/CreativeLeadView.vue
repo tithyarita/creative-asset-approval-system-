@@ -380,6 +380,24 @@ async function updateStatus(asset, newStatus) {
       .eq('asset_id', asset.asset_id)
     if (error) throw error
     
+    // Update local objects to keep UI reactive
+    asset.status = newStatus
+    if (viewingAsset.value && viewingAsset.value.asset_id === asset.asset_id) {
+      viewingAsset.value.status = newStatus
+      if (newStatus === 'Approved' && userId) {
+        const { data: userProfile } = await supabase
+          .from('users')
+          .select('name')
+          .eq('user_id', userId)
+          .single()
+        viewingAsset.value.approved_by = userId
+        viewingAsset.value.approved_by_name = userProfile?.name || authStore.user.email
+      } else {
+        viewingAsset.value.approved_by = null
+        viewingAsset.value.approved_by_name = null
+      }
+    }
+    
     await syncProjectStatus(asset.project_id)
     
     await fetchAssets()
@@ -653,6 +671,7 @@ onMounted(() => {
               <button class="btn-secondary" @click="openFileInNewTab(viewingAsset.file_path)">Open File</button>
               <button class="btn-secondary" @click="openCommentModal(viewingAsset)">Add Comment</button>
               <button v-if="viewingAsset.status !== 'Approved'" class="btn-primary-sm" @click="updateStatus(viewingAsset, 'Approved')">Approve</button>
+              <button v-if="viewingAsset.status !== 'Revision'" class="btn-secondary revise-btn-detail" @click="updateStatus(viewingAsset, 'Revision')" style="color: #b91c1c; border-color: #fee2e2; background-color: #fff5f5; font-weight: 600;">Request Revision</button>
             </div>
 
             <div class="detail-comments-section">

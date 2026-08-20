@@ -190,7 +190,7 @@ const serviceRoutes = [
   {
     path: '/service/dashboard',
     name: 'service-dashboard',
-    component: () => import('../views/DashboardView.vue'),
+    component: () => import('../views/service/Servicedashboard.vue'),
     meta: { requiresAuth: true, role: 'Account Service Group' },
   },
   {

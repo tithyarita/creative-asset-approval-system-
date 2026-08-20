@@ -8,17 +8,17 @@ const authStore = useAuthStore()
 
 const mainNavItems = [
   {
-    label: 'Dashboard',
+    label: 'My Desk',
     icon: 'dashboard',
     route: '/service/dashboard',
   },
   {
-    label: 'Approval Projects',
+    label: 'Filing Cabinets',
     icon: 'projects',
     route: '/service/approval-projects',
   },
   {
-    label: 'Revision Requests',
+    label: 'Feedback Inbox',
     icon: 'projects',
     route: '/service/revision-requests',
   },

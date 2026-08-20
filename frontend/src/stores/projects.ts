@@ -1,0 +1,121 @@
+import { ref } from 'vue'
+import { defineStore } from 'pinia'
+import { supabase } from '../lib/supabase'
+import type { ProjectRow, MappedProject } from '../types'
+
+export const useProjectStore = defineStore('projects', () => {
+  const projects = ref<MappedProject[]>([])
+  const loading = ref<boolean>(false)
+
+  async function fetchCompletedProjects(): Promise<void> {
+    loading.value = true
+    try {
+      // 1. Fetch Completed projects and nested assets
+      const { data, error } = await supabase
+        .from('projects')
+        .select('*, assets!assets_project_id_fkey(status)')
+        .eq('status', 'Completed')
+        .order('created_at', { ascending: false })
+
+      if (error) throw error
+
+      // 2. Fetch client approvals
+      const { data: approvalComments } = await supabase
+        .from('comments')
+        .select('project_id')
+        .is('asset_id', null)
+        .like('comment', '[Client Approval%')
+
+      const approvedProjectIds = new Set<string>((approvalComments || []).map(c => c.project_id))
+
+      // 3. Map projects to view structure
+      projects.value = (data || []).map((p: any) => {
+        const totalAssets = p.assets ? p.assets.length : 0
+        const approvedAssets = p.assets ? p.assets.filter((a: any) => a.status === 'Approved').length : 0
+        
+        let badge = 'active'
+        let notes = 'Under Review'
+        let progress = 0
+
+        if (p.status === 'Completed') {
+          badge = 'on-track'
+          notes = 'All Reviews Completed'
+          progress = 100
+        } else if (p.status === 'Pending') {
+          badge = 'urgent'
+          notes = totalAssets > 0 ? `${approvedAssets}/${totalAssets} Assets Approved` : 'Awaiting Assignment'
+          progress = totalAssets > 0 ? Math.round((approvedAssets / totalAssets) * 100) : 10
+        } else {
+          badge = 'active'
+          notes = totalAssets > 0 ? `${approvedAssets}/${totalAssets} Assets Approved` : 'In Progress'
+          progress = totalAssets > 0 ? Math.round((approvedAssets / totalAssets) * 100) : 50
+        }
+
+        return {
+          raw: p as ProjectRow,
+          title: p.project_name || '',
+          category: 'Project',
+          client: p.client_name || '',
+          progress: progress,
+          approved: totalAssets > 0 && approvedAssets === totalAssets ? 'All Assets Approved' : `${approvedAssets}/${totalAssets} Approved`,
+          status: p.status || 'Pending',
+          badge: badge,
+          notes: notes,
+          clientApproved: approvedProjectIds.has(p.project_id),
+        }
+      })
+    } catch (err) {
+      console.error('Error fetching completed projects:', err)
+      projects.value = []
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function fetchAllProjects(status?: string): Promise<Array<{ project_id: string; project_name: string }>> {
+    loading.value = true
+    try {
+      let query = supabase
+        .from('projects')
+        .select('project_id, project_name')
+      if (status) {
+        query = query.eq('status', status)
+      }
+      const { data, error } = await query.order('project_name', { ascending: true })
+      if (error) throw error
+      return (data || []) as Array<{ project_id: string; project_name: string }>
+    } catch (err) {
+      console.error('Error fetching all projects:', err)
+      throw err
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function fetchCompletedProjectsCount(): Promise<number> {
+    const { count, error } = await supabase
+      .from('projects')
+      .select('*', { count: 'exact', head: true })
+      .eq('status', 'Completed')
+    if (error) throw error
+    return count || 0
+  }
+
+  async function updateProjectStatus(projectId: string, status: string): Promise<void> {
+    const { error } = await supabase
+      .from('projects')
+      .update({ status })
+      .eq('project_id', projectId)
+    if (error) throw error
+  }
+
+  return {
+    projects,
+    loading,
+    fetchCompletedProjects,
+    fetchAllProjects,
+    fetchCompletedProjectsCount,
+    updateProjectStatus,
+  }
+})

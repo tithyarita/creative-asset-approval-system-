@@ -529,6 +529,7 @@ onMounted(() => {
                 <button class="btn-secondary" @click="openVersionModal">New Version</button>
                 <button class="btn-secondary" @click="openCommentModal">Add Comment</button>
                 <button v-if="asset.status !== 'Approved'" class="btn-primary-sm" @click="updateStatus('Approved')">Approve</button>
+                <button v-if="asset.status !== 'Revision'" class="btn-secondary revise-btn-detail" @click="updateStatus('Revision')" style="color: #b91c1c; border-color: #fee2e2; background-color: #fff5f5; font-weight: 600;">Request Revision</button>
                 <button class="btn-danger" @click="confirmDelete">Delete</button>
               </div>
             </div>

@@ -176,6 +176,16 @@ begin
       v_description := 'Created project ' || new.project_name || ' by ' || v_user_name;
     elsif tg_op = 'UPDATE' then
       v_resource_name := new.project_name;
+      
+      -- Skip logging if no relevant columns changed to avoid noise (e.g. redundant status sync calls)
+      if old.status is not distinct from new.status and
+         old.projects_file is not distinct from new.projects_file and
+         old.creative_lead_id is not distinct from new.creative_lead_id and
+         old.designer_name is not distinct from new.designer_name and
+         old.manager_lead_name is not distinct from new.manager_lead_name then
+        return null;
+      end if;
+
       if old.status is distinct from new.status and new.status = 'Approved' then
         v_action := 'APPROVE';
         v_description := 'Approved project ' || new.project_name || ' by ' || v_user_name;
@@ -271,21 +281,59 @@ begin
     end if;
 
   elsif tg_table_name = 'comments' then
-    if tg_op = 'INSERT' then
-      v_action := 'COMMENT';
-      select a.asset_name into v_resource_name
-      from public.assets a
-      where a.asset_id = new.asset_id;
-      v_description := 'Added comment on ' || coalesce(v_resource_name, 'unknown asset') || ' by ' || v_user_name;
-    elsif tg_op = 'DELETE' then
-      v_action := 'DELETE';
-      select a.asset_name into v_resource_name
-      from public.assets a
-      where a.asset_id = old.asset_id;
-      v_description := 'Deleted comment on ' || coalesce(v_resource_name, 'unknown asset') || ' by ' || v_user_name;
-    else
-      return null;
-    end if;
+    declare
+      v_comm_text text;
+    begin
+      if tg_op = 'INSERT' then
+        v_comm_text := new.comment;
+      else
+        v_comm_text := old.comment;
+      end if;
+      
+      if length(v_comm_text) > 80 then
+        v_comm_text := substring(v_comm_text from 1 for 80) || '...';
+      end if;
+
+      if tg_op = 'INSERT' then
+        v_action := 'COMMENT';
+        if new.asset_id is not null then
+          select a.asset_name into v_resource_name
+          from public.assets a
+          where a.asset_id = new.asset_id;
+          
+          if new.comment like '[Client Feedback%' then
+            v_description := 'Logged client feedback on asset ' || coalesce(v_resource_name, 'unknown asset') || ' by ' || v_user_name || ': "' || v_comm_text || '"';
+          else
+            v_description := 'Added comment on asset ' || coalesce(v_resource_name, 'unknown asset') || ' by ' || v_user_name || ': "' || v_comm_text || '"';
+          end if;
+        else
+          select p.project_name into v_resource_name
+          from public.projects p
+          where p.project_id = new.project_id;
+          
+          if new.comment like '[Client Feedback%' then
+            v_description := 'Logged client feedback on project ' || coalesce(v_resource_name, 'unknown project') || ' by ' || v_user_name || ': "' || v_comm_text || '"';
+          else
+            v_description := 'Added comment on project ' || coalesce(v_resource_name, 'unknown project') || ' by ' || v_user_name || ': "' || v_comm_text || '"';
+          end if;
+        end if;
+      elsif tg_op = 'DELETE' then
+        v_action := 'DELETE';
+        if old.asset_id is not null then
+          select a.asset_name into v_resource_name
+          from public.assets a
+          where a.asset_id = old.asset_id;
+          v_description := 'Deleted comment on asset ' || coalesce(v_resource_name, 'unknown asset') || ' by ' || v_user_name || ': "' || v_comm_text || '"';
+        else
+          select p.project_name into v_resource_name
+          from public.projects p
+          where p.project_id = old.project_id;
+          v_description := 'Deleted comment on project ' || coalesce(v_resource_name, 'unknown project') || ' by ' || v_user_name || ': "' || v_comm_text || '"';
+        end if;
+      else
+        return null;
+      end if;
+    end;
 
   elsif tg_table_name = 'users' then
     if tg_op = 'INSERT' then

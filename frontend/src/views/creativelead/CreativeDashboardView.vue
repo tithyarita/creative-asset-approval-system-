@@ -1,199 +1,36 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { onMounted, onBeforeUnmount } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
-import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { useCreativeStore } from '../../stores/creative'
+import { supabase } from '../../lib/supabase'
 
 const authStore = useAuthStore()
-
-// Reactive state
-const metrics = ref([
-  { title: 'Pending approvals', value: '—', change: 'Loading...', isPositive: true },
-  { title: 'Active projects', value: '—', change: 'Loading...', isPositive: true },
-  { title: 'Assets approved', value: '—', change: '—', isPositive: true },
-  { title: 'Team availability', value: '—', change: 'Loading...', isPositive: true },
-])
-
-const pendingAssets = ref([])
-const recentActivity = ref([])
-const loading = ref(true)
-
-async function fetchDashboardData() {
-  loading.value = true
-  try {
-    const user = authStore.user
-    if (!user) return
-
-    // 1. Fetch projects where this user is creative_lead
-    const { data: projects, error: projectsError } = await supabase
-      .from('projects')
-      .select('project_id, project_name, status, created_at')
-      .eq('creative_lead_id', user.id)
-
-    if (projectsError) throw projectsError
-
-    const activeProjects = (projects || []).filter(p => p.status !== 'Completed')
-    const totalProjects = projects?.length || 0
-
-    // 2. Fetch assets for these projects
-    let projectIds = (projects || []).map(p => p.project_id)
-    
-    let assetsData = []
-    let approvedCount = 0
-    let totalAssets = 0
-
-    if (projectIds.length > 0) {
-const { data: assets, error: assetsError } = await supabase
-  .from('assets')
-  .select(`
-    asset_id,
-    asset_name,
-    project_id,
-    status,
-    created_at,
-    file_size,
-    projects!inner(project_name)
-  `)
-  .in('project_id', projectIds)
-  .order('created_at', { ascending: false })
-
-if (!assetsError && assets) {
-  pendingAssets.value = assets
-    .filter(a => a.status === 'Pending' || a.status === 'Revision')
-    .slice(0, 5)
-    .map(a => ({
-      name: a.asset_name,
-      project: a.projects?.project_name || 'Unknown',
-      owner: '—',
-      size: a.file_size ? formatFileSize(a.file_size) : '—',
-      submitted: timeAgo(a.created_at),
-      status: a.status || 'Pending'
-    }))
-}
-    }
-
-    // 4. Fetch team availability (designers assigned to tasks)
-    const { data: designerAssignments, error: designerError } = await supabase
-      .from('users')
-      .select('user_id, name')
-      .eq('role', 'Designer')
-      .eq('active', true)
-
-    let availableText = '—'
-    if (!designerError && designerAssignments) {
-      const totalDesigners = designerAssignments.length
-      const { data: busyDesigners } = await supabase
-        .from('task_assignments')
-        .select('designer_id')
-        .in('designer_id', designerAssignments.map(d => d.user_id))
-
-      const busyCount = new Set((busyDesigners || []).map(b => b.designer_id)).size
-      const freeCount = totalDesigners - busyCount
-      availableText = `${freeCount}/${totalDesigners} free now`
-    }
-
-    // 5. Fetch recent activity from audit_logs
-    const { data: activityLogs, error: activityError } = await supabase
-      .from('audit_logs')
-      .select('description, created_at, user_role')
-      .order('created_at', { ascending: false })
-      .limit(5)
-
-    if (!activityError && activityLogs) {
-      recentActivity.value = activityLogs.map(log => ({
-        title: log.description || 'Activity entry',
-        detail: timeAgo(log.created_at),
-      }))
-    }
-
-    // 6. Calculate approval percentage
-    const approvalPct = totalAssets > 0 ? Math.round((approvedCount / totalAssets) * 100) : 0
-    
-    // Update metrics
-    metrics.value = [
-      { 
-        title: 'Pending approvals', 
-        value: String(pendingAssets.value.length), 
-        change: `of ${totalAssets} assets`, 
-        isPositive: true 
-      },
-      { 
-        title: 'Active projects', 
-        value: String(activeProjects.length), 
-        change: `${totalProjects} total`, 
-        isPositive: true 
-      },
-      { 
-        title: 'Assets approved', 
-        value: `${approvalPct}%`, 
-        change: `${approvedCount}/${totalAssets}`, 
-        isPositive: approvalPct >= 50 
-      },
-      { 
-        title: 'Team availability', 
-        value: availableText.split(' ')[0] || '—', 
-        change: availableText, 
-        isPositive: true 
-      },
-    ]
-
-  } catch (err) {
-    console.error('Dashboard fetch error:', err)
-  } finally {
-    loading.value = false
-  }
-}
-
-function formatFileSize(bytes) {
-  if (!bytes) return '—'
-  const units = ['B', 'KB', 'MB', 'GB']
-  let size = bytes
-  let unitIndex = 0
-  while (size >= 1024 && unitIndex < units.length - 1) {
-    size /= 1024
-    unitIndex++
-  }
-  return `${size.toFixed(1)} ${units[unitIndex]}`
-}
-
-function timeAgo(dateStr) {
-  if (!dateStr) return '—'
-  const now = Date.now()
-  const date = new Date(dateStr).getTime()
-  const diffMs = now - date
-  const diffSec = Math.floor(diffMs / 1000)
-  
-  if (diffSec < 60) return `${diffSec}s ago`
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `${diffMin}m ago`
-  const diffHour = Math.floor(diffMin / 60)
-  if (diffHour < 24) return `${diffHour}h ago`
-  const diffDay = Math.floor(diffHour / 24)
-  if (diffDay < 30) return `${diffDay}d ago`
-  return new Date(dateStr).toLocaleDateString()
-}
+const creativeStore = useCreativeStore()
 
 let realtimeSubscription = null
 
-onMounted(() => {
-  fetchDashboardData()
+onMounted(async () => {
+  const userId = authStore.user?.id
+  if (userId) {
+    await creativeStore.fetchDashboardData(userId)
 
-  // Realtime updates for Creative Lead Dashboard
-  realtimeSubscription = supabase
-    .channel('creative-dashboard-changes')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
-      fetchDashboardData()
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
-      fetchDashboardData()
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => {
-      fetchDashboardData()
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_logs' }, () => {
-      fetchDashboardData()
-    })
-    .subscribe()
+    realtimeSubscription = supabase
+      .channel('creative-dashboard-changes')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+        creativeStore.fetchDashboardData(userId)
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+        creativeStore.fetchDashboardData(userId)
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => {
+        creativeStore.fetchDashboardData(userId)
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'audit_logs' }, () => {
+        creativeStore.fetchDashboardData(userId)
+      })
+      .subscribe()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -201,16 +38,6 @@ onBeforeUnmount(() => {
     supabase.removeChannel(realtimeSubscription)
   }
 })
-
-function getMetricIcon(icon) {
-  const icons = {
-    pending: '<path d="M7 4h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M9 9h6"/><path d="M9 13h4"/>',
-    projects: '<path d="M5 19V9"/><path d="M12 19V5"/><path d="M19 19v-7"/>',
-    approved: '<path d="M20 6L9 17l-5-5"/>',
-    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9.5" cy="7" r="3"/><path d="M17 8a3 3 0 1 1 0 6"/>',
-  }
-  return icons[icon] || icons.pending
-}
 </script>
 
 <template>
@@ -221,27 +48,17 @@ function getMetricIcon(icon) {
           <h1 class="main-title">Dashboard Overview</h1>
           <p class="sub-title">Welcome back. Here’s what your team is handling today.</p>
         </div>
-        <div class="action-buttons">
-          <button class="btn btn-secondary">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
-            New Project
-          </button>
-          <button class="btn btn-primary">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-            Upload Asset
-          </button>
-        </div>
       </div>
 
       <div class="metrics-grid">
-        <div v-for="card in metrics" :key="card.title" class="metric-card">
+        <div v-for="card in creativeStore.dashboardMetrics" :key="card.title" class="metric-card">
           <div class="metric-top">
             <span class="metric-title">{{ card.title }}</span>
             <span class="metric-badge" :class="{ negative: !card.isPositive }">
               {{ card.change }}
             </span>
           </div>
-          <div class="metric-value">{{ loading ? '...' : card.value }}</div>
+          <div class="metric-value">{{ creativeStore.dashboardLoading ? '...' : card.value }}</div>
         </div>
       </div>
 
@@ -281,10 +98,10 @@ function getMetricIcon(icon) {
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-if="pendingAssets.length === 0">
+                  <tr v-if="creativeStore.pendingAssets.length === 0">
                     <td colspan="4" class="empty-state">No pending approvals</td>
                   </tr>
-                  <tr v-for="item in pendingAssets" :key="item.name" class="pending-row">
+                  <tr v-for="item in creativeStore.pendingAssets" :key="item.name" class="pending-row">
                     <td>
                       <div class="approval-asset-cell">
                         <div class="item-thumb-sm file-thumb-placeholder">
@@ -317,10 +134,10 @@ function getMetricIcon(icon) {
               <a href="#" class="view-all-link">See all</a>
             </div>
             <div class="activity-list">
-              <div v-if="recentActivity.length === 0" class="activity-item">
+              <div v-if="creativeStore.recentActivity.length === 0" class="activity-item">
                 <p class="empty-state">No recent activity</p>
               </div>
-              <div v-for="item in recentActivity" :key="item.title" class="activity-item">
+              <div v-for="item in creativeStore.recentActivity" :key="item.title" class="activity-item">
                 <div class="activity-dot"></div>
                 <div>
                   <h3>{{ item.title }}</h3>
@@ -335,9 +152,9 @@ function getMetricIcon(icon) {
               <h3 class="card-title-text">This Week</h3>
             </div>
             <div class="focus-list">
-              <div class="focus-pill"><strong>{{ metrics[0].value }}</strong><span>approvals due</span></div>
-              <div class="focus-pill"><strong>{{ pendingAssets.length }}</strong><span>reviews pending</span></div>
-              <div class="focus-pill"><strong>{{ metrics[1].value }}</strong><span>active projects</span></div>
+              <div class="focus-pill"><strong>{{ creativeStore.dashboardMetrics[0]?.value || '0' }}</strong><span>approvals due</span></div>
+              <div class="focus-pill"><strong>{{ creativeStore.pendingAssets.length }}</strong><span>reviews pending</span></div>
+              <div class="focus-pill"><strong>{{ creativeStore.dashboardMetrics[1]?.value || '0' }}</strong><span>active projects</span></div>
             </div>
           </div>
         </div>
@@ -345,8 +162,7 @@ function getMetricIcon(icon) {
     </div>
   </DashboardLayout>
 </template>
-
-<style scoped>
+\n\n<style scoped>
 .dashboard-container {
   padding: 32px 40px;
   background-color: #fafbfc;

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 
 // ── Active Tab ─────────────────────────────────────────────────────
@@ -13,8 +13,10 @@ const tabs = [
   { id: 'integrations', label: 'Integrations', icon: 'link' },
 ]
 
-// ── General Settings ───────────────────────────────────────────────
-const generalForm = ref({
+// ── Settings Keys & Defaults ──────────────────────────────────────
+const localStorageKey = 'admin_settings_flow'
+
+const defaultGeneral = {
   appName: 'AssetFlow',
   timezone: 'Asia/Bangkok',
   language: 'en',
@@ -23,7 +25,47 @@ const generalForm = ref({
   enableAutoApproval: false,
   requireApprovalNotes: true,
   maxProjectsPerUser: 50,
-})
+}
+
+const defaultSecurity = {
+  passwordMinLength: 8,
+  requireSpecialChars: true,
+  requireNumbers: true,
+  requireUppercase: true,
+  sessionTimeout: 60,
+  maxLoginAttempts: 5,
+  twoFactorAuth: false,
+  ipWhitelistEnabled: false,
+  ipWhitelist: '',
+  auditLogRetention: 90,
+}
+
+const defaultNotifications = {
+  emailOnApproval: true,
+  emailOnRejection: true,
+  emailOnComment: false,
+  emailOnUpload: true,
+  emailOnProjectUpdate: false,
+  emailDigest: 'daily',
+  inAppOnApproval: true,
+  inAppOnRejection: true,
+  inAppOnComment: true,
+  inAppOnUpload: true,
+  inAppOnProjectUpdate: true,
+  notifyMentionsOnly: false,
+}
+
+const defaultStorage = {
+  maxFileSize: 50,
+  allowedExtensions: 'jpg,jpeg,png,gif,svg,pdf,psd,ai,zip,mp4,mov',
+  thumbnailQuality: 80,
+  enableCompression: true,
+  autoDeleteTrash: 30,
+  storageProvider: 'local',
+}
+
+// ── General Settings ───────────────────────────────────────────────
+const generalForm = ref({ ...defaultGeneral })
 
 const timezoneOptions = [
   { value: 'Asia/Bangkok', label: 'Bangkok (UTC+7)' },
@@ -51,18 +93,7 @@ const dateFormatOptions = [
 ]
 
 // ── Security Settings ──────────────────────────────────────────────
-const securityForm = ref({
-  passwordMinLength: 8,
-  requireSpecialChars: true,
-  requireNumbers: true,
-  requireUppercase: true,
-  sessionTimeout: 60,
-  maxLoginAttempts: 5,
-  twoFactorAuth: false,
-  ipWhitelistEnabled: false,
-  ipWhitelist: '',
-  auditLogRetention: 90,
-})
+const securityForm = ref({ ...defaultSecurity })
 
 const sessionTimeoutOptions = [
   { value: 15, label: '15 minutes' },
@@ -82,20 +113,7 @@ const retentionOptions = [
 ]
 
 // ── Notification Settings ──────────────────────────────────────────
-const notificationForm = ref({
-  emailOnApproval: true,
-  emailOnRejection: true,
-  emailOnComment: false,
-  emailOnUpload: true,
-  emailOnProjectUpdate: false,
-  emailDigest: 'daily',
-  inAppOnApproval: true,
-  inAppOnRejection: true,
-  inAppOnComment: true,
-  inAppOnUpload: true,
-  inAppOnProjectUpdate: true,
-  notifyMentionsOnly: false,
-})
+const notificationForm = ref({ ...defaultNotifications })
 
 const digestOptions = [
   { value: 'none', label: 'No digest' },
@@ -105,14 +123,7 @@ const digestOptions = [
 ]
 
 // ── Storage Settings ───────────────────────────────────────────────
-const storageForm = ref({
-  maxFileSize: 50,
-  allowedExtensions: 'jpg,jpeg,png,gif,svg,pdf,psd,ai,zip,mp4,mov',
-  thumbnailQuality: 80,
-  enableCompression: true,
-  autoDeleteTrash: 30,
-  storageProvider: 'local',
-})
+const storageForm = ref({ ...defaultStorage })
 
 const storageProviderOptions = [
   { value: 'local', label: 'Local Storage' },
@@ -197,15 +208,61 @@ const saving = ref(false)
 const saved = ref(false)
 const activeSection = ref(null)
 
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(localStorageKey)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed.general) generalForm.value = { ...defaultGeneral, ...parsed.general }
+      if (parsed.security) securityForm.value = { ...defaultSecurity, ...parsed.security }
+      if (parsed.notifications) notificationForm.value = { ...defaultNotifications, ...parsed.notifications }
+      if (parsed.storage) storageForm.value = { ...defaultStorage, ...parsed.storage }
+      if (parsed.integrations) integrations.value = parsed.integrations
+      if (parsed.webhookUrl) webhookUrl.value = parsed.webhookUrl
+      if (parsed.webhookSecret) webhookSecret.value = parsed.webhookSecret
+    }
+  } catch (e) {
+    console.error('Error loading settings from local storage:', e)
+  }
+}
+
 function saveSettings() {
   saving.value = true
   saved.value = false
-  // Simulate save
+  
+  try {
+    const settingsObj = {
+      general: generalForm.value,
+      security: securityForm.value,
+      notifications: notificationForm.value,
+      storage: storageForm.value,
+      integrations: integrations.value,
+      webhookUrl: webhookUrl.value,
+      webhookSecret: webhookSecret.value,
+    }
+    localStorage.setItem(localStorageKey, JSON.stringify(settingsObj))
+  } catch (e) {
+    console.error('Error saving settings to local storage:', e)
+  }
+
   setTimeout(() => {
     saving.value = false
     saved.value = true
     setTimeout(() => { saved.value = false }, 3000)
   }, 800)
+}
+
+function resetDefaults() {
+  if (confirm('Are you sure you want to reset all settings to their default values?')) {
+    generalForm.value = { ...defaultGeneral }
+    securityForm.value = { ...defaultSecurity }
+    notificationForm.value = { ...defaultNotifications }
+    storageForm.value = { ...defaultStorage }
+    webhookUrl.value = ''
+    webhookSecret.value = ''
+    integrations.value = integrations.value.map(i => ({ ...i, connected: i.id === 1 || i.id === 3 }))
+    saveSettings()
+  }
 }
 
 function toggleIntegration(integration) {
@@ -222,6 +279,10 @@ function getTabIcon(id) {
   }
   return icons[id] || ''
 }
+
+onMounted(() => {
+  loadSettings()
+})
 </script>
 
 <template>
@@ -234,7 +295,7 @@ function getTabIcon(id) {
           <p class="page-subtitle">Configure your workspace preferences, security, and integrations.</p>
         </div>
         <div class="header-actions">
-          <button class="btn btn-outline" @click="saveSettings">
+          <button class="btn btn-outline" @click="resetDefaults">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <path d="M23 4v6h-6M1 20v-6h6"/>
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
@@ -261,711 +322,467 @@ function getTabIcon(id) {
         </div>
       </transition>
 
-      <!-- ═══ Tab Navigation ═══ -->
-      <div class="tabs-bar">
-        <button
-          v-for="tab in tabs"
-          :key="tab.id"
-          class="tab-btn"
-          :class="{ active: activeTab === tab.id }"
-          @click="activeTab = tab.id"
-        >
-          <span class="tab-icon" v-html="getTabIcon(tab.icon)"></span>
-          <span class="tab-label">{{ tab.label }}</span>
-        </button>
-      </div>
-
-      <!-- ════════════════════════════════════════════════════════════
-           GENERAL SETTINGS
-           ════════════════════════════════════════════════════════════ -->
-      <div v-if="activeTab === 'general'" class="settings-content">
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #eef2ff; color: #4f46e5;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">Application Settings</h3>
-                <p class="card-desc">Configure your workspace name, localization, and general preferences.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="form-grid">
-              <div class="form-field full-width">
-                <label class="field-label">Application Name</label>
-                <div class="field-input-wrapper">
-                  <input v-model="generalForm.appName" type="text" class="field-input" placeholder="Enter app name" />
-                </div>
-                <p class="field-hint">This name will appear throughout the interface and in email notifications.</p>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Timezone</label>
-                <div class="field-input-wrapper">
-                  <select v-model="generalForm.timezone" class="field-select">
-                    <option v-for="opt in timezoneOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Language</label>
-                <div class="field-input-wrapper">
-                  <select v-model="generalForm.language" class="field-select">
-                    <option v-for="opt in languageOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Date Format</label>
-                <div class="field-input-wrapper">
-                  <select v-model="generalForm.dateFormat" class="field-select">
-                    <option v-for="opt in dateFormatOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Week Starts On</label>
-                <div class="field-input-wrapper">
-                  <select v-model="generalForm.weekStartsOn" class="field-select">
-                    <option value="monday">Monday</option>
-                    <option value="sunday">Sunday</option>
-                    <option value="saturday">Saturday</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-            </div>
-          </div>
+      <div class="settings-container">
+        <!-- ═══ Sidebar Tabs ═══ -->
+        <div class="settings-sidebar">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            class="tab-btn"
+            :class="{ active: activeTab === tab.id }"
+            @click="activeTab = tab.id"
+          >
+            <span class="tab-icon" v-html="getTabIcon(tab.icon)"></span>
+            {{ tab.label }}
+          </button>
         </div>
 
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #f0fdf4; color: #16a34a;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">Approval Workflow</h3>
-                <p class="card-desc">Configure how approvals and reviews work in your workspace.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
+        <!-- ═══ Content Panel ═══ -->
+        <div class="settings-content">
+          <!-- ── General ── -->
+          <div v-if="activeTab === 'general'" class="settings-section">
+            <h2 class="section-title">General Settings</h2>
+            <p class="section-desc">Manage your workspace identity, system localization, and general workflow rules.</p>
+            
             <div class="form-grid">
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Auto-approval for trusted users</span>
-                    <span class="toggle-hint">Automatically approve assets uploaded by Admin and Creative Lead roles.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="generalForm.enableAutoApproval" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
+              <div class="form-group">
+                <label>App Name</label>
+                <input v-model="generalForm.appName" type="text" placeholder="e.g. AssetFlow" />
               </div>
 
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Require approval notes</span>
-                    <span class="toggle-hint">Force reviewers to provide notes when approving or rejecting assets.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="generalForm.requireApprovalNotes" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
+              <div class="form-group">
+                <label>System Timezone</label>
+                <select v-model="generalForm.timezone">
+                  <option v-for="opt in timezoneOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
               </div>
 
-              <div class="form-field">
-                <label class="field-label">Max Projects Per User</label>
-                <div class="field-input-wrapper">
-                  <input v-model.number="generalForm.maxProjectsPerUser" type="number" class="field-input" min="1" max="500" />
+              <div class="form-group">
+                <label>Default Language</label>
+                <select v-model="generalForm.language">
+                  <option v-for="opt in languageOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label>Date Format</label>
+                <select v-model="generalForm.dateFormat">
+                  <option v-for="opt in dateFormatOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label>Week Starts On</label>
+                <select v-model="generalForm.weekStartsOn">
+                  <option value="sunday">Sunday</option>
+                  <option value="monday">Monday</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label>Max Projects Limit (Per User)</label>
+                <input v-model.number="generalForm.maxProjectsPerUser" type="number" min="1" max="1000" />
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <h3 class="section-subtitle">Workflow Controls</h3>
+            <div class="toggles-list">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Auto-Approve Projects</span>
+                  <span class="toggle-desc">Automatically set projects status to Completed once Creative Lead finishes all approvals.</span>
                 </div>
+                <label class="switch">
+                  <input v-model="generalForm.enableAutoApproval" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Require Review Feedback Notes</span>
+                  <span class="toggle-desc">Mandate comments explaining changes whenever an asset status is updated to Revision.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="generalForm.requireApprovalNotes" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
               </div>
             </div>
           </div>
-        </div>
-      </div>
 
-      <!-- ════════════════════════════════════════════════════════════
-           SECURITY SETTINGS
-           ════════════════════════════════════════════════════════════ -->
-      <div v-if="activeTab === 'security'" class="settings-content">
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #fef2f2; color: #dc2626;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">Password Policy</h3>
-                <p class="card-desc">Define password requirements and authentication rules for your workspace.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
+          <!-- ── Security ── -->
+          <div v-if="activeTab === 'security'" class="settings-section">
+            <h2 class="section-title">Security & Access</h2>
+            <p class="section-desc">Enforce access controls, password complexity rules, and auth session policies.</p>
+
             <div class="form-grid">
-              <div class="form-field">
-                <label class="field-label">Minimum Password Length</label>
-                <div class="field-input-wrapper">
-                  <input v-model.number="securityForm.passwordMinLength" type="number" class="field-input" min="6" max="32" />
-                </div>
+              <div class="form-group">
+                <label>Password Minimum Length</label>
+                <input v-model.number="securityForm.passwordMinLength" type="number" min="6" max="32" />
               </div>
 
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Require special characters</span>
-                    <span class="toggle-hint">Passwords must include at least one special character (!@#$%^&*).</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="securityForm.requireSpecialChars" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
+              <div class="form-group">
+                <label>Inactivity Session Timeout</label>
+                <select v-model.number="securityForm.sessionTimeout">
+                  <option v-for="opt in sessionTimeoutOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
               </div>
 
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Require numbers</span>
-                    <span class="toggle-hint">Passwords must include at least one numeric digit (0-9).</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="securityForm.requireNumbers" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
+              <div class="form-group">
+                <label>Max Login Attempts</label>
+                <input v-model.number="securityForm.maxLoginAttempts" type="number" min="3" max="20" />
               </div>
 
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Require uppercase letters</span>
-                    <span class="toggle-hint">Passwords must include at least one uppercase letter (A-Z).</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="securityForm.requireUppercase" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
+              <div class="form-group">
+                <label>Audit Log Retention Period</label>
+                <select v-model.number="securityForm.auditLogRetention">
+                  <option v-for="opt in retentionOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <h3 class="section-subtitle">Password Complexity Requirements</h3>
+            <div class="toggles-list">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Require Special Characters</span>
+                  <span class="toggle-desc">Passwords must contain at least one special character symbol (e.g. @, #, $, %).</span>
                 </div>
+                <label class="switch">
+                  <input v-model="securityForm.requireSpecialChars" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Require Numbers</span>
+                  <span class="toggle-desc">Passwords must contain at least one numerical digit (0-9).</span>
+                </div>
+                <label class="switch">
+                  <input v-model="securityForm.requireNumbers" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Require Uppercase Letters</span>
+                  <span class="toggle-desc">Passwords must contain at least one uppercase letter (A-Z).</span>
+                </div>
+                <label class="switch">
+                  <input v-model="securityForm.requireUppercase" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <h3 class="section-subtitle">Multi-Factor Authentication (MFA)</h3>
+            <div class="toggles-list">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Require MFA for All Administrators</span>
+                  <span class="toggle-desc">Enforce TOTP authenticator setups for users with Admin permissions.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="securityForm.twoFactorAuth" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <h3 class="section-subtitle">IP Whitelisting</h3>
+            <div class="toggles-list">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Enable IP Restrictions</span>
+                  <span class="toggle-desc">Limit login access to specific whitelist IP addresses or ranges.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="securityForm.ipWhitelistEnabled" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div v-if="securityForm.ipWhitelistEnabled" class="form-group mt-md">
+              <label>Allowed IP Addresses (Comma-separated)</label>
+              <textarea v-model="securityForm.ipWhitelist" placeholder="e.g. 192.168.1.1, 10.0.0.0/24" rows="3"></textarea>
+            </div>
+          </div>
+
+          <!-- ── Notifications ── -->
+          <div v-if="activeTab === 'notifications'" class="settings-section">
+            <h2 class="section-title">Notification Channels</h2>
+            <p class="section-desc">Manage system triggers, in-app badges, and automated email alerts.</p>
+
+            <h3 class="section-subtitle">Email Notifications</h3>
+            <div class="toggles-list">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Email on Asset Sign-off</span>
+                  <span class="toggle-desc">Alert users immediately when an uploaded asset is approved or signed off.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="notificationForm.emailOnApproval" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Email on Revision Requests</span>
+                  <span class="toggle-desc">Alert creators and designers when a case or file needs adjustments.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="notificationForm.emailOnRejection" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Email on New Comments</span>
+                  <span class="toggle-desc">Receive email alerts whenever a review note or comment is added.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="notificationForm.emailOnComment" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Email on File Uploads</span>
+                  <span class="toggle-desc">Alert leads when design versions or files are submitted.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="notificationForm.emailOnUpload" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="form-group" style="max-width: 400px;">
+              <label>System Email Digest Frequency</label>
+              <select v-model="notificationForm.emailDigest">
+                <option v-for="opt in digestOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+              </select>
+            </div>
+
+            <div class="divider"></div>
+
+            <h3 class="section-subtitle">In-App Notifications</h3>
+            <div class="toggles-list">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">In-App Alert on Asset Sign-off</span>
+                  <span class="toggle-desc">Show notification badges in-app when files are approved.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="notificationForm.inAppOnApproval" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">In-App Alert on Revision Requests</span>
+                  <span class="toggle-desc">Display feedback badges in the revisions drawer.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="notificationForm.inAppOnRejection" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">In-App Alert on Comments</span>
+                  <span class="toggle-desc">Receive notifications for comment thread replies.</span>
+                </div>
+                <label class="switch">
+                  <input v-model="notificationForm.inAppOnComment" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
               </div>
             </div>
           </div>
-        </div>
 
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #f5f3ff; color: #7c3aed;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">Session & Access Control</h3>
-                <p class="card-desc">Manage session timeouts, login attempts, and access restrictions.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
+          <!-- ── Storage ── -->
+          <div v-if="activeTab === 'storage'" class="settings-section">
+            <h2 class="section-title">Storage & Upload Limitations</h2>
+            <p class="section-desc">Manage upload size thresholds, allowed extensions list, and cloud storage providers.</p>
+
             <div class="form-grid">
-              <div class="form-field">
-                <label class="field-label">Session Timeout</label>
-                <div class="field-input-wrapper">
-                  <select v-model="securityForm.sessionTimeout" class="field-select">
-                    <option v-for="opt in sessionTimeoutOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
+              <div class="form-group">
+                <label>Storage Provider</label>
+                <select v-model="storageForm.storageProvider">
+                  <option v-for="opt in storageProviderOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
               </div>
 
-              <div class="form-field">
-                <label class="field-label">Max Login Attempts</label>
-                <div class="field-input-wrapper">
-                  <input v-model.number="securityForm.maxLoginAttempts" type="number" class="field-input" min="3" max="20" />
-                </div>
+              <div class="form-group">
+                <label>Maximum File Size limit</label>
+                <select v-model.number="storageForm.maxFileSize">
+                  <option v-for="opt in fileSizeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
               </div>
 
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Two-factor authentication</span>
-                    <span class="toggle-hint">Require 2FA for all admin accounts to enhance security.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="securityForm.twoFactorAuth" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
+              <div class="form-group">
+                <label>Asset Thumbnail Compression Quality</label>
+                <input v-model.number="storageForm.thumbnailQuality" type="number" min="10" max="100" />
               </div>
 
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">IP whitelist</span>
-                    <span class="toggle-hint">Restrict admin panel access to specific IP addresses only.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="securityForm.ipWhitelistEnabled" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
+              <div class="form-group">
+                <label>Auto-Empty Trash Bin</label>
+                <select v-model.number="storageForm.autoDeleteTrash">
+                  <option :value="0">Never (Manual)</option>
+                  <option :value="7">After 7 days</option>
+                  <option :value="30">After 30 days</option>
+                  <option :value="90">After 90 days</option>
+                </select>
               </div>
+            </div>
 
-              <div v-if="securityForm.ipWhitelistEnabled" class="form-field full-width">
-                <label class="field-label">Allowed IP Addresses</label>
-                <div class="field-input-wrapper">
-                  <textarea v-model="securityForm.ipWhitelist" class="field-textarea" placeholder="Enter IP addresses, one per line&#10;e.g. 192.168.1.0/24&#10;203.0.113.0/24" rows="3"></textarea>
-                </div>
-                <p class="field-hint">Enter CIDR notation or individual IPs, one per line.</p>
-              </div>
+            <div class="form-group mt-md">
+              <label>Allowed File Extensions (Comma-separated)</label>
+              <textarea v-model="storageForm.allowedExtensions" rows="3" placeholder="e.g. png, jpg, pdf"></textarea>
+            </div>
 
-              <div class="form-field">
-                <label class="field-label">Audit Log Retention</label>
-                <div class="field-input-wrapper">
-                  <select v-model="securityForm.auditLogRetention" class="field-select">
-                    <option v-for="opt in retentionOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+            <div class="divider"></div>
+
+            <h3 class="section-subtitle">Compression & Performance</h3>
+            <div class="toggles-list">
+              <div class="toggle-row">
+                <div class="toggle-info">
+                  <span class="toggle-label">Compress Design Assets Automatically</span>
+                  <span class="toggle-desc">Automatically optimize preview images of PSD/AI designs to save bandwidth.</span>
                 </div>
+                <label class="switch">
+                  <input v-model="storageForm.enableCompression" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
               </div>
             </div>
           </div>
-        </div>
-      </div>
 
-      <!-- ════════════════════════════════════════════════════════════
-           NOTIFICATION SETTINGS
-           ════════════════════════════════════════════════════════════ -->
-      <div v-if="activeTab === 'notifications'" class="settings-content">
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #eff6ff; color: #2563eb;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><path d="M22 6l-10 7L2 6"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">Email Notifications</h3>
-                <p class="card-desc">Control which events trigger email notifications to users.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="form-grid">
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Asset approved</span>
-                    <span class="toggle-hint">Notify uploader when their asset is approved.</span>
+          <!-- ── Integrations ── -->
+          <div v-if="activeTab === 'integrations'" class="settings-section">
+            <h2 class="section-title">Integrations & Hooks</h2>
+            <p class="section-desc">Connect external platforms and build customized automation workflows.</p>
+
+            <div class="integrations-list-grid">
+              <div v-for="item in integrations" :key="item.id" class="integration-item-card">
+                <div class="integration-header-row">
+                  <div class="integration-logo-box" :style="{ background: item.bgColor, color: item.color }">
+                    <span v-if="item.name === 'Slack'" class="logo-txt font-bold">SL</span>
+                    <span v-else-if="item.name === 'Jira'" class="logo-txt font-bold">JR</span>
+                    <span v-else-if="item.name === 'Dropbox'" class="logo-txt font-bold">DB</span>
+                    <span v-else-if="item.name === 'Google Drive'" class="logo-txt font-bold">GD</span>
+                    <span v-else-if="item.name === 'Figma'" class="logo-txt font-bold">FG</span>
+                    <span v-else class="logo-txt font-bold">WH</span>
                   </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.emailOnApproval" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Asset rejected</span>
-                    <span class="toggle-hint">Notify uploader when their asset is rejected with notes.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.emailOnRejection" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">New comment</span>
-                    <span class="toggle-hint">Notify when someone leaves a comment on an asset.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.emailOnComment" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">New upload</span>
-                    <span class="toggle-hint">Notify project members when new assets are uploaded.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.emailOnUpload" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Project updates</span>
-                    <span class="toggle-hint">Notify when project details, status, or deadlines change.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.emailOnProjectUpdate" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Email Digest</label>
-                <div class="field-input-wrapper">
-                  <select v-model="notificationForm.emailDigest" class="field-select">
-                    <option v-for="opt in digestOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #fdf2f8; color: #db2777;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">In-App Notifications</h3>
-                <p class="card-desc">Configure which notifications appear inside the application.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="form-grid">
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Asset approved</span>
-                    <span class="toggle-hint">Show in-app notification when an asset is approved.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.inAppOnApproval" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Asset rejected</span>
-                    <span class="toggle-hint">Show in-app notification when an asset is rejected.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.inAppOnRejection" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">New comment</span>
-                    <span class="toggle-hint">Show in-app notification for new comments.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.inAppOnComment" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">New upload</span>
-                    <span class="toggle-hint">Show in-app notification for new asset uploads.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.inAppOnUpload" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Project updates</span>
-                    <span class="toggle-hint">Show in-app notification for project changes.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.inAppOnProjectUpdate" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Mentions only</span>
-                    <span class="toggle-hint">Only notify when you are specifically @mentioned in comments.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="notificationForm.notifyMentionsOnly" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ════════════════════════════════════════════════════════════
-           STORAGE SETTINGS
-           ════════════════════════════════════════════════════════════ -->
-      <div v-if="activeTab === 'storage'" class="settings-content">
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #fff7ed; color: #ea580c;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">File Storage</h3>
-                <p class="card-desc">Manage file upload limits, storage provider, and compression settings.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="form-grid">
-              <div class="form-field">
-                <label class="field-label">Storage Provider</label>
-                <div class="field-input-wrapper">
-                  <select v-model="storageForm.storageProvider" class="field-select">
-                    <option v-for="opt in storageProviderOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Max File Size</label>
-                <div class="field-input-wrapper">
-                  <select v-model="storageForm.maxFileSize" class="field-select">
-                    <option v-for="opt in fileSizeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <label class="field-label">Allowed File Extensions</label>
-                <div class="field-input-wrapper">
-                  <input v-model="storageForm.allowedExtensions" type="text" class="field-input" placeholder="jpg,png,pdf" />
-                </div>
-                <p class="field-hint">Comma-separated list of allowed file extensions.</p>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Thumbnail Quality (%)</label>
-                <div class="field-input-wrapper">
-                  <input v-model.number="storageForm.thumbnailQuality" type="number" class="field-input" min="10" max="100" />
-                </div>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="toggle-row">
-                  <div class="toggle-info">
-                    <span class="toggle-label">Enable image compression</span>
-                    <span class="toggle-hint">Automatically compress uploaded images to save storage space.</span>
-                  </div>
-                  <label class="toggle-switch">
-                    <input v-model="storageForm.enableCompression" type="checkbox" />
-                    <span class="toggle-slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-field">
-                <label class="field-label">Auto-delete trash after</label>
-                <div class="field-input-wrapper">
-                  <select v-model="storageForm.autoDeleteTrash" class="field-select">
-                    <option :value="7">7 days</option>
-                    <option :value="14">14 days</option>
-                    <option :value="30">30 days</option>
-                    <option :value="60">60 days</option>
-                    <option :value="0">Never</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ════════════════════════════════════════════════════════════
-           INTEGRATIONS SETTINGS
-           ════════════════════════════════════════════════════════════ -->
-      <div v-if="activeTab === 'integrations'" class="settings-content">
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #ecfeff; color: #0891b2;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">Connected Services</h3>
-                <p class="card-desc">Connect your favorite tools and services to extend AssetFlow's capabilities.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="integrations-grid">
-              <div v-for="integration in integrations" :key="integration.id" class="integration-card" :class="{ connected: integration.connected }">
-                <div class="integration-top">
-                  <div class="integration-icon" :style="{ background: integration.bgColor, color: integration.color }">
-                    <span class="integration-initial">{{ integration.name.charAt(0) }}</span>
-                  </div>
-                  <div class="integration-info">
-                    <span class="integration-name">{{ integration.name }}</span>
-                    <span class="integration-desc">{{ integration.description }}</span>
-                  </div>
-                </div>
-                <div class="integration-bottom">
-                  <span class="integration-status" :class="{ active: integration.connected }">
-                    <span class="status-indicator-dot" :class="{ on: integration.connected }"></span>
-                    {{ integration.connected ? 'Connected' : 'Not connected' }}
-                  </span>
+                  <span class="integration-name-txt">{{ item.name }}</span>
                   <button
-                    class="integration-btn"
-                    :class="{ connected: integration.connected }"
-                    @click="toggleIntegration(integration)"
+                    class="integration-action-btn"
+                    :class="{ connected: item.connected }"
+                    @click="toggleIntegration(item)"
                   >
-                    {{ integration.connected ? 'Disconnect' : 'Connect' }}
+                    {{ item.connected ? 'Disconnect' : 'Connect' }}
                   </button>
                 </div>
+                <p class="integration-description-txt">{{ item.description }}</p>
               </div>
             </div>
-          </div>
-        </div>
 
-        <div class="settings-card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <div class="card-icon" style="background: #f3f4f6; color: #6b7280;">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M20 14.66V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5.34"/><polygon points="18 2 22 6 12 16 8 16 8 12 18 2"/></svg>
-              </div>
-              <div>
-                <h3 class="card-title">Webhook Configuration</h3>
-                <p class="card-desc">Send real-time events to your own endpoints for custom integrations.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="form-grid">
-              <div class="form-field full-width">
-                <label class="field-label">Webhook URL</label>
-                <div class="field-input-wrapper">
-                  <input v-model="webhookUrl" type="url" class="field-input" placeholder="https://your-server.com/webhook" />
+            <div class="divider"></div>
+
+            <!-- Webhook Specific Config -->
+            <div class="webhook-section-box">
+              <h3 class="section-subtitle">Outgoing Webhook Configuration</h3>
+              <p class="section-desc">Provide your webhook endpoints to receive events logs on system adjustments.</p>
+
+              <div class="form-grid mt-md">
+                <div class="form-group">
+                  <label>Endpoint URL</label>
+                  <input v-model="webhookUrl" type="url" placeholder="https://api.yourdomain.com/webhook" />
                 </div>
-              </div>
-
-              <div class="form-field full-width">
-                <label class="field-label">Secret Key</label>
-                <div class="field-input-wrapper">
-                  <input v-model="webhookSecret" type="password" class="field-input" placeholder="Enter webhook secret for HMAC verification" />
-                </div>
-                <p class="field-hint">Used to sign webhook payloads for verification.</p>
-              </div>
-
-              <div class="form-field full-width">
-                <div class="webhook-events">
-                  <span class="field-label" style="margin-bottom: 8px;">Trigger Events</span>
-                  <div class="event-chips">
-                    <span class="event-chip active">asset.created</span>
-                    <span class="event-chip active">asset.updated</span>
-                    <span class="event-chip active">asset.approved</span>
-                    <span class="event-chip active">asset.rejected</span>
-                    <span class="event-chip">asset.deleted</span>
-                    <span class="event-chip">user.created</span>
-                    <span class="event-chip">project.created</span>
-                    <span class="event-chip">comment.created</span>
-                  </div>
+                <div class="form-group">
+                  <label>Secret Signing Key</label>
+                  <input v-model="webhookSecret" type="password" placeholder="whsec_..." />
                 </div>
               </div>
             </div>
           </div>
+
         </div>
       </div>
     </div>
   </DashboardLayout>
 </template>
-
-<style scoped>
+\n\n<style scoped>
 /* ═══════════════════════════════════════════════
-   SETTINGS PAGE — Modern, Clean Design
+   SETTINGS PAGE — Modern, Clean Redesign
    ═══════════════════════════════════════════════ */
 
 .settings-page {
-  max-width: 960px;
-  background-color: #fafbfc;
+  max-width: 1040px;
   padding: 32px 40px;
   font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #1e293b;
+  background-color: #fafbfc;
+  min-height: 100vh;
 }
 
 /* ── Header ──────────────────────────────────── */
 .page-header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 24px;
+  align-items: center;
+  margin-bottom: 28px;
 }
 
 .page-title {
   font-size: 24px;
   font-weight: 700;
-  color: #111827;
+  color: #0f172a;
   margin: 0;
 }
 
 .page-subtitle {
   font-size: 13px;
-  color: #6b7280;
+  color: #64748b;
   margin: 4px 0 0;
 }
 
 .header-actions {
   display: flex;
-  gap: 10px;
+  gap: 12px;
 }
 
 /* ── Buttons ─────────────────────────────────── */
 .btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 10px 16px;
-  border-radius: 8px;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 10px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all 0.2s ease;
   font-family: inherit;
 }
 
@@ -976,21 +793,22 @@ function getTabIcon(id) {
 
 .btn-primary {
   background: #0152cc;
-  color: #fff;
+  color: white;
   border: none;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: #0043aa;
+  box-shadow: 0 4px 12px rgba(1, 82, 204, 0.15);
 }
 
 .btn-outline {
-  background: #fff;
-  color: #374151;
+  background: white;
+  color: #475569;
   border: 1px solid #e2e8f0;
 }
 
-.btn-outline:hover {
+.btn-outline:hover:not(:disabled) {
   background: #f8fafc;
   border-color: #cbd5e1;
 }
@@ -1005,11 +823,11 @@ function getTabIcon(id) {
   gap: 10px;
   padding: 14px 20px;
   background: #065f46;
-  color: #fff;
+  color: white;
   border-radius: 10px;
   font-size: 13px;
-  font-weight: 600;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  font-weight: 700;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
   z-index: 1000;
 }
 
@@ -1035,248 +853,197 @@ function getTabIcon(id) {
   animation: spin 1s linear infinite;
 }
 
-/* ── Tab Navigation ──────────────────────────── */
-.tabs-bar {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 28px;
-  background: #fff;
-  border: 1px solid #edf0f4;
-  border-radius: 10px;
-  padding: 4px;
-  overflow-x: auto;
-}
-
-.tab-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 18px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: #64748b;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  white-space: nowrap;
-  font-family: inherit;
-}
-
-.tab-btn:hover {
-  color: #1e293b;
-  background: #f1f5f9;
-}
-
-.tab-btn.active {
-  color: #0152cc;
-  background: #eff6ff;
-}
-
-.tab-icon {
-  display: flex;
-  align-items: center;
-  width: 16px;
-  height: 16px;
-}
-
-.tab-icon :deep(svg) {
-  width: 16px;
-  height: 16px;
-}
-
-/* ── Settings Cards ──────────────────────────── */
-.settings-content {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.settings-card {
-  background: #fff;
-  border: 1px solid #edf0f4;
-  border-radius: 12px;
-  overflow: hidden;
-}
-
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  padding: 20px 24px;
-  border-bottom: 1px solid #f1f5f9;
-}
-
-.card-header-left {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-}
-
-.card-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.card-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: #0f172a;
-  margin: 0;
-}
-
-.card-desc {
-  font-size: 12px;
-  color: #64748b;
-  margin: 3px 0 0;
-}
-
-.card-body {
-  padding: 24px;
-}
-
-/* ── Form Grid ───────────────────────────────── */
-.form-grid {
+/* ── Settings Layout Container ─────────────────── */
+.settings-container {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
+  grid-template-columns: 240px 1fr;
+  gap: 32px;
+  margin-top: 24px;
 }
 
-.form-field {
+@media (max-width: 900px) {
+  .settings-container {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+}
+
+.settings-sidebar {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.form-field.full-width {
-  grid-column: 1 / -1;
-}
-
-.field-label {
-  font-size: 12px;
+.tab-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #64748b;
+  font-size: 13.5px;
   font-weight: 600;
-  color: #374151;
-}
-
-.field-hint {
-  font-size: 11px;
-  color: #94a3b8;
-  margin: 2px 0 0;
-}
-
-.field-input-wrapper {
-  position: relative;
-}
-
-.field-input {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1.5px solid #e2e8f0;
-  border-radius: 8px;
-  font-size: 13px;
-  color: #1e293b;
-  background: #fafbfc;
-  outline: none;
-  transition: all 0.2s;
-  box-sizing: border-box;
-  font-family: inherit;
-}
-
-.field-input:focus {
-  border-color: #0152cc;
-  background: #fff;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
-}
-
-.field-input::placeholder {
-  color: #b0b8c4;
-}
-
-.field-select {
-  width: 100%;
-  padding: 10px 36px 10px 12px;
-  border: 1.5px solid #e2e8f0;
-  border-radius: 8px;
-  font-size: 13px;
-  color: #1e293b;
-  background: #fafbfc;
-  outline: none;
-  transition: all 0.2s;
-  appearance: none;
   cursor: pointer;
-  box-sizing: border-box;
+  transition: all 0.2s ease;
   font-family: inherit;
-}
-
-.field-select:focus {
-  border-color: #0152cc;
-  background: #fff;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
-}
-
-.select-chevron {
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-
-.field-textarea {
+  text-align: left;
   width: 100%;
-  padding: 10px 12px;
-  border: 1.5px solid #e2e8f0;
-  border-radius: 8px;
+}
+
+.tab-btn:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+.tab-btn.active {
+  background-color: #eff6ff;
+  color: #0152cc;
+}
+
+.tab-icon {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+
+.tab-icon :deep(svg) {
+  width: 18px;
+  height: 18px;
+}
+
+/* ── Content Panel ───────────────────────────── */
+.settings-content {
+  background: white;
+  border: 1px solid #edf0f4;
+  border-radius: 16px;
+  padding: 32px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.section-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0 0 6px;
+}
+
+.section-desc {
   font-size: 13px;
-  color: #1e293b;
-  background: #fafbfc;
+  color: #64748b;
+  margin: 0 0 24px;
+  line-height: 1.5;
+}
+
+.divider {
+  height: 1px;
+  background-color: #f1f5f9;
+  margin: 24px 0;
+}
+
+/* ── Forms Grid & Styling ─────────────────────── */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 20px;
+}
+
+@media (max-width: 600px) {
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.form-group label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.form-group input,
+.form-group select,
+.form-group textarea {
+  padding: 10px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: #0f172a;
+  background: white;
   outline: none;
-  transition: all 0.2s;
-  box-sizing: border-box;
   font-family: inherit;
-  resize: vertical;
-  min-height: 72px;
+  width: 100%;
+  box-sizing: border-box;
 }
 
-.field-textarea:focus {
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus {
   border-color: #0152cc;
-  background: #fff;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.1);
 }
 
-/* ── Toggle Switch ───────────────────────────── */
+.section-subtitle {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0 0 16px;
+}
+
+/* ── Toggles / Switches ───────────────────────── */
+.toggles-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .toggle-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 24px;
-  padding: 8px 0;
+  background: #f8fafc;
+  border: 1px solid #edf0f4;
+  border-radius: 12px;
+  padding: 16px 20px;
 }
 
 .toggle-info {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding-right: 16px;
 }
 
 .toggle-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1e293b;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
 }
 
-.toggle-hint {
-  font-size: 11px;
-  color: #94a3b8;
+.toggle-desc {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.4;
 }
 
-.toggle-switch {
+/* Switch */
+.switch {
   position: relative;
   display: inline-block;
   width: 44px;
@@ -1284,235 +1051,133 @@ function getTabIcon(id) {
   flex-shrink: 0;
 }
 
-.toggle-switch input {
+.switch input {
   opacity: 0;
   width: 0;
   height: 0;
 }
 
-.toggle-slider {
+.slider {
   position: absolute;
   cursor: pointer;
   inset: 0;
-  background: #cbd5e1;
-  border-radius: 24px;
-  transition: all 0.2s;
+  background-color: #cbd5e1;
+  border-radius: 34px;
+  transition: .2s;
 }
 
-.toggle-slider::before {
-  content: '';
+.slider:before {
   position: absolute;
-  left: 3px;
-  top: 3px;
-  width: 18px;
+  content: "";
   height: 18px;
-  background: #fff;
+  width: 18px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
   border-radius: 50%;
-  transition: all 0.2s;
+  transition: .2s;
   box-shadow: 0 1px 3px rgba(0,0,0,0.1);
 }
 
-.toggle-switch input:checked + .toggle-slider {
-  background: #0152cc;
+input:checked + .slider {
+  background-color: #0152cc;
 }
 
-.toggle-switch input:checked + .toggle-slider::before {
+input:checked + .slider:before {
   transform: translateX(20px);
 }
 
-.toggle-switch input:focus-visible + .toggle-slider {
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.15);
-}
-
-/* ── Integrations Grid ───────────────────────── */
-.integrations-grid {
+/* ── Integrations ────────────────────────────── */
+.integrations-list-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 20px;
 }
 
-.integration-card {
+@media (max-width: 700px) {
+  .integrations-list-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.integration-item-card {
+  border: 1px solid #edf0f4;
+  border-radius: 14px;
+  padding: 20px;
+  background: white;
+  transition: all 0.2s ease;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 18px;
-  border: 1px solid #edf0f4;
-  border-radius: 10px;
-  transition: all 0.2s;
-}
-
-.integration-card:hover {
-  border-color: #d1d5db;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.04);
-}
-
-.integration-card.connected {
-  border-color: #bbf7d0;
-  background: #fafdfb;
-}
-
-.integration-top {
-  display: flex;
-  align-items: flex-start;
   gap: 12px;
 }
 
-.integration-icon {
-  width: 40px;
-  height: 40px;
+.integration-item-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.02);
+}
+
+.integration-header-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.integration-logo-box {
+  width: 38px;
+  height: 38px;
   border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.integration-info {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.integration-name {
   font-size: 13px;
-  font-weight: 700;
-  color: #1e293b;
+  color: white;
 }
 
-.integration-desc {
-  font-size: 11px;
+.integration-name-txt {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  flex: 1;
+}
+
+.integration-action-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid #e2e8f0;
+  background: white;
+  color: #475569;
+  transition: all 0.15s ease;
+}
+
+.integration-action-btn:hover {
+  border-color: #0152cc;
+  color: #0152cc;
+  background: #eff6ff;
+}
+
+.integration-action-btn.connected {
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fee2e2;
+}
+
+.integration-action-btn.connected:hover {
+  background: #fde8e8;
+  border-color: #f8b4b4;
+}
+
+.integration-description-txt {
+  font-size: 12px;
   color: #64748b;
   line-height: 1.4;
 }
 
-.integration-bottom {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.integration-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #9ca3af;
-}
-
-.integration-status.active {
-  color: #16a34a;
-}
-
-.status-indicator-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #d1d5db;
-}
-
-.status-indicator-dot.on {
-  background: #22c55e;
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2);
-}
-
-.integration-btn {
-  padding: 6px 14px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s;
-  border: 1px solid #e2e8f0;
-  background: #fff;
-  color: #64748b;
-  font-family: inherit;
-}
-
-.integration-btn:hover {
-  border-color: #0152cc;
-  color: #0152cc;
-  background: #f0f4fc;
-}
-
-.integration-btn.connected {
-  background: #fef2f2;
-  color: #dc2626;
-  border-color: #fecaca;
-}
-
-.integration-btn.connected:hover {
-  background: #fee2e2;
-}
-
-/* ── Webhook Events ──────────────────────────── */
-.webhook-events {
+.webhook-section-box {
   display: flex;
   flex-direction: column;
-}
-
-.event-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.event-chip {
-  padding: 6px 12px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  background: #f3f4f6;
-  color: #6b7280;
-  cursor: pointer;
-  transition: all 0.15s;
-  border: 1px solid transparent;
-}
-
-.event-chip:hover {
-  border-color: #d1d5db;
-}
-
-.event-chip.active {
-  background: #eff6ff;
-  color: #2563eb;
-  border-color: #bfdbfe;
-}
-
-/* ── Responsive ──────────────────────────────── */
-@media (max-width: 768px) {
-  .settings-page {
-    padding: 20px 16px;
-  }
-
-  .page-header {
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .header-actions {
-    width: 100%;
-  }
-
-  .header-actions .btn {
-    flex: 1;
-    justify-content: center;
-  }
-
-  .tabs-bar {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .integrations-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

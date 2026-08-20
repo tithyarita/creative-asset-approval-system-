@@ -2,16 +2,21 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
-import { supabase } from '../../lib/supabase'
-import { jsPDF } from 'jspdf'
+import { useProjectStore } from '../../stores/projects'
+import { useAssetStore } from '../../stores/assets'
+import { useCommentStore } from '../../stores/comments'
 import { useAuthStore } from '../../stores/auth'
+import { jsPDF } from 'jspdf'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+const projectStore = useProjectStore()
+const assetStore = useAssetStore()
+const commentStore = useCommentStore()
 
-const filters = ['All projects', 'Pending approval', 'In review', 'Completed']
-const selectedFilter = ref('Completed')
+const filters = ['All projects', 'Pending approval', 'Completed']
+const selectedFilter = ref('All projects')
 const searchQuery = ref('')
 const projects = ref([])
 const loading = ref(false)
@@ -70,6 +75,48 @@ function closeDetailModal() {
   projectAssets.value = []
 }
 
+async function approveProject(project) {
+  if (!confirm(`Are you sure you want to approve the project "${project.title || project.raw?.project_name}"? This will set the project to Completed and approve all of its assets.`)) return
+  
+  try {
+    const projectId = project.raw?.project_id
+    if (!projectId) return
+
+    // 1. Update project status to 'Completed' using store
+    await projectStore.updateProjectStatus(projectId, 'Completed')
+
+    // 2. Update all assets of this project to 'Approved' using store
+    await assetStore.approveAllProjectAssets(projectId)
+
+    // 3. Add comment stating project was approved using store
+    const userId = authStore.user?.id
+    if (userId) {
+      const loggedBy = authStore.userName || authStore.user?.email || 'Account Service'
+      await commentStore.insertComment({
+        asset_id: null,
+        project_id: projectId,
+        comment_by: userId,
+        comment: `[Client Approval - Logged by ${loggedBy}] Project approved and completed by client.`,
+      })
+    }
+
+    alert(`Project approved successfully!`)
+    
+    if (viewingProject.value && (viewingProject.value.project_id === projectId || viewingProject.value.raw?.project_id === projectId)) {
+      viewingProject.value.status = 'Completed'
+      viewingProject.value.clientApproved = true
+      await fetchProjectAssets(projectId)
+    }
+
+    showDetailModal.value = false
+    await fetchProjects()
+
+  } catch (err) {
+    console.error('Error approving project:', err)
+    alert('Failed to approve project: ' + (err.message || err))
+  }
+}
+
 function openProjectCommentModal(proj) {
   viewingProject.value = proj
   newProjectComment.value = ''
@@ -95,71 +142,22 @@ async function fetchProjectComments(projectId) {
   if (!projectId) return
   projectCommentsLoading.value = true
   try {
-    const { data, error } = await supabase
-      .from('comments')
-      .select('*, users!comments_comment_by_fkey(name)')
-      .eq('project_id', projectId)
-      .is('asset_id', null)
-      .order('created_at', { ascending: true })
-    if (error) throw error
-    projectComments.value = (data || []).map(c => ({
-      ...c,
-      author: c.users?.name || 'Unknown',
-    }))
+    projectComments.value = await commentStore.fetchProjectComments(projectId)
   } catch (err) {
     console.error('fetchProjectComments error', err)
+    projectComments.value = []
   } finally {
     projectCommentsLoading.value = false
   }
 }
 
-async function submitProjectComment() {
-  if (!newProjectComment.value.trim() || !viewingProject.value) return
-  projectCommentLoading.value = true
-  try {
-    const userId = authStore.user?.id
-    if (!userId) throw new Error('User not authenticated')
 
-    const { error } = await supabase
-      .from('comments')
-      .insert({
-        project_id: viewingProject.value.raw.project_id,
-        comment_by: userId,
-        comment: newProjectComment.value.trim(),
-      })
-    if (error) throw error
-
-    newProjectComment.value = ''
-    await fetchProjectComments(viewingProject.value.raw.project_id)
-  } catch (err) {
-    console.error('submitProjectComment error', err)
-    alert('Failed to submit comment: ' + (err.message || err))
-  } finally {
-    projectCommentLoading.value = false
-  }
-}
 
 async function fetchProjectAssets(projectId) {
   if (!projectId) return
   projectAssetsLoading.value = true
   try {
-    const { data, error } = await supabase
-      .from('assets')
-      .select('*, users!assets_uploaded_by_fkey(name)')
-      .eq('project_id', projectId)
-      .order('created_at', { ascending: false })
-    if (error) throw error
-    projectAssets.value = (data || []).map(a => ({
-      asset_id: a.asset_id,
-      asset_name: a.asset_name,
-      file_name: a.file_name,
-      file_type: a.file_type,
-      file_size: a.file_size,
-      current_version: a.current_version || 1,
-      status: a.status || 'Pending',
-      author: a.users?.name || 'Unknown',
-      created_at: a.created_at,
-    }))
+    projectAssets.value = await assetStore.fetchProjectAssets(projectId)
   } catch (err) {
     console.error('fetchProjectAssets error', err)
     projectAssets.value = []
@@ -168,28 +166,29 @@ async function fetchProjectAssets(projectId) {
   }
 }
 
+function getProjectStatusClass(status) {
+  const map = {
+    'Completed': 'completed',
+    'Pending': 'pending',
+    'In Progress': 'progress',
+  }
+  return map[status] || 'pending'
+}
+
+function getProgressColor(status) {
+  const map = {
+    'Completed': '#10b981',
+    'In Progress': '#3b82f6',
+    'Pending': '#f59e0b',
+  }
+  return map[status] || '#3b82f6'
+}
+
 async function fetchProjects() {
   loading.value = true
   try {
-    const { data, error } = await supabase
-      .from('projects')
-      .select('*')
-      .eq('status', 'Completed')
-      .order('created_at', { ascending: false })
-
-    if (error) throw error
-
-    projects.value = (data || []).map(p => ({
-      raw: p,
-      title: p.project_name || '',
-      category: 'Project',
-      client: p.client_name || '',
-      progress: 100,
-      approved: 'All Assets Approved',
-      status: 'Completed',
-      badge: 'on-track',
-      notes: 'All Reviews Completed',
-    }))
+    await projectStore.fetchCompletedProjects()
+    projects.value = projectStore.projects
 
     // Auto-open project detail modal if projectId query parameter is present
     const queryProjectId = route.query.projectId
@@ -200,7 +199,7 @@ async function fetchProjects() {
       }
     }
   } catch (err) {
-    console.error('Error fetching completed projects:', err)
+    console.error('Error fetching projects:', err)
     projects.value = []
   } finally {
     loading.value = false
@@ -211,9 +210,8 @@ const filteredProjects = computed(() => {
   return projects.value.filter(project => {
     const matchesFilter =
       selectedFilter.value === 'All projects' ||
-      (selectedFilter.value === 'Pending approval' && project.badge === 'urgent') ||
-      (selectedFilter.value === 'In review' && project.badge === 'active') ||
-      (selectedFilter.value === 'Completed' && project.badge === 'on-track')
+      (selectedFilter.value === 'Pending approval' && !project.clientApproved) ||
+      (selectedFilter.value === 'Completed' && project.clientApproved)
 
     const matchesSearch =
       [project.title, project.category, project.client, project.status, project.notes]
@@ -229,11 +227,7 @@ async function exportProjectReport(project) {
   // First fetch the assets for this project
   let assets = []
   try {
-    const { data } = await supabase
-      .from('assets')
-      .select('asset_name, file_name, status')
-      .eq('project_id', project.raw.project_id)
-    assets = data || []
+    assets = await assetStore.fetchProjectAssets(project.raw.project_id)
   } catch {}
 
   const doc = new jsPDF('p', 'mm', 'a4')
@@ -357,7 +351,7 @@ async function exportProjectReport(project) {
 
 watch(() => route.query.projectId, (newProjectId) => {
   if (newProjectId) {
-    const proj = projects.value.find(p => p.project_id === newProjectId)
+    const proj = projects.value.find(p => p.raw.project_id === newProjectId)
     if (proj) {
       openDetailModal(proj)
     }
@@ -377,8 +371,8 @@ onMounted(() => {
       <!-- Header -->
       <div class="page-header-box">
         <div>
-          <h1 class="main-title">Approval Projects</h1>
-          <p class="sub-title">Monitor completed campaigns and review client approvals.</p>
+          <h1 class="main-title">Project Folders</h1>
+          <p class="sub-title">Track your folders, review approvals, and file completed cases.</p>
         </div>
         <div class="header-actions">
           <button class="btn-secondary">Filter</button>
@@ -389,7 +383,7 @@ onMounted(() => {
       <div class="toolbar-row">
         <div class="search-wrapper">
           <svg viewBox="0 0 24 24" width="14" height="14" class="search-icon"><circle cx="11" cy="11" r="8" stroke="#9ca3af" stroke-width="1.5" fill="none"/><path d="M21 21L16.65 16.65" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/></svg>
-          <input v-model="searchQuery" type="text" placeholder="Search projects, clients..." class="search-input" />
+          <input v-model="searchQuery" type="text" placeholder="Search folders, clients..." class="search-input" />
         </div>
         <div class="filter-select">
           <label for="project-filter">Status</label>
@@ -400,17 +394,17 @@ onMounted(() => {
       </div>
 
       <!-- Loading -->
-      <div v-if="loading" class="loading-state">Loading projects...</div>
+      <div v-if="loading" class="loading-state">Retrieving folders...</div>
 
       <!-- Empty -->
-      <div v-else-if="filteredProjects.length === 0" class="loading-state">No completed projects found.</div>
+      <div v-else-if="filteredProjects.length === 0" class="loading-state">No folders found matching the filter.</div>
 
       <!-- Project Grid -->
       <div v-else class="projects-grid">
-        <div v-for="project in filteredProjects" :key="project.title" class="project-card">
+        <div v-for="project in filteredProjects" :key="project.title" class="project-card clickable-card" @click="openDetailModal(project)">
           <div class="card-top-row">
             <span class="chip-label">{{ project.category }}</span>
-            <span class="pill-status completed">{{ project.status }}</span>
+            <span :class="['pill-status', getProjectStatusClass(project.status)]">{{ project.status }}</span>
           </div>
 
           <h3 class="card-title">{{ project.title }}</h3>
@@ -422,14 +416,15 @@ onMounted(() => {
               <span>{{ project.progress }}%</span>
             </div>
             <div class="progress-track">
-              <div class="progress-fill" :style="{ width: project.progress + '%' }"></div>
+              <div class="progress-fill" :style="{ width: project.progress + '%', background: getProgressColor(project.status) }"></div>
             </div>
           </div>
 
           <div class="card-actions">
-            <button class="btn-secondary btn-sm" @click="openDetailModal(project)">View Project</button>
-            <button class="btn-primary btn-sm" @click="exportProjectReport(project)">Export PDF</button>
-            <button class="btn-icon btn-sm" title="Client Comments" @click.stop="openProjectCommentModal(project)">
+            <button v-if="!project.clientApproved" class="btn-primary btn-sm btn-approve-proj" @click.stop="approveProject(project)">Mark as Signed-Off</button>
+            <span v-else class="client-approved-badge" @click.stop>✓ Signed-Off</span>
+            <button class="btn-primary btn-sm" @click.stop="exportProjectReport(project)">Print Report</button>
+            <button class="btn-icon btn-sm" title="Client Memos" @click.stop="openProjectCommentModal(project)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
               </svg>
@@ -443,14 +438,14 @@ onMounted(() => {
     <div v-if="showProjectCommentModal && viewingProject" class="modal-overlay" @click.self="closeProjectCommentModal">
       <div class="modal-card">
         <div class="modal-header">
-          <h2>Client Comments — {{ viewingProject.raw.project_name }}</h2>
+          <h2>Client Memos — {{ viewingProject.raw.project_name }}</h2>
           <button class="modal-close" @click="closeProjectCommentModal">✕</button>
         </div>
         <div class="modal-body">
           <!-- Comments list -->
           <div class="modal-comments-section">
-            <div v-if="projectCommentsLoading" class="loading-text">Loading comments...</div>
-            <div v-else-if="projectComments.length === 0" class="empty-text">No client comments yet for this project.</div>
+            <div v-if="projectCommentsLoading" class="loading-text">Loading memos...</div>
+            <div v-else-if="projectComments.length === 0" class="empty-text">No client memos yet for this project.</div>
             <div v-else class="comments-list">
               <div v-for="c in projectComments" :key="c.comment_id" class="comment-item">
                 <div class="comment-header">
@@ -462,16 +457,9 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- Add comment form -->
-          <div class="modal-comment-form">
-            <label>Add a client comment <span class="required">*</span></label>
-            <textarea v-model="newProjectComment" rows="3" placeholder="Enter client feedback, requests, or notes about this project..." class="comment-textarea"></textarea>
-            <div class="modal-actions" style="margin-top: 10px;">
-              <button class="btn-secondary" @click="closeProjectCommentModal">Cancel</button>
-              <button class="btn-primary" :disabled="projectCommentLoading || !newProjectComment.trim()" @click="submitProjectComment">
-                {{ projectCommentLoading ? 'Submitting...' : 'Submit Comment' }}
-              </button>
-            </div>
+          <!-- Action actions -->
+          <div class="modal-actions" style="margin-top: 20px; justify-content: flex-end; display: flex;">
+            <button class="btn-secondary" @click="closeProjectCommentModal">Close</button>
           </div>
         </div>
       </div>
@@ -488,7 +476,7 @@ onMounted(() => {
           <div class="detail-hero-section">
             <div class="detail-title-row">
               <h3>{{ viewingProject.raw.project_name }}</h3>
-              <span class="pill-status completed">Completed</span>
+              <span :class="['pill-status', getProjectStatusClass(viewingProject.status)]">{{ viewingProject.status }}</span>
             </div>
             <p class="detail-client">Client: <strong>{{ viewingProject.raw.client_name }}</strong></p>
           </div>
@@ -555,7 +543,9 @@ onMounted(() => {
           </div>
 
           <div class="detail-actions">
-            <button class="btn-primary btn-sm" @click="exportProjectReport(viewingProject)">Export PDF</button>
+            <button v-if="!viewingProject.clientApproved" class="btn-primary btn-approve-proj" @click="approveProject(viewingProject)">Mark as Signed-Off</button>
+            <span v-else class="client-approved-badge-detail">✓ Signed-Off</span>
+            <button class="btn-primary btn-sm" @click="exportProjectReport(viewingProject)">Print Report</button>
             <button class="btn-secondary" @click="closeDetailModal">Close</button>
           </div>
         </div>
@@ -793,6 +783,16 @@ onMounted(() => {
 .pill-status.completed {
   background-color: #f0fdf4;
   color: #10b981;
+}
+
+.pill-status.pending {
+  background-color: #fef3c7;
+  color: #b45309;
+}
+
+.pill-status.progress {
+  background-color: #eff6ff;
+  color: #3b82f6;
 }
 
 .card-title {
@@ -1190,5 +1190,42 @@ onMounted(() => {
   padding-top: 16px;
   border-top: 1px solid #f1f5f9;
   margin-top: 16px;
+}
+
+.btn-approve-proj {
+  background-color: #10b981 !important;
+  border-color: #10b981 !important;
+  color: white !important;
+}
+
+.btn-approve-proj:hover {
+  background-color: #059669 !important;
+  border-color: #059669 !important;
+}
+
+.client-approved-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #059669;
+  align-self: center;
+  padding: 4px 8px;
+}
+
+.client-approved-badge-detail {
+  font-size: 14px;
+  font-weight: 700;
+  color: #059669;
+  margin-right: auto;
+  align-self: center;
+}
+
+.clickable-card {
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.22s ease-in-out;
+}
+
+.clickable-card:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 12px 24px -8px rgba(15, 98, 254, 0.12), 0 4px 12px rgba(0, 0, 0, 0.04);
 }
 </style>
