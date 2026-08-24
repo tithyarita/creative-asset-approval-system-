@@ -1,8 +1,16 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { supabase } from '../lib/supabase'
+import {
+  getTelegramDeepLink,
+  checkForTelegramPairing,
+  linkTelegramChatIdToUser,
+  sendTestNotification,
+  DEFAULT_BOT_TOKEN,
+  BOT_USERNAME,
+} from '../services/telegramService'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -12,6 +20,15 @@ const saving = ref(false)
 const message = ref('')
 const messageType = ref('success')
 
+// Telegram Integration State
+const telegramChatId = ref('')
+const isPairingPolling = ref(false)
+const isTestingTelegram = ref(false)
+const telegramTestResult = ref(null)
+const manualTelegramInput = ref('')
+const isManualLinking = ref(false)
+let pollTimer = null
+
 const profile = ref({
   name: '',
   email: '',
@@ -20,6 +37,7 @@ const profile = ref({
   active: true,
   created_at: '',
   last_sign_in_at: '',
+  telegram_chat_id: '',
 })
 
 const editForm = ref({
@@ -83,7 +101,9 @@ async function loadProfile() {
         active: data.active !== false,
         created_at: data.created_at || '',
         last_sign_in_at: data.last_sign_in_at || '',
+        telegram_chat_id: data.telegram_chat_id || '',
       }
+      telegramChatId.value = data.telegram_chat_id || ''
       editForm.value = {
         name: data.name || '',
         avatar_url: data.avatar_url || '',
@@ -97,6 +117,112 @@ async function loadProfile() {
     loading.value = false
   }
 }
+
+function openTelegramDeepLink() {
+  const userId = auth.user?.id
+  if (!userId) return
+  window.open(getTelegramDeepLink(userId), '_blank')
+  startPairingPoll()
+}
+
+function startPairingPoll() {
+  if (isPairingPolling.value) return
+  isPairingPolling.value = true
+  telegramTestResult.value = null
+
+  let attempts = 0
+  if (pollTimer) clearInterval(pollTimer)
+
+  pollTimer = setInterval(async () => {
+    attempts++
+    const userId = auth.user?.id
+    if (!userId) return
+    const result = await checkForTelegramPairing(userId)
+    if (result.paired) {
+      clearInterval(pollTimer)
+      isPairingPolling.value = false
+      telegramChatId.value = result.chatId
+      profile.value.telegram_chat_id = result.chatId
+      telegramTestResult.value = {
+        success: true,
+        message: `🎉 Telegram account successfully linked (${result.title || result.username || result.chatId})!`,
+      }
+    } else if (attempts >= 20) {
+      clearInterval(pollTimer)
+      isPairingPolling.value = false
+    }
+  }, 3000)
+}
+
+async function linkManualTelegram() {
+  if (!manualTelegramInput.value.trim()) return
+  isManualLinking.value = true
+  telegramTestResult.value = null
+  try {
+    const raw = manualTelegramInput.value.trim()
+    const userId = auth.user?.id
+    if (userId) {
+      await linkTelegramChatIdToUser(userId, raw)
+    }
+    telegramChatId.value = raw
+    profile.value.telegram_chat_id = raw
+    telegramTestResult.value = {
+      success: true,
+      message: `Linked to "${raw}". Click "Send Test Alert" to verify!`,
+    }
+    manualTelegramInput.value = ''
+  } catch (err) {
+    telegramTestResult.value = {
+      success: false,
+      message: `Failed to link: ${err.message}`,
+    }
+  } finally {
+    isManualLinking.value = false
+  }
+}
+
+async function unlinkTelegram() {
+  if (confirm('Are you sure you want to unlink Telegram notifications?')) {
+    const userId = auth.user?.id
+    if (userId) {
+      await linkTelegramChatIdToUser(userId, '')
+    }
+    telegramChatId.value = ''
+    profile.value.telegram_chat_id = ''
+    telegramTestResult.value = null
+  }
+}
+
+async function testTelegramAlert() {
+  if (!telegramChatId.value) return
+  isTestingTelegram.value = true
+  telegramTestResult.value = null
+  try {
+    const res = await sendTestNotification(DEFAULT_BOT_TOKEN, telegramChatId.value)
+    if (res.success) {
+      telegramTestResult.value = {
+        success: true,
+        message: '✅ Test notification delivered to your Telegram app!',
+      }
+    } else {
+      telegramTestResult.value = {
+        success: false,
+        message: `❌ ${res.error || 'Failed to deliver test message.'}`,
+      }
+    }
+  } catch (err) {
+    telegramTestResult.value = {
+      success: false,
+      message: `❌ Error: ${err.message || err}`,
+    }
+  } finally {
+    isTestingTelegram.value = false
+  }
+}
+
+onBeforeUnmount(() => {
+  if (pollTimer) clearInterval(pollTimer)
+})
 
 function openEditModal() {
   editForm.value = {
@@ -289,6 +415,87 @@ onMounted(loadProfile)
                 <span class="detail-label">Last Sign In</span>
                 <span class="detail-value">{{ lastSignIn }}</span>
               </div>
+            </div>
+          </div>
+
+          <!-- Telegram Notification Integration Section -->
+          <div class="detail-section telegram-profile-section">
+            <div class="section-title-row">
+              <div class="tg-title-brand">
+                <div class="tg-mini-icon">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+                  </svg>
+                </div>
+                <h3 class="section-title">Telegram Notifications</h3>
+              </div>
+              <span class="tg-status-tag" :class="{ connected: !!telegramChatId }">
+                <span class="dot"></span>
+                {{ telegramChatId ? 'Connected' : 'Not Linked' }}
+              </span>
+            </div>
+
+            <!-- If Connected -->
+            <div v-if="telegramChatId" class="tg-connected-box">
+              <div class="tg-connected-info">
+                <span class="tg-connected-txt">Connected: <code>{{ telegramChatId }}</code></span>
+                <p class="tg-sub-txt">You will receive instant alerts for your projects, assignments, and review feedback.</p>
+              </div>
+              <div class="tg-connected-btns">
+                <button type="button" class="btn-tg-test" :disabled="isTestingTelegram" @click="testTelegramAlert">
+                  <span v-if="isTestingTelegram" class="btn-spinner-sm"></span>
+                  <span v-else>🔔 Test Alert</span>
+                </button>
+                <button type="button" class="btn-tg-unlink" @click="unlinkTelegram">
+                  Disconnect
+                </button>
+              </div>
+            </div>
+
+            <!-- If Not Connected -->
+            <div v-else class="tg-connect-box">
+              <p class="tg-connect-desc">
+                Link your Telegram account in 1 click to get instant alerts on your phone whenever tasks or reviews are assigned to you.
+              </p>
+
+              <div class="tg-actions-row">
+                <button
+                  type="button"
+                  class="btn-tg-connect-main"
+                  :class="{ polling: isPairingPolling }"
+                  @click="openTelegramDeepLink"
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+                  </svg>
+                  <span v-if="isPairingPolling" class="btn-spinner-sm"></span>
+                  <span>{{ isPairingPolling ? 'Waiting for START on Telegram...' : '⚡ 1-Click Connect Telegram' }}</span>
+                </button>
+              </div>
+
+              <!-- Manual Fallback -->
+              <div class="tg-manual-row">
+                <input
+                  v-model="manualTelegramInput"
+                  type="text"
+                  placeholder="Or enter @username or Chat ID"
+                  class="tg-manual-input"
+                  @keyup.enter="linkManualTelegram"
+                />
+                <button
+                  type="button"
+                  class="btn-tg-manual-link"
+                  :disabled="!manualTelegramInput.trim() || isManualLinking"
+                  @click="linkManualTelegram"
+                >
+                  {{ isManualLinking ? 'Linking...' : 'Link' }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Result Feedback -->
+            <div v-if="telegramTestResult" class="tg-result-msg" :class="{ success: telegramTestResult.success, error: !telegramTestResult.success }">
+              {{ telegramTestResult.message }}
             </div>
           </div>
         </div>
@@ -750,5 +957,248 @@ onMounted(loadProfile)
   .detail-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* Telegram Profile Section */
+.telegram-profile-section {
+  border-top: 1px solid #f1f5f9;
+  padding-top: 24px;
+  margin-top: 12px;
+}
+
+.section-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.tg-title-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tg-mini-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #0088cc;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tg-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.tg-status-tag .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.tg-status-tag.connected {
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.tg-status-tag.connected .dot {
+  background: #10b981;
+}
+
+.tg-connected-box {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 12px;
+  padding: 16px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.tg-connected-txt {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #065f46;
+}
+
+.tg-connected-txt code {
+  background: #dcfce7;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.tg-sub-txt {
+  font-size: 12px;
+  color: #047857;
+  margin: 4px 0 0;
+}
+
+.tg-connected-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-tg-test {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid #a7f3d0;
+  background: white;
+  color: #065f46;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-tg-test:hover:not(:disabled) {
+  background: #dcfce7;
+}
+
+.btn-tg-unlink {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #fecaca;
+  background: white;
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-tg-unlink:hover {
+  background: #fee2e2;
+}
+
+.tg-connect-box {
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 12px;
+  padding: 18px 20px;
+}
+
+.tg-connect-desc {
+  font-size: 12.5px;
+  color: #0369a1;
+  margin: 0 0 14px;
+  line-height: 1.4;
+}
+
+.tg-actions-row {
+  margin-bottom: 12px;
+}
+
+.btn-tg-connect-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-radius: 10px;
+  border: none;
+  background: #0088cc;
+  color: white;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 136, 204, 0.25);
+  transition: all 0.15s ease;
+}
+
+.btn-tg-connect-main:hover {
+  background: #0077b5;
+  transform: translateY(-1px);
+}
+
+.btn-tg-connect-main.polling {
+  background: #0284c7;
+}
+
+.tg-manual-row {
+  display: flex;
+  gap: 8px;
+}
+
+.tg-manual-input {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: white;
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+
+.tg-manual-input:focus {
+  border-color: #0088cc;
+}
+
+.btn-tg-manual-link {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: none;
+  background: #334155;
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-tg-manual-link:hover:not(:disabled) {
+  background: #0f172a;
+}
+
+.btn-tg-manual-link:disabled {
+  opacity: 0.6;
+}
+
+.tg-result-msg {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.tg-result-msg.success {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.tg-result-msg.error {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
+.btn-spinner-sm {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: white;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 </style>

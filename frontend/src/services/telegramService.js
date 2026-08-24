@@ -1,0 +1,581 @@
+/**
+ * Telegram Notification Service
+ * Connects the Creative Asset Approval System to Telegram Bot API with 1-Click Deep Linking,
+ * Per-User Account Pairing, and Actionable Workspace Deep Links.
+ */
+
+import { supabase } from '../lib/supabase'
+
+const STORAGE_KEY = 'caas_telegram_settings'
+export const BOT_USERNAME = 'assetsystem_bot'
+export const DEFAULT_BOT_TOKEN = '8877376213:AAG6aggmxW4fNpvyiJ5prawWrQBzRci8768'
+
+export const DEFAULT_TELEGRAM_CONFIG = {
+  enabled: true,
+  botToken: DEFAULT_BOT_TOKEN,
+  chatId: '', // Default / Broadcast Chat ID
+  notifyEvents: {
+    project_assigned: true,
+    task_assigned: true,
+    asset_uploaded: true,
+    revision_requested: true,
+    asset_approved: true,
+    comment_added: true,
+    project_completed: true,
+  },
+}
+
+/**
+ * Get the current Telegram configuration from localStorage
+ */
+export function getTelegramConfig() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      return {
+        ...DEFAULT_TELEGRAM_CONFIG,
+        ...parsed,
+        botToken: parsed.botToken || DEFAULT_BOT_TOKEN,
+        notifyEvents: {
+          ...DEFAULT_TELEGRAM_CONFIG.notifyEvents,
+          ...(parsed.notifyEvents || {}),
+        },
+      }
+    }
+  } catch (err) {
+    console.error('Error reading telegram config from localStorage:', err)
+  }
+  return { ...DEFAULT_TELEGRAM_CONFIG }
+}
+
+/**
+ * Save the Telegram configuration to localStorage
+ */
+export function saveTelegramConfig(config) {
+  try {
+    const updated = {
+      ...DEFAULT_TELEGRAM_CONFIG,
+      ...config,
+      botToken: config.botToken || DEFAULT_BOT_TOKEN,
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
+    window.dispatchEvent(new CustomEvent('telegram-config-updated', { detail: updated }))
+    return true
+  } catch (err) {
+    console.error('Error saving telegram config to localStorage:', err)
+    return false
+  }
+}
+
+/**
+ * Generate 1-Click Telegram Deep Link for automatic user pairing
+ * @param {string} userId
+ * @returns {string}
+ */
+export function getTelegramDeepLink(userId) {
+  if (!userId) return `https://t.me/${BOT_USERNAME}`
+  const payload = `link_${userId.replace(/-/g, '')}`
+  return `https://t.me/${BOT_USERNAME}?start=${payload}`
+}
+
+/**
+ * Fetch recent updates from the bot to help user discover their Chat ID
+ * @param {string} botToken
+ */
+export async function getBotUpdates(botToken) {
+  const token = (botToken || DEFAULT_BOT_TOKEN).trim()
+  if (!token) return { success: false, error: 'Bot Token is required' }
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates`)
+    const result = await res.json()
+    if (!result.ok) {
+      return { success: false, error: result.description }
+    }
+
+    const chats = []
+    const rawUpdates = result.result || []
+    const seen = new Set()
+
+    for (const update of rawUpdates) {
+      const msg = update.message || update.channel_post || update.my_chat_member
+      if (msg && msg.chat) {
+        const c = msg.chat
+        if (!seen.has(c.id)) {
+          seen.add(c.id)
+          chats.push({
+            id: String(c.id),
+            title: c.title || `${c.first_name || ''} ${c.last_name || ''}`.trim() || c.username || 'Direct Message',
+            type: c.type, // 'private', 'group', 'supergroup', 'channel'
+            username: c.username ? `@${c.username}` : null,
+            lastText: msg.text || '',
+          })
+        }
+      }
+    }
+
+    return { success: true, chats, raw: rawUpdates }
+  } catch (err) {
+    return { success: false, error: err.message || 'Failed to fetch bot updates' }
+  }
+}
+
+/**
+ * Check if a user has paired their Telegram via the 1-click deep link
+ * @param {string} userId
+ * @param {string} botToken
+ */
+export async function checkForTelegramPairing(userId, botToken = DEFAULT_BOT_TOKEN) {
+  if (!userId) return { paired: false, error: 'User ID is required' }
+  const cleanId = userId.replace(/-/g, '')
+  const targetPayload = `/start link_${cleanId}`
+
+  try {
+    const updatesRes = await getBotUpdates(botToken)
+    if (!updatesRes.success) return { paired: false, error: updatesRes.error }
+
+    for (const update of updatesRes.raw || []) {
+      const msg = update.message
+      if (msg && msg.chat && msg.text) {
+        if (msg.text.includes(targetPayload) || msg.text.includes(`link_${cleanId}`)) {
+          const chatId = String(msg.chat.id)
+          const username = msg.chat.username ? `@${msg.chat.username}` : null
+          const title = msg.chat.title || `${msg.chat.first_name || ''} ${msg.chat.last_name || ''}`.trim() || username
+
+          // Save to user profile in Supabase
+          await linkTelegramChatIdToUser(userId, chatId)
+
+          // Send automated confirmation message on Telegram
+          await sendTelegramMessage(
+            botToken,
+            chatId,
+            `🎉 <b>Account Linked Successfully!</b>\n\nWelcome <b>${title}</b>. Your Telegram is now connected to the <b>Creative Asset Approval System</b>.\n\nYou will receive real-time notifications when projects, reviews, comments, and approvals occur.`
+          )
+
+          return {
+            paired: true,
+            chatId,
+            username,
+            title,
+          }
+        }
+      }
+    }
+
+    return { paired: false }
+  } catch (err) {
+    return { paired: false, error: err.message }
+  }
+}
+
+/**
+ * Link Telegram Chat ID to the authenticated user in Supabase
+ */
+export async function linkTelegramChatIdToUser(userId, chatId) {
+  if (!userId || !chatId) return false
+  try {
+    const { error } = await supabase
+      .from('users')
+      .update({ telegram_chat_id: String(chatId) })
+      .eq('user_id', userId)
+
+    if (error) console.warn('Could not update user telegram_chat_id in Supabase:', error.message)
+    return !error
+  } catch (err) {
+    console.warn('Error linking telegram_chat_id to user:', err)
+    return false
+  }
+}
+
+/**
+ * Fetch a user's Telegram Chat ID from Supabase
+ */
+export async function getUserTelegramChatId(userId) {
+  if (!userId) return null
+  try {
+    const { data, error } = await supabase
+      .from('users')
+      .select('telegram_chat_id')
+      .eq('user_id', userId)
+      .single()
+
+    if (error) return null
+    return data?.telegram_chat_id || null
+  } catch (err) {
+    return null
+  }
+}
+
+/**
+ * Attempt to resolve a Telegram @username to a numerical Chat ID from bot updates
+ * @param {string} botToken
+ * @param {string} usernameOrChatId
+ */
+export async function resolveUsernameToChatId(botToken, usernameOrChatId) {
+  const token = (botToken || DEFAULT_BOT_TOKEN).trim()
+  const rawInput = (usernameOrChatId || '').trim()
+
+  if (!rawInput) return { resolved: false, chatId: '', error: 'Input is empty' }
+
+  // If already a numerical ID (e.g. 123456789 or -100123456789)
+  if (/^-?\d+$/.test(rawInput)) {
+    return { resolved: true, chatId: rawInput }
+  }
+
+  // Clean username (remove leading @)
+  const cleanUsername = rawInput.replace(/^@/, '').toLowerCase()
+
+  try {
+    const updates = await getBotUpdates(token)
+    if (!updates.success) {
+      return { resolved: false, chatId: rawInput, error: updates.error }
+    }
+
+    const matchedChat = updates.chats.find(c => {
+      const uname = (c.username || '').replace(/^@/, '').toLowerCase()
+      return uname === cleanUsername
+    })
+
+    if (matchedChat) {
+      return {
+        resolved: true,
+        chatId: matchedChat.id,
+        chatInfo: matchedChat,
+      }
+    }
+
+    return {
+      resolved: false,
+      chatId: rawInput,
+      error: `Could not find any recent message from @${cleanUsername}.\n\n👉 Please open @${BOT_USERNAME} in Telegram and tap START so the bot can pair your account!`,
+    }
+  } catch (err) {
+    return { resolved: false, chatId: rawInput, error: err.message }
+  }
+}
+
+/**
+ * Send a message via Telegram Bot API
+ * @param {string} botToken
+ * @param {string} chatId
+ * @param {string} htmlText
+ */
+export async function sendTelegramMessage(botToken, chatId, htmlText) {
+  const token = (botToken || DEFAULT_BOT_TOKEN).trim()
+  let chat = (chatId || '').trim()
+
+  if (!token) {
+    return { success: false, error: 'Telegram Bot Token is required' }
+  }
+  if (!chat) {
+    return { success: false, error: 'Telegram Chat ID or @username is required' }
+  }
+
+  // If input is a username (not purely numerical), attempt to auto-resolve to numerical Chat ID first
+  if (!/^-?\d+$/.test(chat)) {
+    const resolved = await resolveUsernameToChatId(token, chat)
+    if (resolved.resolved) {
+      chat = resolved.chatId
+    }
+  }
+
+  const endpoint = `https://api.telegram.org/bot${token}/sendMessage`
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chat,
+        text: htmlText,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+    })
+
+    const result = await response.json()
+    if (result.ok) {
+      return { success: true, data: result.result }
+    } else {
+      let friendlyError = result.description || `Telegram API Error (${result.error_code || response.status})`
+      if (friendlyError.includes('chat not found') || friendlyError.includes('bot can\'t initiate conversation')) {
+        friendlyError = `Telegram could not find this chat.\n\n👉 Make sure you have opened @${BOT_USERNAME} in Telegram and tapped START!`
+      }
+      return {
+        success: false,
+        error: friendlyError,
+      }
+    }
+  } catch (err) {
+    console.error('sendTelegramMessage network error:', err)
+    return {
+      success: false,
+      error: err.message || 'Network error while contacting Telegram API',
+    }
+  }
+}
+
+/**
+ * Test sending a verification message to Telegram
+ */
+export async function sendTestNotification(botToken, chatId) {
+  const timeStr = new Date().toLocaleString()
+  const origin = window.location.origin
+  const testMessage = `🤖 <b>Creative Asset Approval System</b>\n\n✅ <b>Telegram Integration Connected Successfully!</b>\n\n⏰ <b>Timestamp:</b> <code>${timeStr}</code>\n🔔 <b>Status:</b> Active & Listening for alerts\n\n👉 <a href="${origin}/creativelead/dashboard">Open Workspace</a>\n\nYou will now receive live notifications for project assignments, asset reviews, comments, and approvals directly here.`
+  return await sendTelegramMessage(botToken, chatId, testMessage)
+}
+
+/**
+ * Enrich notification with detailed actor names, project names, and asset names from Supabase
+ */
+export async function enrichNotificationDetails(notification) {
+  const details = {
+    actorName: null,
+    actorRole: null,
+    projectName: null,
+    assetName: null,
+  }
+
+  try {
+    // 1. Fetch asset details if asset_id is present
+    if (notification.asset_id) {
+      const { data: asset } = await supabase
+        .from('assets')
+        .select('asset_name, status, approved_by, uploaded_by, project_id')
+        .eq('asset_id', notification.asset_id)
+        .maybeSingle()
+
+      if (asset) {
+        details.assetName = asset.asset_name
+        if (!notification.project_id && asset.project_id) {
+          notification.project_id = asset.project_id
+        }
+
+        // If approved or revision event, fetch approver name
+        if (notification.type === 'asset_approved' || notification.type === 'revision_requested') {
+          if (asset.approved_by) {
+            const { data: approver } = await supabase
+              .from('users')
+              .select('name, role')
+              .eq('user_id', asset.approved_by)
+              .maybeSingle()
+            if (approver) {
+              details.actorName = approver.name
+              details.actorRole = approver.role || 'Creative Lead'
+            }
+          }
+        }
+
+        // If uploaded event, fetch uploader name
+        if (notification.type === 'asset_uploaded' && asset.uploaded_by) {
+          const { data: uploader } = await supabase
+            .from('users')
+            .select('name, role')
+            .eq('user_id', asset.uploaded_by)
+            .maybeSingle()
+          if (uploader) {
+            details.actorName = uploader.name
+            details.actorRole = uploader.role || 'Designer'
+          }
+        }
+      }
+    }
+
+    // 2. Fetch project details if project_id is present
+    if (notification.project_id) {
+      const { data: project } = await supabase
+        .from('projects')
+        .select('project_name, creative_lead_id')
+        .eq('project_id', notification.project_id)
+        .maybeSingle()
+
+      if (project) {
+        details.projectName = project.project_name
+        if (!details.actorName && (notification.type === 'project_assigned' || notification.type === 'task_assigned')) {
+          if (project.creative_lead_id) {
+            const { data: lead } = await supabase
+              .from('users')
+              .select('name, role')
+              .eq('user_id', project.creative_lead_id)
+              .maybeSingle()
+            if (lead) {
+              details.actorName = lead.name
+              details.actorRole = lead.role || 'Creative Lead'
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('enrichNotificationDetails error:', err)
+  }
+
+  return details
+}
+
+/**
+ * Format system notification to Telegram HTML message with actor names and direct deep links
+ */
+export async function formatNotificationToTelegram(notification) {
+  const type = notification.type || 'general'
+  const title = notification.title || 'Notification'
+  const message = notification.message || ''
+  const origin = window.location.origin
+  const timeStr = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+
+  // Enrich with actor names and project/asset info
+  const meta = await enrichNotificationDetails(notification)
+
+  let emojiHeader = '🔔'
+  let typeLabel = 'System Alert'
+  let actorLabel = 'Action By'
+  let actionLink = `${origin}/notifications`
+  let actionText = 'View Notifications in App'
+
+  switch (type) {
+    case 'project_assigned':
+      emojiHeader = '🚀'
+      typeLabel = 'New Project Assigned'
+      actorLabel = 'Assigned By'
+      if (notification.project_id) {
+        actionLink = `${origin}/creativelead/projects/${notification.project_id}`
+        actionText = 'Open Project Workspace'
+      }
+      break
+    case 'task_assigned':
+      emojiHeader = '📋'
+      typeLabel = 'New Task Assigned'
+      actorLabel = 'Assigned By'
+      if (notification.project_id) {
+        actionLink = `${origin}/designer/dashboard`
+        actionText = 'View Assigned Tasks'
+      }
+      break
+    case 'asset_uploaded':
+      emojiHeader = '🎨'
+      typeLabel = 'New Deliverable Uploaded'
+      actorLabel = 'Uploaded By'
+      if (notification.asset_id) {
+        actionLink = `${origin}/creativelead/assets/${notification.asset_id}`
+        actionText = 'Review & Inspect Asset'
+      }
+      break
+    case 'revision_requested':
+      emojiHeader = '🔄'
+      typeLabel = 'Revision Requested'
+      actorLabel = 'Requested By'
+      if (notification.asset_id) {
+        actionLink = `${origin}/designer/assets/${notification.asset_id}`
+        actionText = 'View Revision Feedback'
+      }
+      break
+    case 'asset_approved':
+      emojiHeader = '✅'
+      typeLabel = 'Asset Approved'
+      actorLabel = 'Approved By'
+      if (notification.asset_id) {
+        actionLink = `${origin}/creativelead/assets/${notification.asset_id}`
+        actionText = 'View Approved Deliverable'
+      }
+      break
+    case 'asset_rejected':
+      emojiHeader = '❌'
+      typeLabel = 'Asset Rejected'
+      actorLabel = 'Rejected By'
+      break
+    case 'comment_added':
+      emojiHeader = '💬'
+      typeLabel = 'New Review Feedback'
+      actorLabel = 'Feedback From'
+      if (notification.asset_id) {
+        actionLink = `${origin}/creativelead/assets/${notification.asset_id}`
+        actionText = 'View & Reply to Feedback'
+      }
+      break
+    case 'project_completed':
+      emojiHeader = '🏆'
+      typeLabel = 'Project Completed & Delivered'
+      actorLabel = 'Managed By'
+      if (notification.project_id) {
+        actionLink = `${origin}/creativelead/projects/${notification.project_id}`
+        actionText = 'View Completed Project'
+      }
+      break
+    default:
+      emojiHeader = '🔔'
+      typeLabel = title
+  }
+
+  let text = `${emojiHeader} <b>${escapeHtml(typeLabel)}</b>\n\n`
+
+  // Project Line
+  if (meta.projectName) {
+    text += `📁 <b>Project:</b> ${escapeHtml(meta.projectName)}\n`
+  }
+
+  // Asset Line
+  if (meta.assetName) {
+    text += `🎨 <b>Asset:</b> ${escapeHtml(meta.assetName)}\n`
+  }
+
+  // Actor Name Line (Approved by, Assigned by, etc.)
+  if (meta.actorName) {
+    text += `👤 <b>${escapeHtml(actorLabel)}:</b> ${escapeHtml(meta.actorName)}${meta.actorRole ? ` (${escapeHtml(meta.actorRole)})` : ''}\n`
+  }
+
+  // Message body / feedback
+  if (message) {
+    text += `\n💬 <i>"${escapeHtml(message)}"</i>\n\n`
+  } else {
+    text += `\n`
+  }
+
+  // Direct Interactive Action Link
+  text += `👉 <a href="${actionLink}">${actionText}</a>\n\n`
+  text += `⏰ <i>${timeStr} · AssetFlow</i>`
+
+  return text
+}
+
+function escapeHtml(unsafe) {
+  if (!unsafe) return ''
+  return String(unsafe)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;')
+}
+
+/**
+ * Dispatch a notification to Telegram if enabled
+ */
+export async function dispatchTelegramNotification(notification) {
+  const config = getTelegramConfig()
+  if (!config.enabled) return { skipped: true, reason: 'Telegram notifications disabled' }
+
+  // Check event type filter
+  const eventType = notification.type || 'general'
+  if (config.notifyEvents && config.notifyEvents[eventType] === false) {
+    return { skipped: true, reason: `Event type ${eventType} is disabled in config` }
+  }
+
+  // 1. Try recipient user's personal telegram_chat_id first
+  let targetChatId = null
+  if (notification.user_id) {
+    targetChatId = await getUserTelegramChatId(notification.user_id)
+  }
+
+  // 2. Fall back to global configured Chat ID
+  if (!targetChatId) {
+    targetChatId = config.chatId
+  }
+
+  if (!targetChatId) {
+    return { skipped: true, reason: 'No user or broadcast Chat ID found' }
+  }
+
+  const html = await formatNotificationToTelegram(notification)
+  return await sendTelegramMessage(config.botToken || DEFAULT_BOT_TOKEN, targetChatId, html)
+}

@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { supabase } from '../lib/supabase'
+import { dispatchTelegramNotification } from '../services/telegramService'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -72,11 +73,13 @@ async function loadProfile() {
 
 async function checkUnreadNotifications() {
 	if (!auth.user?.id) return
+	const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
 	const { count, error } = await supabase
 		.from('notifications')
 		.select('*', { count: 'exact', head: true })
 		.eq('user_id', auth.user.id)
 		.eq('is_read', false)
+		.gte('created_at', twoWeeksAgo)
 	if (!error) {
 		unreadCount.value = count || 0
 	}
@@ -110,10 +113,16 @@ function setupNotificationsListener() {
 	notifSubscription = supabase
 		.channel('global-notifications-channel')
 		.on('postgres_changes',
-			{ event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${auth.user.id}` },
+			{ event: 'INSERT', schema: 'public', table: 'notifications' },
 			(payload) => {
-				checkUnreadNotifications()
-				showToast(payload.new.title, payload.new.message)
+				if (payload.new?.user_id === auth.user?.id) {
+					checkUnreadNotifications()
+					showToast(payload.new.title, payload.new.message)
+				}
+				// Dispatch to Telegram Bot (targeted to recipient user_id)
+				dispatchTelegramNotification(payload.new).catch(err => {
+					console.warn('Telegram notification dispatch failed:', err)
+				})
 			}
 		)
 		.on('postgres_changes',

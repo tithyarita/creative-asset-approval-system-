@@ -33,7 +33,7 @@ const footerNavItems = [
   {
     label: 'Settings',
     icon: 'settings',
-    route: '/admin/settings',
+    route: '/creativelead/settings',
   }
 ]
 

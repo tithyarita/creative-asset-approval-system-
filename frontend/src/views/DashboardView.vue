@@ -102,6 +102,7 @@ onMounted(() => {
 
 <style scoped>
 .dashboard-wrapper {
+  padding: 32px 40px;
   font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   color: #1e293b;
 }

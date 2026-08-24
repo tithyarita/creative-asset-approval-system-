@@ -100,7 +100,7 @@ const creativeLeadRoutes = [
   {
     path: '/creativelead/dashboard',
     name: 'creativelead-dashboard',
-    component: () => import('../views/DashboardView.vue'),
+    component: () => import('../views/creativelead/CreativeDashboardView.vue'),
     meta: { requiresAuth: true, role: 'Creative Lead Group' },
   },
   {
@@ -116,15 +116,27 @@ const creativeLeadRoutes = [
     meta: { requiresAuth: true, role: 'Creative Lead Group' },
   },
   {
+    path: '/creativelead/projects/:projectId',
+    name: 'creativelead-project-detail',
+    component: () => import('../views/creativelead/CreativeProjectDetailView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
+  },
+  {
     path: '/creativelead/assets',
     name: 'creativelead-assets',
     component: () => import('../views/creativelead/CreativeLeadView.vue'),
-    meta: { requiresAuth: true, role: 'Creative Lead' },
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
   },
   {
     path: '/creativelead/assets/:assetId',
     name: 'creativelead-asset-detail',
     component: () => import('../views/creativelead/CreativeAssetDetailView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
+  },
+  {
+    path: '/creativelead/settings',
+    name: 'creativelead-settings',
+    component: () => import('../views/creativelead/CreativeLeadSettingsView.vue'),
     meta: { requiresAuth: true, role: 'Creative Lead Group' },
   },
 ]
@@ -136,7 +148,7 @@ const designerRoutes = [
   {
     path: '/designer/dashboard',
     name: 'designer-dashboard',
-    component: () => import('../views/DashboardView.vue'),
+    component: () => import('../views/designer/DesignerDashboardView.vue'),
     meta: { requiresAuth: true, role: 'Designer Group' },
   },
     {
@@ -157,12 +169,12 @@ const designerRoutes = [
     component: () => import('../views/designer/DesignerAssetsDetailView.vue'),
     meta: { requiresAuth: true, role: 'Designer Group' },
   },
-  // {
-  //   path: '/designer/projects',
-  //   name: 'designer-projects',
-  //   component: () => import('../views/designer/DesignerProjectView.vue'),
-  //   meta: { requiresAuth: true, role: 'Designer Group' },
-  // },
+  {
+    path: '/designer/settings',
+    name: 'designer-settings',
+    component: () => import('../views/designer/DesignerSettingsView.vue'),
+    meta: { requiresAuth: true, role: 'Designer Group' },
+  },
 ]
 
 // ==============================

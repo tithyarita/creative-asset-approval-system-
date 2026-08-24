@@ -492,10 +492,61 @@ function resetPage() {
   currentPage.value = 1
 }
 
+// ── 14-Day (2 Weeks) Auto-Retention Cleanup ─────────────────────────
+const isCleaning = ref(false)
+const cleanNotice = ref(null)
+
+async function runAutoRetentionCleanup() {
+  try {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
+    
+    // 1. Try Supabase RPC cleanup_old_audit_logs if created
+    const { error: rpcError } = await supabase.rpc('cleanup_old_audit_logs', { days_retention: 14 })
+    if (rpcError) {
+      // 2. Direct fallback delete
+      await supabase
+        .from('audit_logs')
+        .delete()
+        .lt('created_at', twoWeeksAgo)
+    }
+  } catch (err) {
+    console.warn('Auto-cleanup audit logs notice:', err)
+  }
+}
+
+async function handleManualClean() {
+  const ok = confirm('All audit logs older than 2 weeks (14 days) will be cleared. Continue?')
+  if (!ok) return
+  isCleaning.value = true
+  cleanNotice.value = null
+  try {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
+    
+    const { error } = await supabase
+      .from('audit_logs')
+      .delete()
+      .lt('created_at', twoWeeksAgo)
+
+    if (error) throw error
+    cleanNotice.value = '✓ All audit logs older than 2 weeks have been cleared.'
+    await fetchStatsCounts()
+    await fetchAuditLogs()
+  } catch (err) {
+    cleanNotice.value = `Cleanup failed: ${err.message}`
+  } finally {
+    isCleaning.value = false
+    setTimeout(() => {
+      cleanNotice.value = null
+    }, 4000)
+  }
+}
+
 // ── Mounted ────────────────────────────────────────────────────────
 let realtimeSubscription = null
 
 onMounted(async () => {
+  // Execute auto-retention cleanup (2 weeks / 14 days)
+  await runAutoRetentionCleanup()
   await fetchUsers()
   await fetchStatsCounts()
   await fetchAuditLogs()
@@ -525,9 +576,30 @@ onBeforeUnmount(() => {
       <!-- ═══ Header ═══ -->
       <div class="page-header">
         <div>
-          <h1 class="page-title">Audit Logs</h1>
-          <p class="page-subtitle">Track every action, change, and event across your creative ecosystem.</p>
+          <div class="header-badge-row">
+            <h1 class="page-title">Audit Logs</h1>
+            <span class="retention-pill" title="Audit logs older than 14 days are automatically cleared">
+              <span class="retention-dot"></span>
+              Auto-clear every 2 weeks (14 days)
+            </span>
+          </div>
+          <p class="page-subtitle">Track every action, change, and event across your creative ecosystem. Records older than 14 days are automatically cleared.</p>
         </div>
+
+        <div class="header-actions">
+          <button class="btn-clean-logs" :disabled="isCleaning" @click="handleManualClean" title="Clean up logs older than 14 days now">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+            </svg>
+            <span>{{ isCleaning ? 'Cleaning...' : 'Prune Old Logs' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Clean Notice Toast -->
+      <div v-if="cleanNotice" class="clean-toast-notice">
+        {{ cleanNotice }}
       </div>
 
       <!-- ═══ Stats Row ═══ -->
@@ -991,6 +1063,72 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: flex-start;
   margin-bottom: 24px;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.header-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.retention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #eff6ff;
+  color: #0152cc;
+  border: 1px solid #bfdbfe;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.retention-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #0152cc;
+}
+
+.btn-clean-logs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-clean-logs:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #dc2626;
+}
+
+.btn-clean-logs:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.clean-toast-notice {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 20px;
 }
 
 .page-title {
@@ -1004,6 +1142,7 @@ onBeforeUnmount(() => {
   font-size: 13px;
   color: #6b7280;
   margin: 4px 0 0;
+  max-width: 700px;
 }
 
 /* ── Stats Row ───────────────────────────────── */

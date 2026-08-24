@@ -151,16 +151,31 @@ const editForm = ref({
   start_date: '',
 })
 
+// Status Filter Tab
+const selectedStatusTab = ref('all')
+
 // Filter
 const filteredProjects = computed(() => {
-  if (!searchQuery.value.trim()) return projects.value
+  let list = projects.value
+
+  // 1. Status Tab filter
+  if (selectedStatusTab.value !== 'all') {
+    list = list.filter(p => p.status === selectedStatusTab.value)
+  }
+
+  // 2. Search Query
+  if (!searchQuery.value.trim()) return list
   const q = searchQuery.value.toLowerCase()
-  return projects.value.filter(p =>
+  return list.filter(p =>
     p.name.toLowerCase().includes(q) ||
     p.client.toLowerCase().includes(q) ||
     p.status.toLowerCase().includes(q)
   )
 })
+
+function setStatusTab(tab) {
+  selectedStatusTab.value = tab
+}
 
 async function fetchUsers() {
   try {
@@ -193,15 +208,36 @@ async function fetchProjects() {
     
     let projectIds = []
     if (userId) {
+      // 1. Projects where designer has task assignments (active or completed)
       const { data: assignedTasks, error: assignError } = await supabase
         .from('task_assignments')
         .select('project_tasks!task_assignments_task_id_fkey(project_id)')
         .eq('designer_id', userId)
-      if (assignError) throw assignError
 
-      projectIds = [...new Set((assignedTasks || [])
-        .map(a => a.project_tasks?.project_id)
-        .filter(Boolean))]
+      // 2. Projects where designer uploaded assets (artwork, deliverables, revisions)
+      const { data: uploadedAssets } = await supabase
+        .from('assets')
+        .select('project_id')
+        .eq('uploaded_by', userId)
+
+      // 3. Projects where designer commented
+      const { data: designerComments } = await supabase
+        .from('comments')
+        .select('project_id')
+        .eq('comment_by', userId)
+
+      const idSet = new Set()
+      ;(assignedTasks || []).forEach(a => {
+        if (a.project_tasks?.project_id) idSet.add(a.project_tasks.project_id)
+      })
+      ;(uploadedAssets || []).forEach(a => {
+        if (a.project_id) idSet.add(a.project_id)
+      })
+      ;(designerComments || []).forEach(c => {
+        if (c.project_id) idSet.add(c.project_id)
+      })
+
+      projectIds = Array.from(idSet)
     }
 
     if (projectIds.length === 0) {
@@ -868,7 +904,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- Search & Filter -->
+      <!-- Search & Status Filter Tabs -->
       <div class="toolbar-row">
         <div class="search-wrapper">
           <svg viewBox="0 0 24 24" width="16" height="16" class="search-icon">
@@ -877,11 +913,48 @@ onMounted(() => {
           </svg>
           <input v-model="searchQuery" type="text" placeholder="Search projects, clients, or status..." class="search-input" />
         </div>
+
+        <!-- Project History & Status Filter Tabs -->
+        <div class="status-tabs-wrap">
+          <button
+            class="status-tab-btn"
+            :class="{ active: selectedStatusTab === 'all' }"
+            @click="setStatusTab('all')"
+          >
+            All Projects ({{ projects.length }})
+          </button>
+          <button
+            class="status-tab-btn"
+            :class="{ active: selectedStatusTab === 'In Progress' }"
+            @click="setStatusTab('In Progress')"
+          >
+            In Progress ({{ projects.filter(p => p.status === 'In Progress').length }})
+          </button>
+          <button
+            class="status-tab-btn"
+            :class="{ active: selectedStatusTab === 'Pending' }"
+            @click="setStatusTab('Pending')"
+          >
+            Planning ({{ projects.filter(p => p.status === 'Pending').length }})
+          </button>
+          <button
+            class="status-tab-btn history"
+            :class="{ active: selectedStatusTab === 'Completed' }"
+            @click="setStatusTab('Completed')"
+          >
+            🏆 Completed History ({{ projects.filter(p => p.status === 'Completed').length }})
+          </button>
+        </div>
       </div>
 
       <!-- Metrics -->
       <div class="metrics-grid">
-        <div v-for="card in statsCards" :key="card.label" class="metric-card">
+        <div
+          v-for="card in statsCards"
+          :key="card.label"
+          class="metric-card clickable"
+          @click="card.label === 'Completed' ? setStatusTab('Completed') : (card.label === 'Pending' ? setStatusTab('Pending') : setStatusTab('all'))"
+        >
           <div class="metric-icon-wrap" :class="card.icon">
             <span v-if="card.icon === 'active'">📁</span>
             <span v-if="card.icon === 'review'">⏳</span>
@@ -1277,10 +1350,10 @@ onMounted(() => {
 /* layout wrapper so this page renders with designer sidebar + topnav */
 .dashboard-layout { display: flex; min-height: 100vh; background: #f9fafb; }
 .dashboard-main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
-.dashboard-content { padding: 32px; }
+.dashboard-content { padding: 0; }
 
 .project-management-container {
-  padding: 32px 40px;
+  padding: 32px 40px 64px;
   background-color: #fafbfc;
   min-height: 100vh;
   font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
@@ -1296,12 +1369,62 @@ onMounted(() => {
 .sub-title { font-size: 13px; color: #64748b; margin: 4px 0 0; }
 
 /* Toolbar */
-.toolbar-row { margin-bottom: 24px; }
-.search-wrapper { position: relative; width: 100%; max-width: 400px; }
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.search-wrapper { position: relative; width: 100%; max-width: 340px; }
 .search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: #9ca3af; }
 .search-input {
-  width: 100%; padding: 10px 12px 10px 38px; border-radius: 8px;
+  width: 100%; padding: 10px 12px 10px 38px; border-radius: 10px;
   border: 1px solid #e5e7eb; font-size: 13px; outline: none; box-sizing: border-box;
+  background: white;
+}
+.search-input:focus {
+  border-color: #0152cc;
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
+}
+
+.status-tabs-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status-tab-btn {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.status-tab-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.status-tab-btn.active {
+  background: #0152cc;
+  color: #ffffff;
+  border-color: #0152cc;
+  box-shadow: 0 2px 8px rgba(1, 82, 204, 0.25);
+}
+
+.status-tab-btn.history.active {
+  background: #059669;
+  border-color: #059669;
+  box-shadow: 0 2px 8px rgba(5, 150, 105, 0.25);
 }
 
 /* Metrics */
@@ -1309,6 +1432,15 @@ onMounted(() => {
 .metric-card {
   background: white; border: 1px solid #edf0f4; border-radius: 12px;
   padding: 16px 20px; display: flex; align-items: center; gap: 16px;
+  transition: all 0.15s ease;
+}
+.metric-card.clickable {
+  cursor: pointer;
+}
+.metric-card.clickable:hover {
+  border-color: #0152cc;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(1, 82, 204, 0.08);
 }
 .metric-icon-wrap { width: 42px; height: 42px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 16px; }
 .metric-icon-wrap.active { background-color: #eff6ff; color: #0152cc; }

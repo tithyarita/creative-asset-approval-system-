@@ -44,6 +44,6 @@ const isServiceRoute = route.path.toLowerCase().startsWith('/service')
 }
 
 .dashboard-content {
-  padding: 32px;
+  padding: 0;
 }
 </style>

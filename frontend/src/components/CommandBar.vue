@@ -155,13 +155,13 @@ const allResults = computed(() => {
       type: 'project',
       label: p.project_name,
       description: `Client: ${p.client_name || 'N/A'}`,
-      route: (userRole.value === 'Designer' 
-        ? '/designer/projects' 
-        : (userRole.value === 'Creative Lead' 
-          ? '/creativelead/projects' 
+      route: userRole.value === 'Creative Lead'
+        ? `/creativelead/projects/${p.project_id}`
+        : (userRole.value === 'Designer' 
+          ? `/designer/projects?projectId=${p.project_id}` 
           : (userRole.value === 'Account Service' || userRole.value === 'Service' 
-            ? '/service/approval-projects' 
-            : '/admin/projects'))) + `?projectId=${p.project_id}`,
+            ? `/service/approval-projects?projectId=${p.project_id}` 
+            : `/admin/projects?projectId=${p.project_id}`)),
       icon: 'projects'
     })
   })

@@ -1,110 +1,211 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
-import { useAdminStore } from '../../stores/admin'
 
-const adminStore = useAdminStore()
-
-const users = ref([])
-
+// State
+const loading = ref(true)
+const designers = ref([])
+const activeAssignments = ref({})
 const searchQuery = ref('')
-const roleFilter = ref('all')
-const selectedUsers = ref([])
-const showInviteModal = ref(false)
+const statusFilter = ref('All')
+const viewMode = ref('grid') // 'grid' | 'table'
+
+// Modal states
+const showModal = ref(false)
 const isEditing = ref(false)
 const editingUser = ref(null)
-const form = ref({ name: '', email: '', password: '', role: 'User', active: true, phone_number: '' })
+const modalLoading = ref(false)
+const form = ref({
+  name: '',
+  email: '',
+  password: '',
+  phone_number: '',
+  role: 'Designer',
+  active: true,
+})
 const avatarFile = ref(null)
 const avatarPreview = ref(null)
 
-const filteredUsers = computed(() => {
-  return users.value.filter(user => {
-    const matchesSearch = user.name.toLowerCase().includes(searchQuery.value.toLowerCase()) ||
-      user.email.toLowerCase().includes(searchQuery.value.toLowerCase())
-    const matchesRole = roleFilter.value === 'all' || user.role === roleFilter.value
-    return matchesSearch && matchesRole
-  })
+// Computed Stats
+const stats = computed(() => {
+  const total = designers.value.length
+  const available = designers.value.filter(d => d.workloadStatus === 'Available').length
+  const active = designers.value.filter(d => d.workloadStatus === 'Active').length
+  const busy = designers.value.filter(d => d.workloadStatus === 'Busy').length
+  const inactive = designers.value.filter(d => !d.active).length
+  return { total, available, active, busy, inactive }
 })
 
-// --- Supabase integration ---
-async function fetchUsers() {
+// Filtered Designers
+const filteredDesigners = computed(() => {
+  let list = designers.value
+
+  // Status Filter
+  if (statusFilter.value === 'Available') {
+    list = list.filter(d => d.workloadStatus === 'Available' && d.active)
+  } else if (statusFilter.value === 'Active') {
+    list = list.filter(d => d.workloadStatus === 'Active' && d.active)
+  } else if (statusFilter.value === 'Busy') {
+    list = list.filter(d => d.workloadStatus === 'Busy' && d.active)
+  } else if (statusFilter.value === 'Inactive') {
+    list = list.filter(d => !d.active)
+  }
+
+  // Search Query
+  if (searchQuery.value.trim()) {
+    const q = searchQuery.value.toLowerCase()
+    list = list.filter(d => 
+      d.name.toLowerCase().includes(q) ||
+      d.email.toLowerCase().includes(q) ||
+      (d.phone_number && d.phone_number.toLowerCase().includes(q))
+    )
+  }
+
+  return list
+})
+
+function getInitials(name) {
+  if (!name) return 'D'
+  return name.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase()
+}
+
+function getWorkloadBadge(status) {
+  if (status === 'Available') return { label: 'Available', class: 'available', text: '0 Active Tasks' }
+  if (status === 'Active') return { label: 'Active', class: 'active', text: 'In Progress' }
+  if (status === 'Busy') return { label: 'Heavy Load', class: 'busy', text: 'High Workload' }
+  return { label: 'Inactive', class: 'inactive', text: 'Account Disabled' }
+}
+
+// Fetch Designers and their assigned tasks
+async function fetchDesigners() {
+  loading.value = true
   try {
-    // Only show users with the 'Designer' role on the Designer page
-    const { data, error } = await supabase
+    // 1. Fetch Users with role 'Designer'
+    const { data: usersData, error: usersError } = await supabase
       .from('users')
       .select('*')
       .eq('role', 'Designer')
       .order('created_at', { ascending: false })
-    if (error) throw error
-    // map rows to UI model and capture DB id field
-    users.value = (data || []).map(r => {
-      const idField = Object.keys(r).find(k => /(^id$|users?_id$|user_id$|_id$)/i.test(k)) || 'id'
-      const dbId = r[idField]
 
-      const lastSeen = r.last_sign_in_at || r.updated_at || r.created_at || null
+    if (usersError) throw usersError
 
-      // compute human-friendly lastActive string
-      const formatLastActive = (ts) => {
-        if (!ts) return 'Never'
-        const d = new Date(ts)
-        const diffMs = Date.now() - d.getTime()
-        const days = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-        if (days <= 0) return 'Today'
-        if (days === 1) return '1 day ago'
-        if (days < 7) return `${days} days ago`
-        return d.toLocaleDateString()
+    // 2. Fetch Task Assignments with Task and Project Details
+    const { data: assignData, error: assignError } = await supabase
+      .from('task_assignments')
+      .select(`
+        designer_id,
+        task_id,
+        project_tasks!task_assignments_task_id_fkey(
+          task_id,
+          task_name,
+          status,
+          due_date,
+          project_id,
+          projects!project_tasks_project_id_fkey(project_name)
+        )
+      `)
+
+    const workloadMap = {}
+    if (!assignError && assignData) {
+      assignData.forEach(item => {
+        const dId = item.designer_id
+        if (!workloadMap[dId]) workloadMap[dId] = []
+        if (item.project_tasks) {
+          workloadMap[dId].push({
+            taskId: item.project_tasks.task_id,
+            taskName: item.project_tasks.task_name,
+            status: item.project_tasks.status,
+            dueDate: item.project_tasks.due_date,
+            projectName: item.project_tasks.projects?.project_name || 'Project'
+          })
+        }
+      })
+    }
+    activeAssignments.value = workloadMap
+
+    // 3. Map Designers with Workload Data
+    designers.value = (usersData || []).map(u => {
+      const assigned = workloadMap[u.user_id] || []
+      const activeTasks = assigned.filter(t => t.status !== 'Completed')
+      const activeCount = activeTasks.length
+
+      let workloadStatus = 'Available'
+      if (!u.active) {
+        workloadStatus = 'Inactive'
+      } else if (activeCount === 0) {
+        workloadStatus = 'Available'
+      } else if (activeCount <= 2) {
+        workloadStatus = 'Active'
+      } else {
+        workloadStatus = 'Busy'
       }
-
-      const isActive = r.active !== false
 
       return {
-        id: dbId,
-        user_id: r.user_id || null,
-        dbIdField: idField,
-        dbIdValue: dbId,
-        name: r.name || r.full_name || '',
-        email: r.email || '',
-        phone_number: r.phone_number || '',
-        role: r.role || 'User',
-        active: isActive,
-        projects: r.project_count || 0,
-        lastActive: formatLastActive(lastSeen),
-        avatar_url: r.avatar_url || r.avatar || null,
-        raw: r,
+        id: u.user_id || u.id,
+        user_id: u.user_id || u.id,
+        name: u.name || 'Designer',
+        email: u.email || '',
+        phone_number: u.phone_number || '',
+        role: u.role || 'Designer',
+        active: u.active !== false,
+        avatar_url: u.avatar_url || null,
+        created_at: u.created_at,
+        tasks: assigned,
+        activeTasks,
+        activeCount,
+        workloadStatus,
+        raw: u
       }
     })
+
   } catch (err) {
-    console.error('fetchUsers error', err)
-    alert('Failed to load users: ' + (err.message || err))
+    console.error('Error loading designers:', err)
+  } finally {
+    loading.value = false
   }
 }
 
+// Modal Actions
 function openAddModal() {
   isEditing.value = false
   editingUser.value = null
-  form.value = { name: '', email: '', password: '', role: 'User', active: true, phone_number: '' }
+  form.value = {
+    name: '',
+    email: '',
+    password: '',
+    phone_number: '',
+    role: 'Designer',
+    active: true
+  }
   avatarFile.value = null
   avatarPreview.value = null
-  showInviteModal.value = true
+  showModal.value = true
 }
 
-function openEditModal(user) {
+function openEditModal(designer) {
   isEditing.value = true
-  editingUser.value = user
-  form.value = { name: user.name, email: user.email, password: '', role: user.role || 'User', active: user.active !== false, phone_number: user.phone_number || '' }
+  editingUser.value = designer
+  form.value = {
+    name: designer.name,
+    email: designer.email,
+    password: '',
+    phone_number: designer.phone_number,
+    role: 'Designer',
+    active: designer.active
+  }
   avatarFile.value = null
-  avatarPreview.value = user.avatar_url || user.raw?.avatar_url || null
-  showInviteModal.value = true
+  avatarPreview.value = designer.avatar_url || null
+  showModal.value = true
 }
 
 function handleAvatarChange(e) {
-  const f = e.target.files && e.target.files[0]
-  if (!f) return
-  avatarFile.value = f
+  const file = e.target.files && e.target.files[0]
+  if (!file) return
+  avatarFile.value = file
   try {
-    avatarPreview.value = URL.createObjectURL(f)
-  } catch (e) {
+    avatarPreview.value = URL.createObjectURL(file)
+  } catch (err) {
     avatarPreview.value = null
   }
 }
@@ -114,12 +215,14 @@ async function uploadAvatar(file, folderPath = 'user-avatars') {
   try {
     const timestamp = Date.now()
     const filename = `${folderPath}/${timestamp}-${file.name}`
-    const { data, error: uploadErr } = await supabase.storage.from('avatars').upload(filename, file, {
-      contentType: file.type || 'application/octet-stream',
-      upsert: true,
-    })
+    const { data, error: uploadErr } = await supabase.storage
+      .from('avatars')
+      .upload(filename, file, {
+        contentType: file.type || 'application/octet-stream',
+        upsert: true,
+      })
     if (uploadErr) {
-      console.error('avatar upload error', uploadErr)
+      console.error('Avatar upload error:', uploadErr)
       return null
     }
     const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(data.path)
@@ -130,988 +233,1308 @@ async function uploadAvatar(file, folderPath = 'user-avatars') {
   }
 }
 
-function getInitials(name) {
-  if (!name) return ''
-  return name.split(' ').map(n => n[0]).slice(0,2).join('').toUpperCase()
-}
+async function saveDesigner() {
+  if (!form.value.name.trim() || !form.value.email.trim()) {
+    alert('Please enter designer name and email.')
+    return
+  }
 
-async function createUser() {
+  modalLoading.value = true
   try {
-    if (!form.value.password) {
-      throw new Error('Please set an initial password for the new user.')
-    }
+    let avatarUrl = editingUser.value?.avatar_url || null
 
-    const payload = {
-      name: form.value.name,
-      email: form.value.email,
-      role: form.value.role,
-      active: form.value.active,
-      phone_number: form.value.phone_number,
-    }
-
-    let avatarUrl = null
     if (avatarFile.value) {
-      avatarUrl = await uploadAvatar(avatarFile.value, 'user-avatars')
-      if (avatarUrl) payload.avatar_url = avatarUrl
+      const uploaded = await uploadAvatar(avatarFile.value, 'designer-avatars')
+      if (uploaded) avatarUrl = uploaded
     }
 
-    const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
-      email: form.value.email,
-      password: form.value.password,
-      options: {
-        data: {
-          display_name: form.value.name,
-          phone: form.value.phone_number,
-        },
-      },
-    })
-    if (signUpError) throw signUpError
+    if (isEditing.value && editingUser.value) {
+      // Update Designer
+      const userId = editingUser.value.user_id || editingUser.value.id
+      const payload = {
+        name: form.value.name,
+        email: form.value.email,
+        phone_number: form.value.phone_number,
+        active: form.value.active,
+        avatar_url: avatarUrl,
+        updated_at: new Date().toISOString()
+      }
 
-    const userId = signUpData?.user?.id
-    if (!userId) {
-      throw new Error('Unable to create auth user.')
+      const { error: updateErr } = await supabase
+        .from('users')
+        .update(payload)
+        .eq('user_id', userId)
+
+      if (updateErr) throw updateErr
+
+    } else {
+      // Create New Designer
+      if (!form.value.password) {
+        alert('Please provide an initial password for the designer.')
+        modalLoading.value = false
+        return
+      }
+
+      const { data: authData, error: authError } = await supabase.auth.signUp({
+        email: form.value.email,
+        password: form.value.password,
+        options: {
+          data: {
+            display_name: form.value.name,
+            phone: form.value.phone_number
+          }
+        }
+      })
+
+      if (authError) throw authError
+      const newUserId = authData?.user?.id
+      if (!newUserId) throw new Error('Could not create auth credentials.')
+
+      const profilePayload = {
+        user_id: newUserId,
+        name: form.value.name,
+        email: form.value.email,
+        role: 'Designer',
+        active: form.value.active,
+        phone_number: form.value.phone_number,
+        avatar_url: avatarUrl
+      }
+
+      const { error: insertErr } = await supabase
+        .from('users')
+        .upsert(profilePayload, { onConflict: 'user_id' })
+
+      if (insertErr) throw insertErr
     }
 
-    const profilePayload = {
-      user_id: userId,
-      name: form.value.name,
-      email: form.value.email,
-      role: form.value.role,
-      active: form.value.active,
-      phone_number: form.value.phone_number,
-      avatar_url: avatarUrl,
-    }
-
-    const { error: profileError } = await supabase
-      .from('users')
-      .upsert(profilePayload, { onConflict: 'user_id' })
-    if (profileError) throw profileError
-
-    showInviteModal.value = false
-    await fetchUsers()
+    showModal.value = false
+    await fetchDesigners()
   } catch (err) {
-    console.error('createUser error', err)
-    alert('Failed to create user: ' + (err.message || err))
+    alert('Failed to save designer: ' + (err.message || err))
+  } finally {
+    modalLoading.value = false
   }
 }
 
-async function updateUser() {
-  try {
-    if (!editingUser.value) return
-    
-    const field = editingUser.value.dbIdField || 'id'
-    const value = editingUser.value.dbIdValue || editingUser.value.id
-    const payload = {
-      name: form.value.name,
-      email: form.value.email,
-      role: form.value.role,
-      active: form.value.active,
-      phone_number: form.value.phone_number,
-      updated_at: new Date().toISOString(),
-    }
-    // upload avatar if changed
-    if (avatarFile.value) {
-      const prefix = editingUser.value && (editingUser.value.dbIdValue || editingUser.value.id) || 'user'
-      const publicUrl = await uploadAvatar(avatarFile.value, `user-${prefix}`)
-      if (publicUrl) payload.avatar_url = publicUrl
-    }
-    const { data, error } = await supabase.from('users').update(payload).eq(field, value).select().single()
-    if (error) throw error
-    showInviteModal.value = false
-    editingUser.value = null
-    await fetchUsers()
-  } catch (err) {
-    console.error('updateUser error', err)
-    alert('Failed to update user: ' + (err.message || err))
-  }
-}
+async function deleteDesigner(designer) {
+  const ok = confirm(`Are you sure you want to remove designer "${designer.name}"? This action cannot be undone.`)
+  if (!ok) return
 
-async function deleteUser(user) {
   try {
-    const ok = confirm(`Confirm delete of user ${user.name || user.email}. This action is permanent.`)
-    if (!ok) return
-    const userId = user.user_id || user.dbIdValue || user.id
-    if (!userId) throw new Error('Unable to determine user record to delete.')
+    const userId = designer.user_id || designer.id
     
-    // Delete related records first to avoid foreign key issues
-    // Delete comments made by this user
-    await supabase.from('comments').delete().eq('comment_by', userId)
+    // Remove task assignments first
+    await supabase.from('task_assignments').delete().eq('designer_id', userId)
     
-    // Find assets uploaded by this user and delete their versions and comments
-    const { data: userAssets } = await supabase
-      .from('assets')
-      .select('asset_id')
-      .eq('uploaded_by', userId)
-    
-    if (userAssets && userAssets.length > 0) {
-      const assetIds = userAssets.map(a => a.asset_id)
-      await supabase.from('comments').delete().in('asset_id', assetIds)
-      await supabase.from('asset_versions').delete().in('asset_id', assetIds)
-      await supabase.from('assets').delete().in('asset_id', assetIds)
-    }
-    
-    // Set approved_by to null for assets approved by this user
-    await supabase.from('assets').update({ approved_by: null }).eq('approved_by', userId)
-    
-    // Delete the user from public.users
+    // Delete user from users table
     const { error } = await supabase.from('users').delete().eq('user_id', userId)
     if (error) throw error
-    
-    // remove from local UI
-    selectedUsers.value = selectedUsers.value.filter(id => id !== user.id)
-    await fetchUsers()
+
+    await fetchDesigners()
   } catch (err) {
-    console.error('deleteUser error', err)
-    alert('Failed to delete user: ' + (err.message || err))
+    alert('Failed to delete designer: ' + (err.message || err))
   }
 }
+
+// Realtime subscriptions
+let realtimeSub = null
 
 onMounted(() => {
-  fetchUsers()
-  adminStore.fetchStats()
-})
-function getRoleStyle(role) {
-  const map = { 
-    Admin: { bg: '#eef2ff', text: '#4f46e5' }, 
-    'Creative Lead': { bg: '#f3e8ff', text: '#a855f7' }, 
-    Designer: { bg: '#f3f4f6', text: '#4b5563' },
-    'Client Reviewer': { bg: '#ffedd5', text: '#ea580c' }
-  }
-  return map[role] || { bg: '#f3f4f6', text: '#4b5563' }
-}
+  fetchDesigners()
 
-const statsCards = computed(() => [
-  { label: 'Total Users', value: adminStore.stats.activeUsers.toLocaleString(), icon: 'users', bg: '#eef2ff', color: '#4f46e5' },
-  { label: 'Active Now', value: adminStore.stats.activeNow.toLocaleString(), icon: 'active', bg: '#f0fdf4', color: '#22c55e' },
-  { label: 'Pending Invite', value: '12', icon: 'invite', bg: '#fff7ed', color: '#f97316' },
-  { label: 'Admin Roles', value: adminStore.stats.adminUsers.toLocaleString(), icon: 'admin', bg: '#fef2f2', color: '#ef4444' },
-])
+  realtimeSub = supabase
+    .channel('creative-designers-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => fetchDesigners())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => fetchDesigners())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => fetchDesigners())
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (realtimeSub) {
+    supabase.removeChannel(realtimeSub)
+  }
+})
 </script>
 
 <template>
   <DashboardLayout>
-    <div class="page">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">User Management</h1>
-          <p class="page-subtitle">Manage team members, roles, and platform permissions.</p>
+    <div class="designers-page">
+
+      <!-- Header Section -->
+      <div class="page-top-header">
+        <div class="header-titles">
+          <div class="role-chip">
+            <span class="role-dot"></span>
+            <span>Creative Team Management</span>
+          </div>
+          <h1 class="main-title">Designers & Talent Directory</h1>
+          <p class="subtitle">
+            Manage your creative team, view active task workloads, and assign deliverables with ease.
+          </p>
         </div>
+
         <div class="header-actions">
-          <select v-model="roleFilter" class="filter-select">
-            <option value="all">All Roles</option>
-            <option value="Admin">Admin</option>
-            <option value="Creative Lead">Creative Lead</option>
-            <option value="Designer">Designer</option>
-          </select>
-          <button class="primary-btn" @click="openAddModal()">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M14 14.25c0 .414-.336.75-.75.75H11v2.5c0 .414-.336.75-.75.75h-.5c-.414 0-.75-.336-.75-.75V15H6.75c-.414 0-.75-.336-.75-.75v-.5c0-.414.336-.75.75-.75H9v-2.5c0-.414.336-.75.75-.75h.5c.414 0 .75.336.75.75V13h2.5c.414 0 .75.336.75.75v.5zM12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2z"/></svg>
-            Add User
+          <button class="btn-primary" @click="openAddModal">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>Add Designer</span>
           </button>
         </div>
       </div>
 
-      <div class="toolbar-row">
-        <div class="search-wrapper">
-          <svg viewBox="0 0 24 24" width="16" height="16" class="search-icon">
-            <circle cx="11" cy="11" r="8" stroke="#9ca3af" stroke-width="1.5" fill="none"/>
-            <path d="M21 21L16.65 16.65" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/>
-          </svg>
-          <input v-model="searchQuery" type="text" placeholder="Search for users, emails, or roles..." class="search-input" />
+      <!-- KPI Metrics Overview Grid -->
+      <div class="metrics-grid">
+        <div class="metric-card" @click="statusFilter = 'All'" :class="{ active: statusFilter === 'All' }">
+          <div class="metric-icon-wrap blue">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </div>
+          <div class="metric-info">
+            <span class="metric-label">Total Designers</span>
+            <div class="metric-value-row">
+              <span class="metric-number">{{ stats.total }}</span>
+              <span class="metric-sub">in creative team</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="metric-card" @click="statusFilter = 'Available'" :class="{ active: statusFilter === 'Available' }">
+          <div class="metric-icon-wrap emerald">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          </div>
+          <div class="metric-info">
+            <span class="metric-label">Available Now</span>
+            <div class="metric-value-row">
+              <span class="metric-number">{{ stats.available }}</span>
+              <span class="metric-sub">ready for tasks</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="metric-card" @click="statusFilter = 'Active'" :class="{ active: statusFilter === 'Active' }">
+          <div class="metric-icon-wrap cyan">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          </div>
+          <div class="metric-info">
+            <span class="metric-label">Active on Tasks</span>
+            <div class="metric-value-row">
+              <span class="metric-number">{{ stats.active }}</span>
+              <span class="metric-sub">1–2 tasks</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="metric-card" @click="statusFilter = 'Busy'" :class="{ active: statusFilter === 'Busy' }">
+          <div class="metric-icon-wrap amber">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+          </div>
+          <div class="metric-info">
+            <span class="metric-label">Heavy Workload</span>
+            <div class="metric-value-row">
+              <span class="metric-number">{{ stats.busy }}</span>
+              <span class="metric-sub">3+ tasks</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="stats-row">
-        <div v-for="card in statsCards" :key="card.label" class="stat-card">
-          <div class="stat-icon" :style="{ background: card.bg, color: card.color }">
-            <div class="dot-placeholder" :style="{ background: card.color }"></div>
+      <!-- Controls & Filter Toolbar -->
+      <div class="toolbar-card">
+        <div class="search-box-wrap">
+          <svg viewBox="0 0 24 24" width="14" height="14" class="search-icon"><circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <input 
+            v-model="searchQuery" 
+            type="text" 
+            placeholder="Search designers by name, email, or phone..." 
+            class="search-input"
+          />
+        </div>
+
+        <div class="toolbar-right-group">
+          <!-- Filter Pills -->
+          <div class="status-pills-list">
+            <button 
+              v-for="st in ['All', 'Available', 'Active', 'Busy', 'Inactive']" 
+              :key="st"
+              class="filter-pill-btn"
+              :class="{ active: statusFilter === st }"
+              @click="statusFilter = st"
+            >
+              {{ st }}
+            </button>
           </div>
-          <div class="stat-info">
-            <span class="stat-label">{{ card.label }}</span>
-            <span class="stat-value">{{ card.value }}</span>
+
+          <!-- View Switcher (Grid vs Table) -->
+          <div class="view-segmented-control">
+            <button 
+              class="view-btn" 
+              :class="{ active: viewMode === 'grid' }"
+              @click="viewMode = 'grid'"
+              title="Grid View"
+            >
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              <span>Grid</span>
+            </button>
+            <button 
+              class="view-btn" 
+              :class="{ active: viewMode === 'table' }"
+              @click="viewMode = 'table'"
+              title="Table View"
+            >
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+              <span>Table</span>
+            </button>
           </div>
         </div>
       </div>
 
-      <div class="table-container">
-        <table class="users-table">
+      <!-- Loading State -->
+      <div v-if="loading" class="loading-state">
+        <div class="spinner"></div>
+        <p>Loading designers directory...</p>
+      </div>
+
+      <!-- Empty State -->
+      <div v-else-if="filteredDesigners.length === 0" class="empty-state-card">
+        <div class="empty-icon">🎨</div>
+        <h3>No designers found</h3>
+        <p>Try refining your search terms or onboard a new creative designer to the team.</p>
+        <button class="btn-primary" @click="openAddModal">
+          + Add First Designer
+        </button>
+      </div>
+
+      <!-- 1. GRID VIEW -->
+      <div v-else-if="viewMode === 'grid'" class="designers-grid">
+        <div 
+          v-for="designer in filteredDesigners" 
+          :key="designer.id" 
+          class="designer-card"
+          :class="{ 'is-inactive': !designer.active }"
+        >
+          <!-- Card Top Bar -->
+          <div class="card-top-row">
+            <!-- Profile Avatar -->
+            <div class="designer-avatar-large">
+              <img v-if="designer.avatar_url" :src="designer.avatar_url" :alt="designer.name" class="avatar-photo" />
+              <span v-else class="avatar-text">{{ getInitials(designer.name) }}</span>
+              <span class="online-dot" :class="designer.active ? 'active' : 'inactive'"></span>
+            </div>
+
+            <!-- Status Badge -->
+            <div class="card-status-wrap">
+              <span class="workload-badge" :class="getWorkloadBadge(designer.workloadStatus).class">
+                {{ getWorkloadBadge(designer.workloadStatus).label }}
+              </span>
+            </div>
+          </div>
+
+          <!-- Designer Core Details -->
+          <div class="card-identity-section">
+            <h3 class="designer-full-name">{{ designer.name }}</h3>
+            <span class="designer-role-tag">Creative Designer</span>
+          </div>
+
+          <!-- Contact Details -->
+          <div class="card-contact-box">
+            <div class="contact-line">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+              <span class="contact-text">{{ designer.email }}</span>
+            </div>
+            <div v-if="designer.phone_number" class="contact-line">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+              <span class="contact-text">{{ designer.phone_number }}</span>
+            </div>
+          </div>
+
+          <!-- Workload & Active Tasks Section -->
+          <div class="card-workload-section">
+            <div class="workload-header-line">
+              <span class="workload-lbl">Current Tasks</span>
+              <span class="workload-task-count">{{ designer.activeCount }} active</span>
+            </div>
+
+            <!-- Task Pills List -->
+            <div v-if="designer.activeTasks.length === 0" class="no-tasks-hint">
+              ✨ No active tasks assigned (Available)
+            </div>
+            <div v-else class="active-tasks-chips">
+              <div 
+                v-for="t in designer.activeTasks.slice(0, 2)" 
+                :key="t.taskId"
+                class="task-chip-item"
+              >
+                <span class="chip-task-name">{{ t.taskName }}</span>
+                <span class="chip-proj-sub">{{ t.projectName }}</span>
+              </div>
+              <span v-if="designer.activeTasks.length > 2" class="more-tasks-pill">
+                +{{ designer.activeTasks.length - 2 }} more
+              </span>
+            </div>
+          </div>
+
+          <!-- Card Actions Footer -->
+          <div class="card-footer-actions">
+            <button class="btn-card-action edit" @click="openEditModal(designer)" title="Edit Designer">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              <span>Edit</span>
+            </button>
+            <button class="btn-card-action delete" @click="deleteDesigner(designer)" title="Delete Designer">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+              <span>Delete</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. TABLE VIEW -->
+      <div v-else class="table-card-container">
+        <table class="designers-table">
           <thead>
             <tr>
-              <th>User</th>
-              <th>Email</th>
-              <th>Role</th>
+              <th>Designer</th>
+              <th>Contact</th>
+              <th>Workload Status</th>
+              <th>Active Tasks</th>
               <th>Status</th>
-              <th>Last Login</th>
-              <th class="actions-col">Actions</th>
+              <th style="text-align: right;">Actions</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="user in filteredUsers" :key="user.id">
+            <tr v-for="designer in filteredDesigners" :key="designer.id">
               <td>
-                <div class="user-cell">
-                  <div class="user-avatar">
-                    <img v-if="user.avatar_url" :src="user.avatar_url" alt="avatar" style="width:32px;height:32px;border-radius:50%;object-fit:cover" />
-                    <span v-else>{{ getInitials(user.name) }}</span>
+                <div class="table-user-cell">
+                  <div class="table-avatar-circle">
+                    <img v-if="designer.avatar_url" :src="designer.avatar_url" :alt="designer.name" class="avatar-photo" />
+                    <span v-else>{{ getInitials(designer.name) }}</span>
                   </div>
-                  <span class="user-name">{{ user.name }}</span>
+                  <div class="table-user-meta">
+                    <span class="user-main-name">{{ designer.name }}</span>
+                    <span class="user-sub-role">Creative Designer</span>
+                  </div>
                 </div>
               </td>
-              <td class="user-email-cell">{{ user.email }}</td>
               <td>
-                <span class="role-badge" :style="{ background: getRoleStyle(user.role).bg, color: getRoleStyle(user.role).text }">
-                  {{ user.role.toUpperCase() }}
+                <div class="table-contact-cell">
+                  <span>{{ designer.email }}</span>
+                  <span v-if="designer.phone_number" class="phone-sub">{{ designer.phone_number }}</span>
+                </div>
+              </td>
+              <td>
+                <span class="workload-badge" :class="getWorkloadBadge(designer.workloadStatus).class">
+                  {{ getWorkloadBadge(designer.workloadStatus).label }}
                 </span>
               </td>
               <td>
-                <span class="status-cell">
-                  <span class="status-dot" :class="(user.active ? 'active' : 'inactive')"></span>
-                  {{ user.active ? 'Active' : 'Inactive' }}
+                <div class="table-tasks-cell">
+                  <span class="task-count-bubble">{{ designer.activeCount }} Tasks</span>
+                  <span v-if="designer.activeTasks.length > 0" class="task-names-preview">
+                    {{ designer.activeTasks.map(t => t.taskName).slice(0, 2).join(', ') }}
+                    <span v-if="designer.activeTasks.length > 2">...</span>
+                  </span>
+                </div>
+              </td>
+              <td>
+                <span class="status-indicator-pill" :class="designer.active ? 'active' : 'inactive'">
+                  {{ designer.active ? 'Active' : 'Inactive' }}
                 </span>
               </td>
-              <td class="time-cell">{{ user.lastActive }}</td>
               <td>
-                <div class="action-btns">
-                  <button class="action-btn view" title="View">
-                    <svg viewBox="0 0 24 24" width="15" height="15"><path d="M1 12S4 4 12 4S23 12 23 12S20 20 12 20S1 12 1 12Z" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
+                <div class="table-actions-row">
+                  <button class="table-action-btn edit" @click="openEditModal(designer)" title="Edit">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                   </button>
-                  <button class="action-btn edit" title="Edit" @click.prevent="openEditModal(user)">
-                    <svg viewBox="0 0 24 24" width="15" height="15"><path d="M11 4H4C3.46957 4 2.96086 4.21071 2.58579 4.58579C2.21071 4.96086 2 5.46957 2 6V20C2 20.5304 2.21071 21.0391 2.58579 21.4142C2.96086 21.7893 3.46957 22 4 22H18C18.5304 22 19.0391 21.7893 19.4142 21.4142C19.7893 21.0391 20 20.5304 20 20V13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M18.5 2.5C18.8978 2.10217 19.4374 1.87868 20 1.87868C20.5626 1.87868 21.1022 2.10217 21.5 2.5C21.8978 2.89782 22.1213 3.43739 22.1213 4C22.1213 4.56261 21.8978 5.10217 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-                  </button>
-                  <button class="action-btn delete" title="Delete" @click.prevent="deleteUser(user)">
-                    <svg viewBox="0 0 24 24" width="15" height="15"><path d="M3 6H21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M19 6V20C19 21 18 22 17 22H7C6 22 5 21 5 20V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 6V4C8 3 9 2 10 2H14C15 2 16 3 16 4V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+                  <button class="table-action-btn delete" @click="deleteDesigner(designer)" title="Delete">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                   </button>
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
-        <div class="pagination-footer">
-          <span>Showing 1-4 of 1,284 users</span>
-          <div class="pagination-buttons">
-            <button class="nav-btn"><</button>
-            <button class="num-btn active">1</button>
-            <button class="num-btn">2</button>
-            <button class="num-btn">3</button>
-            <button class="nav-btn">></button>
-          </div>
-        </div>
       </div>
 
-      <!-- === REDESIGNED ADD/EDIT USER MODAL === -->
-      <div v-if="showInviteModal" class="modal-overlay" @click.self="showInviteModal = false">
+      <!-- ================= ADD / EDIT DESIGNER MODAL ================= -->
+      <div v-if="showModal" class="modal-overlay" @click.self="showModal = false">
         <div class="modal-card">
-          <!-- Modal Header with gradient -->
+          <!-- Modal Header -->
           <div class="modal-header">
-            <div class="modal-header-left">
-              <div class="modal-icon">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5">
-                  <path v-if="isEditing" d="M11 4H4C3.46957 4 2.96086 4.21071 2.58579 4.58579C2.21071 4.96086 2 5.46957 2 6V20C2 20.5304 2.21071 21.0391 2.58579 21.4142C2.96086 21.7893 3.46957 22 4 22H18C18.5304 22 19.0391 21.7893 19.4142 21.4142C19.7893 21.0391 20 20.5304 20 20V13" stroke-linecap="round" stroke-linejoin="round"/>
-                  <path v-if="isEditing" d="M18.5 2.5C18.8978 2.10217 19.4374 1.87868 20 1.87868C20.5626 1.87868 21.1022 2.10217 21.5 2.5C21.8978 2.89782 22.1213 3.43739 22.1213 4C22.1213 4.56261 21.8978 5.10217 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke-linecap="round" stroke-linejoin="round"/>
-                  <path v-if="!isEditing" d="M14 14.25c0 .414-.336.75-.75.75H11v2.5c0 .414-.336.75-.75.75h-.5c-.414 0-.75-.336-.75-.75V15H6.75c-.414 0-.75-.336-.75-.75v-.5c0-.414.336-.75.75-.75H9v-2.5c0-.414.336-.75.75-.75h.5c.414 0 .75.336.75.75V13h2.5c.414 0 .75.336.75.75v.5z"/>
-                  <circle v-if="!isEditing" cx="12" cy="12" r="10"/>
-                </svg>
-              </div>
-              <div>
-                <h3 class="modal-title">{{ isEditing ? 'Edit User' : 'Add User' }}</h3>
-                <p class="modal-subtitle">{{ isEditing ? 'Update user information and permissions' : 'Create a new user account' }}</p>
-              </div>
+            <div class="modal-header-titles">
+              <h3>{{ isEditing ? 'Edit Designer' : 'Onboard New Designer' }}</h3>
+              <p>{{ isEditing ? 'Update profile information and availability status' : 'Create an account for a new creative team member' }}</p>
             </div>
-            <button class="modal-close-btn" @click="showInviteModal = false">
-              <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18"/><path d="M6 6L18 18"/></svg>
-            </button>
+            <button class="modal-close" @click="showModal = false">✕</button>
           </div>
 
-          <!-- Modal Body -->
-          <div class="modal-body">
-            <!-- Avatar Upload Section -->
-            <div class="avatar-section">
-              <div class="avatar-circle" @click="$refs.avatarInput.click()">
-                <img v-if="avatarPreview" :src="avatarPreview" alt="avatar" />
-                <span v-else class="avatar-placeholder">{{ getInitials(form.name) || '?' }}</span>
-                <div class="avatar-overlay">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="white" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
-                </div>
+          <!-- Modal Body Form -->
+          <div class="modal-body-content">
+            <!-- Avatar Upload Area -->
+            <div class="modal-avatar-section">
+              <div class="modal-avatar-preview-box" @click="$refs.avatarInput.click()">
+                <img v-if="avatarPreview" :src="avatarPreview" alt="Avatar Preview" class="modal-avatar-img" />
+                <span v-else class="modal-avatar-initials">{{ getInitials(form.name) || '🎨' }}</span>
+                <div class="avatar-hover-lens">📷</div>
               </div>
-              <input ref="avatarInput" type="file" accept="image/*" @change="handleAvatarChange" style="display:none" />
-              <div class="avatar-info">
-                <span class="avatar-label">{{ isEditing ? 'Change avatar' : 'Upload avatar' }}</span>
-                <span class="avatar-hint">JPG, PNG or GIF. 1MB max.</span>
+              <input ref="avatarInput" type="file" accept="image/*" @change="handleAvatarChange" style="display: none;" />
+              <div class="avatar-upload-meta">
+                <span class="upload-title">Profile Photo</span>
+                <span class="upload-desc">Click to select JPG, PNG or WEBP</span>
               </div>
             </div>
 
-            <!-- Form Grid -->
-            <div class="form-grid">
-              <!-- Full Name -->
-              <div class="form-field">
-                <label class="field-label">
-                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M20 21V19C20 16.8 18.2 15 16 15H8C5.8 15 4 16.8 4 19V21"/><circle cx="12" cy="7" r="4"/></svg>
-                  Full Name
-                </label>
-                <div class="field-input-wrapper">
-                  <input v-model="form.name" type="text" placeholder="Enter full name" class="field-input" />
+            <!-- Form Fields -->
+            <div class="modal-form-fields">
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label>Full Name <span class="req">*</span></label>
+                  <input v-model="form.name" type="text" placeholder="e.g. Sarah Jenkins" class="form-input" />
+                </div>
+                <div class="form-group">
+                  <label>Email Address <span class="req">*</span></label>
+                  <input v-model="form.email" type="email" placeholder="e.g. sarah@company.com" class="form-input" />
                 </div>
               </div>
 
-              <!-- Email -->
-              <div class="form-field">
-                <label class="field-label">
-                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M4 4H20C21.1 4 22 4.9 22 6V18C22 19.1 21.1 20 20 20H4C2.9 20 2 19.1 2 18V6C2 4.9 2.9 4 4 4Z"/><path d="M22 6L12 13L2 6"/></svg>
-                  Email Address
-                </label>
-                <div class="field-input-wrapper">
-                  <input v-model="form.email" type="email" placeholder="Enter email address" class="field-input" />
+              <div class="form-row-2">
+                <div v-if="!isEditing" class="form-group">
+                  <label>Initial Password <span class="req">*</span></label>
+                  <input v-model="form.password" type="password" placeholder="Create temporary password" class="form-input" />
+                </div>
+                <div class="form-group">
+                  <label>Phone Number</label>
+                  <input v-model="form.phone_number" type="text" placeholder="+1 (555) 000-0000" class="form-input" />
                 </div>
               </div>
 
-              <!-- Password -->
-              <div class="form-field" v-if="!isEditing">
-                <label class="field-label">
-                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7C8 5.343 9.343 4 11 4H13C14.657 4 16 5.343 16 7V11"/></svg>
-                  Initial Password
-                </label>
-                <div class="field-input-wrapper">
-                  <input v-model="form.password" type="password" placeholder="Set initial password" class="field-input" />
-                </div>
-              </div>
-
-              <!-- Phone -->
-              <div class="form-field">
-                <label class="field-label">
-                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M22 16.92V19C22 20.1 21.1 21 20 21C10.6 21 3 13.4 3 4C3 2.9 3.9 2 5 2H7.08C7.6 2 8.04 2.33 8.16 2.82L8.88 5.7C8.99 6.18 8.82 6.68 8.46 6.98L6.93 8.51C8.2 11.06 10.94 13.8 13.49 15.07L15.02 13.54C15.32 13.18 15.82 13.01 16.3 13.12L19.18 13.84C19.67 13.96 20 14.4 20 14.92Z"/></svg>
-                  Phone Number
-                </label>
-                <div class="field-input-wrapper">
-                  <input v-model="form.phone_number" type="text" placeholder="Enter phone number" class="field-input" />
-                </div>
-              </div>
-
-              <!-- Role -->
-              <div class="form-field">
-                <label class="field-label">
-                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><path d="M12 12C14.2 12 16 10.2 16 8C16 5.8 14.2 4 12 4C9.8 4 8 5.8 8 8C8 10.2 9.8 12 12 12Z"/><path d="M20 21C20 18.2 16.4 16 12 16C7.6 16 4 18.2 4 21"/></svg>
-                  Role
-                </label>
-                <div class="field-input-wrapper">
-                  <select v-model="form.role" class="field-select">
-                    <option value="Designer">Designer</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#9ca3af" stroke-width="2"><path d="M6 9L12 15L18 9"/></svg>
-                </div>
-              </div>
-
-              <!-- Status -->
-              <div class="form-field">
-                <label class="field-label">
-                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><circle cx="12" cy="12" r="10"/><path d="M12 6V12L16 14"/></svg>
-                  Status
-                </label>
-                <div class="status-toggle-group">
-                  <button class="status-btn" :class="{ active: form.active === true }" @click="form.active = true">
-                    <span class="status-indicator active-dot"></span>
-                    Active
+              <!-- Status Toggle -->
+              <div class="form-group">
+                <label>Account Status</label>
+                <div class="status-toggle-wrapper">
+                  <button 
+                    type="button" 
+                    class="toggle-status-btn" 
+                    :class="{ active: form.active === true }"
+                    @click="form.active = true"
+                  >
+                    <span class="status-dot green"></span>
+                    Active (Can assign tasks)
                   </button>
-                  <button class="status-btn" :class="{ active: form.active === false }" @click="form.active = false">
-                    <span class="status-indicator inactive-dot"></span>
-                    Inactive
+                  <button 
+                    type="button" 
+                    class="toggle-status-btn" 
+                    :class="{ active: form.active === false }"
+                    @click="form.active = false"
+                  >
+                    <span class="status-dot gray"></span>
+                    Inactive (Paused)
                   </button>
-                </div>
-              </div>
-
-              <!-- Created Date (edit mode only) -->
-              <div v-if="isEditing" class="form-field">
-                <label class="field-label">
-                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.5" fill="none"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2V6"/><path d="M8 2V6"/><path d="M3 10H21"/></svg>
-                  Member Since
-                </label>
-                <div class="field-info-text">
-                  {{ editingUser?.raw?.created_at ? new Date(editingUser.raw.created_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : 'N/A' }}
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Modal Footer -->
+          <!-- Modal Footer Actions -->
           <div class="modal-footer">
-            <button class="btn-cancel" @click="showInviteModal = false">
-              Cancel
-            </button>
-            <button class="btn-save" @click="isEditing ? updateUser() : createUser()">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5C3.9 21 3 20.1 3 19V5C3 3.9 3.9 3 5 3H16L21 8V19C21 20.1 20.1 21 19 21Z"/><path d="M7 3V8H15V3"/><path d="M7 13H17V21H7V13Z"/></svg>
-              {{ isEditing ? 'Save Changes' : 'Create User' }}
+            <button type="button" class="btn-cancel" @click="showModal = false">Cancel</button>
+            <button 
+              type="button" 
+              class="btn-primary" 
+              :disabled="modalLoading"
+              @click="saveDesigner"
+            >
+              {{ modalLoading ? 'Saving...' : (isEditing ? 'Save Changes' : 'Create Designer') }}
             </button>
           </div>
         </div>
       </div>
-      <!-- === END MODAL === -->
 
-      <div class="bottom-row">
-        <div class="access-trends-card">
-          <div class="card-header">
-            <h2>User Access Trends</h2>
-          </div>
-          <div class="trend-chart">
-            <div class="trend-bar" style="height: 35%;"></div>
-            <div class="trend-bar" style="height: 55%;"></div>
-            <div class="trend-bar" style="height: 45%;"></div>
-            <div class="trend-bar" style="height: 65%;"></div>
-            <div class="trend-bar" style="height: 60%;"></div>
-            <div class="trend-bar" style="height: 85%;"></div>
-            <div class="trend-bar active" style="height: 95%;"></div>
-          </div>
-          <div class="trend-labels">
-            <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
-          </div>
-        </div>
-
-        <div class="quick-actions-card">
-          <div class="card-header">
-            <h2>Quick Actions</h2>
-          </div>
-          <div class="quick-actions-list">
-            <div class="action-item">
-              <span class="item-title">Bulk Invite</span>
-              <span class="arrow">></span>
-            </div>
-            <div class="action-item">
-              <span class="item-title">Security Audit</span>
-              <span class="arrow">></span>
-            </div>
-            <div class="action-item">
-              <span class="item-title">Export Data</span>
-              <span class="arrow">></span>
-            </div>
-          </div>
-          <p class="audit-meta">Last audit completed 4 hours ago.</p>
-        </div>
-      </div>
     </div>
   </DashboardLayout>
 </template>
 
 <style scoped>
-.page { max-width: 1200px; font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; background-color: #fafafa; padding: 20px; }
+.designers-page {
+  padding: 32px 40px 64px;
+  background-color: #fafbfc;
+  min-height: 100vh;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
 
-.page-header {
+/* Header */
+.page-top-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 16px;
 }
-.page-title { font-size: 24px; font-weight: 600; color: #111827; margin: 0; }
-.page-subtitle { font-size: 13px; color: #6b7280; margin: 4px 0 0; }
-.header-actions { display: flex; gap: 12px; }
-
-.primary-btn {
+.header-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.role-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 10px 16px;
+  background: #eff6ff;
+  color: #0152cc;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 20px;
+  width: fit-content;
+}
+.role-dot {
+  width: 6px;
+  height: 6px;
+  background: #0152cc;
+  border-radius: 50%;
+}
+.main-title {
+  font-size: 24px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 2px 0 0;
+  letter-spacing: -0.3px;
+}
+.subtitle {
+  font-size: 13px;
+  color: #64748b;
+  margin: 0;
+}
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px;
   border-radius: 8px;
   border: none;
-  background: #0561f3;
+  background: #0152cc;
   color: white;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 700;
   cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+  box-shadow: 0 1px 2px rgba(1, 82, 204, 0.2);
 }
-.filter-select {
-  padding: 10px 14px;
-  border-radius: 8px;
-  border: 1px solid #e5e7eb;
-  background: white;
-  color: #374151;
-  font-size: 13px;
-  outline: none;
-  cursor: pointer;
+.btn-primary:hover {
+  background: #0143a8;
 }
 
-.toolbar-row { margin-bottom: 24px; }
-.search-wrapper { position: relative; width: 100%; max-width: 400px; }
-.search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: #9ca3af; }
-.search-input {
-  width: 100%;
-  padding: 10px 12px 10px 38px;
-  border-radius: 8px;
-  border: 1px solid #e5e7eb;
-  font-size: 13px;
-  outline: none;
-}
-
-.stats-row {
+/* Metrics Grid */
+.metrics-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 16px;
   margin-bottom: 24px;
 }
-.stat-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 16px;
+@media (max-width: 1050px) {
+  .metrics-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 600px) {
+  .metrics-grid { grid-template-columns: 1fr; }
+}
+
+.metric-card {
+  background: white;
+  border: 1px solid #edf0f4;
   border-radius: 12px;
-  background: white;
-  border: 1px solid #f3f4f6;
-}
-.stat-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
+  padding: 16px 20px;
   display: flex;
   align-items: center;
-  justify-content: center;
-}
-.dot-placeholder { width: 8px; height: 8px; border-radius: 50%; }
-.stat-info { display: flex; flex-direction: column; }
-.stat-label { color: #6b7280; font-size: 12px; }
-.stat-value { font-size: 18px; font-weight: 600; color: #111827; }
-
-.table-container {
-  background: white;
-  border: 1px solid #f3f4f6;
-  border-radius: 12px;
-  overflow: hidden;
-  margin-bottom: 24px;
-}
-.users-table { width: 100%; border-collapse: collapse; text-align: left; }
-.users-table th, .users-table td { padding: 14px 20px; border-bottom: 1px solid #f3f4f6; font-size: 13px; }
-.users-table th { color: #9ca3af; font-weight: 500; background: #fafafa; }
-.user-cell { display: flex; align-items: center; gap: 10px; }
-.user-avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: #e2e8f0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 600;
-  color: #475569;
-}
-.user-name { font-weight: 500; color: #111827; }
-.user-email-cell { color: #6b7280; }
-.role-badge { display: inline-block; padding: 4px 8px; border-radius: 6px; font-size: 10px; font-weight: 600; }
-.status-cell { display: inline-flex; align-items: center; gap: 6px; }
-.status-dot { width: 6px; height: 6px; border-radius: 50%; background: #9ca3af; }
-.status-dot.active { background: #22c55e; }
-.status-dot.inactive { background: #9ca3af; }
-.time-cell { color: #6b7280; }
-.action-btns { display: flex; gap: 4px; }
-.action-btn {
-  width: 30px; height: 30px; border-radius: 6px; border: none; display: flex; align-items: center;
-  justify-content: center; cursor: pointer; transition: all 0.15s; background: transparent; color: #9ca3af;
-}
-.action-btn.view:hover { background: #f0fdf4; color: #22c55e; }
-.action-btn.edit:hover { background: #eff6ff; color: #3b82f6; }
-.action-btn.delete:hover { background: #fef2f2; color: #ef4444; }
-
-.pagination-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 14px 20px;
-  font-size: 12px;
-  color: #6b7280;
-}
-.pagination-buttons { display: flex; gap: 4px; }
-.nav-btn, .num-btn {
-  border: 1px solid #e5e7eb;
-  background: white;
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  color: #374151;
-}
-.num-btn.active { background: #0561f3; color: white; border-color: #0561f3; }
-
-/* =============================================
-   REDESIGNED MODAL STYLES
-   ============================================= */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  animation: fadeIn 0.2s ease;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes slideUp {
-  from { opacity: 0; transform: translateY(20px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.modal-card {
-  background: white;
-  border-radius: 16px;
-  width: 560px;
-  max-width: 95vw;
-  max-height: 90vh;
-  overflow-y: auto;
-  box-shadow: 0 25px 60px rgba(0, 0, 0, 0.2);
-  animation: slideUp 0.3s ease;
-}
-
-/* Header */
-.modal-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  padding: 24px 28px 0;
-}
-
-.modal-header-left {
-  display: flex;
-  align-items: flex-start;
   gap: 14px;
-}
-
-.modal-icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: white;
-  flex-shrink: 0;
-}
-
-.modal-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: #111827;
-  line-height: 1.3;
-}
-
-.modal-subtitle {
-  margin: 3px 0 0;
-  font-size: 13px;
-  color: #9ca3af;
-}
-
-.modal-close-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  border: none;
-  background: #f3f4f6;
-  color: #6b7280;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.01);
   cursor: pointer;
+  transition: all 0.15s ease;
+}
+.metric-card:hover {
+  border-color: #cbd5e1;
+  transform: translateY(-1px);
+}
+.metric-card.active {
+  border-color: #93c5fd;
+  background: #f8fafc;
+}
+.metric-icon-wrap {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s;
   flex-shrink: 0;
 }
+.metric-icon-wrap.blue { background: #eff6ff; color: #0152cc; }
+.metric-icon-wrap.emerald { background: #ecfdf5; color: #059669; }
+.metric-icon-wrap.cyan { background: #e0f2fe; color: #0284c7; }
+.metric-icon-wrap.amber { background: #fef3c7; color: #d97706; }
 
-.modal-close-btn:hover {
-  background: #e5e7eb;
-  color: #111827;
-}
-
-/* Body */
-.modal-body {
-  padding: 24px 28px;
-}
-
-/* Avatar Section */
-.avatar-section {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 24px;
-  padding-bottom: 24px;
-  border-bottom: 1px solid #f3f4f6;
-}
-
-.avatar-circle {
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  position: relative;
-  cursor: pointer;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.avatar-circle img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.avatar-placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-  font-size: 20px;
-  font-weight: 700;
-}
-
-.avatar-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-
-.avatar-circle:hover .avatar-overlay {
-  opacity: 1;
-}
-
-.avatar-info {
+.metric-info {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-
-.avatar-label {
-  font-size: 13px;
+.metric-label {
+  font-size: 11px;
   font-weight: 600;
-  color: #374151;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+.metric-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.metric-number {
+  font-size: 22px;
+  font-weight: 800;
+  color: #0f172a;
+}
+.metric-sub {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+/* Toolbar */
+.toolbar-card {
+  background: white;
+  border: 1px solid #edf0f4;
+  border-radius: 12px;
+  padding: 12px 18px;
+  margin-bottom: 24px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.search-box-wrap {
+  position: relative;
+  width: 320px;
+}
+.search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94a3b8;
+}
+.search-input {
+  width: 100%;
+  padding: 8px 12px 8px 34px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+  outline: none;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.search-input:focus { border-color: #0152cc; }
+
+.toolbar-right-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.status-pills-list {
+  display: flex;
+  gap: 4px;
+}
+.filter-pill-btn {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+}
+.filter-pill-btn:hover { background: #f1f5f9; }
+.filter-pill-btn.active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #0152cc;
+}
+
+.view-segmented-control {
+  display: flex;
+  background: #f1f5f9;
+  padding: 2px;
+  border-radius: 6px;
+}
+.view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.view-btn.active {
+  background: white;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+
+/* Loading & Empty */
+.loading-state, .empty-state-card {
+  text-align: center;
+  padding: 80px 20px;
+  color: #64748b;
+}
+.spinner {
+  width: 36px;
+  height: 36px;
+  border: 3px solid #e2e8f0;
+  border-top-color: #0152cc;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  margin: 0 auto 12px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.empty-icon { font-size: 40px; margin-bottom: 8px; }
+.empty-state-card h3 { font-size: 16px; font-weight: 700; color: #1e293b; margin: 0 0 4px; }
+.empty-state-card p { font-size: 13px; color: #94a3b8; max-width: 380px; margin: 0 auto 18px; }
+
+/* ================= 1. DESIGNERS GRID VIEW ================= */
+.designers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 20px;
+}
+
+.designer-card {
+  background: white;
+  border: 1px solid #edf0f4;
+  border-radius: 14px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.01);
+  transition: all 0.2s ease;
+}
+.designer-card:hover {
+  transform: translateY(-2px);
+  border-color: #cbd5e1;
+  box-shadow: 0 6px 16px -2px rgba(0,0,0,0.05);
+}
+.designer-card.is-inactive {
+  opacity: 0.7;
+}
+
+.card-top-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.designer-avatar-large {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: #0152cc;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 800;
+  border: 2px solid white;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+}
+.avatar-photo {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.avatar-text { line-height: 1; }
+
+.online-dot {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid white;
+}
+.online-dot.active { background: #10b981; }
+.online-dot.inactive { background: #94a3b8; }
+
+.workload-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+.workload-badge.available { background: #dcfce7; color: #15803d; }
+.workload-badge.active { background: #e0f2fe; color: #0369a1; }
+.workload-badge.busy { background: #fef3c7; color: #b45309; }
+.workload-badge.inactive { background: #f1f5f9; color: #64748b; }
+
+.card-identity-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.designer-full-name {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+}
+.designer-role-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.card-contact-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #edf0f4;
+  border-radius: 8px;
+}
+.contact-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #475569;
+}
+.contact-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-workload-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+.workload-header-line {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+}
+.workload-lbl {
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+  font-size: 10px;
+}
+.workload-task-count {
+  font-weight: 700;
+  color: #0152cc;
+}
+
+.no-tasks-hint {
+  font-size: 11px;
+  color: #10b981;
+  font-weight: 600;
+  background: #f0fdf4;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.active-tasks-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.task-chip-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+.chip-task-name {
+  font-weight: 700;
+  color: #334155;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip-proj-sub {
+  font-size: 10px;
+  color: #94a3b8;
+}
+.more-tasks-pill {
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.card-footer-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f5f9;
+}
+.btn-card-action {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+}
+.btn-card-action.edit {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+}
+.btn-card-action.edit:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #0152cc;
+}
+.btn-card-action.delete {
+  background: white;
+  border: 1px solid #fee2e2;
+  color: #dc2626;
+}
+.btn-card-action.delete:hover {
+  background: #fee2e2;
+}
+
+/* ================= 2. TABLE VIEW ================= */
+.table-card-container {
+  background: white;
+  border: 1px solid #edf0f4;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.01);
+}
+.designers-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.designers-table th {
+  text-align: left;
+  padding: 12px 16px;
+  background: #f8fafc;
+  color: #64748b;
+  font-weight: 700;
+  font-size: 11px;
+  border-bottom: 1px solid #edf0f4;
+}
+.designers-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+.designers-table tr:hover { background: #fafbfc; }
+
+.table-user-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.table-avatar-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #0152cc;
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.table-user-meta {
+  display: flex;
+  flex-direction: column;
+}
+.user-main-name {
+  font-weight: 700;
+  color: #0f172a;
+}
+.user-sub-role {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.table-contact-cell {
+  display: flex;
+  flex-direction: column;
+  color: #334155;
+}
+.phone-sub { font-size: 11px; color: #94a3b8; }
+
+.table-tasks-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.task-count-bubble { font-weight: 700; color: #0152cc; }
+.task-names-preview { font-size: 11px; color: #64748b; }
+
+.status-indicator-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+.status-indicator-pill.active { background: #dcfce7; color: #15803d; }
+.status-indicator-pill.inactive { background: #f1f5f9; color: #64748b; }
+
+.table-actions-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.table-action-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.table-action-btn.edit:hover { background: #eff6ff; color: #0152cc; border-color: #93c5fd; }
+.table-action-btn.delete:hover { background: #fee2e2; color: #dc2626; border-color: #fca5a5; }
+
+/* ================= MODAL STYLING ================= */
+.modal-overlay {
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(15, 23, 42, 0.4);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 16px;
+}
+.modal-card {
+  background: white;
+  border-radius: 14px;
+  width: 520px;
+  max-width: 95%;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+  overflow: hidden;
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 18px 22px;
+  border-bottom: 1px solid #edf0f4;
+}
+.modal-header-titles h3 {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0 0 2px;
+}
+.modal-header-titles p {
+  font-size: 12px;
+  color: #64748b;
+  margin: 0;
+}
+.modal-close {
+  background: none;
+  border: none;
+  font-size: 16px;
+  color: #94a3b8;
   cursor: pointer;
 }
 
-.avatar-hint {
-  font-size: 11px;
-  color: #9ca3af;
-}
-
-/* Form Grid */
-.form-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+.modal-body-content {
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
   gap: 18px;
 }
 
-.form-field {
+.modal-avatar-section {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.modal-avatar-preview-box {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #0152cc;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
+  cursor: pointer;
+  overflow: hidden;
+  border: 2px dashed #cbd5e1;
+}
+.modal-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.avatar-hover-lens {
+  position: absolute;
+  top: 0; bottom: 0; left: 0; right: 0;
+  background: rgba(0,0,0,0.4);
+  color: white;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.modal-avatar-preview-box:hover .avatar-hover-lens {
+  opacity: 1;
+}
+.avatar-upload-meta {
+  display: flex;
+  flex-direction: column;
+}
+.upload-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+}
+.upload-desc {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.modal-form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.form-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 480px) {
+  .form-row-2 { grid-template-columns: 1fr; }
+}
+
+.form-group {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-
-.form-field:has(.status-toggle-group) {
-  grid-column: span 1;
+.form-group label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
 }
+.req { color: #dc2626; }
+.form-input {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  font-size: 13px;
+  outline: none;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.form-input:focus { border-color: #0152cc; }
 
-.field-label {
+.status-toggle-wrapper {
   display: flex;
+  gap: 10px;
+}
+.toggle-status-btn {
+  flex: 1;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
   font-size: 12px;
   font-weight: 600;
-  color: #374151;
-}
-
-.field-label svg {
-  color: #9ca3af;
-}
-
-.field-input-wrapper {
-  position: relative;
-}
-
-.field-input {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1.5px solid #e5e7eb;
-  border-radius: 8px;
-  font-size: 13px;
-  color: #111827;
-  background: #f9fafb;
-  outline: none;
-  transition: all 0.2s;
-  box-sizing: border-box;
-}
-
-.field-input:focus {
-  border-color: #667eea;
-  background: white;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
-}
-
-.field-input::placeholder {
-  color: #b0b8c4;
-}
-
-.field-select {
-  width: 100%;
-  padding: 10px 36px 10px 12px;
-  border: 1.5px solid #e5e7eb;
-  border-radius: 8px;
-  font-size: 13px;
-  color: #111827;
-  background: #f9fafb;
-  outline: none;
-  transition: all 0.2s;
-  appearance: none;
+  color: #475569;
   cursor: pointer;
-  box-sizing: border-box;
+  font-family: inherit;
+  transition: all 0.15s ease;
 }
-
-.field-select:focus {
-  border-color: #667eea;
-  background: white;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+.toggle-status-btn.active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #0152cc;
 }
-
-.select-chevron {
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-
-/* Status Toggle */
-.status-toggle-group {
-  display: flex;
-  gap: 8px;
-}
-
-.status-btn {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1.5px solid #e5e7eb;
-  border-radius: 8px;
-  background: #f9fafb;
-  font-size: 13px;
-  font-weight: 500;
-  color: #6b7280;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.status-btn.active {
-  border-color: #667eea;
-  background: #eef2ff;
-  color: #4f46e5;
-  font-weight: 600;
-}
-
-.status-indicator {
+.status-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
 }
+.status-dot.green { background: #10b981; }
+.status-dot.gray { background: #94a3b8; }
 
-.active-dot {
-  background: #22c55e;
-}
-
-.inactive-dot {
-  background: #9ca3af;
-}
-
-.status-btn.active .active-dot {
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.3);
-}
-
-.field-info-text {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #f9fafb;
-  font-size: 13px;
-  color: #6b7280;
-  border: 1px solid #f3f4f6;
-}
-
-/* Footer */
 .modal-footer {
   display: flex;
-  align-items: center;
   justify-content: flex-end;
+  align-items: center;
   gap: 10px;
-  padding: 16px 28px 24px;
+  padding: 16px 22px;
+  border-top: 1px solid #edf0f4;
+  background: #f8fafc;
 }
-
 .btn-cancel {
-  padding: 10px 20px;
+  padding: 8px 16px;
   border-radius: 8px;
-  border: 1.5px solid #e5e7eb;
+  border: 1px solid #e2e8f0;
   background: white;
   font-size: 13px;
-  font-weight: 500;
-  color: #6b7280;
+  font-weight: 700;
+  color: #64748b;
   cursor: pointer;
-  transition: all 0.15s;
-}
-
-.btn-cancel:hover {
-  background: #f9fafb;
-  border-color: #d1d5db;
-}
-
-.btn-save {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 20px;
-  border-radius: 8px;
-  border: none;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.btn-save:hover {
-  box-shadow: 0 4px 15px rgba(102, 126, 234, 0.35);
-  transform: translateY(-1px);
-}
-
-.bottom-row { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
-.access-trends-card, .quick-actions-card { background: white; border: 1px solid #f3f4f6; border-radius: 12px; padding: 20px; }
-.card-header h2 { font-size: 14px; font-weight: 600; color: #111827; margin: 0; }
-.trend-chart { display: flex; align-items: flex-end; gap: 16px; height: 140px; margin-top: 20px; }
-.trend-bar { flex: 1; background: #dbeafe; border-radius: 4px 4px 0 0; }
-.trend-bar.active { background: #0561f3; }
-.trend-labels { display: flex; justify-content: space-between; margin-top: 12px; color: #9ca3af; font-size: 11px; text-align: center; }
-.trend-labels span { flex: 1; }
-
-.quick-actions-list { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
-.action-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 12px 14px;
-  border-radius: 8px;
-  border: 1px solid #e5e7eb;
-  background: #fafafa;
-  cursor: pointer;
-}
-.item-title { font-size: 13px; font-weight: 500; color: #374151; }
-.arrow { color: #9ca3af; font-size: 12px; }
-.audit-meta { margin-top: 12px; font-size: 11px; color: #9ca3af; }
-
-@media (max-width: 768px) {
-  .stats-row, .bottom-row { grid-template-columns: 1fr; }
-  .page-header { flex-direction: column; align-items: flex-start; gap: 12px; }
-  .form-grid { grid-template-columns: 1fr; }
-  .modal-card { width: 100%; max-width: 100vw; border-radius: 12px; margin: 12px; }
+  font-family: inherit;
 }
 </style>

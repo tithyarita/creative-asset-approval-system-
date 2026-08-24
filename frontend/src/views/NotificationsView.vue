@@ -138,12 +138,60 @@ function goToRelated(notif) {
     if (role === 'Designer') {
       router.push({ name: 'designer-projects', query: { projectId: notif.project_id } })
     } else if (role === 'Creative Lead') {
-      router.push({ name: 'creativelead-projects', query: { projectId: notif.project_id } })
+      router.push({ name: 'creativelead-project-detail', params: { projectId: notif.project_id } })
     } else if (role === 'Admin') {
       router.push({ name: 'admin-projects', query: { projectId: notif.project_id } })
     } else if (role === 'Account Service' || role === 'Service') {
       router.push({ name: 'service-approval-projects', query: { projectId: notif.project_id } })
     }
+  }
+}
+
+// ── 14-Day (2 Weeks) Auto-Retention Cleanup ─────────────────────────
+const isCleaning = ref(false)
+const cleanNotice = ref(null)
+
+async function runAutoRetentionCleanup() {
+  try {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
+    
+    // 1. Try Supabase RPC cleanup_old_notifications if defined
+    const { error: rpcError } = await supabase.rpc('cleanup_old_notifications', { days_retention: 14 })
+    if (rpcError) {
+      // 2. Direct fallback delete
+      await supabase
+        .from('notifications')
+        .delete()
+        .lt('created_at', twoWeeksAgo)
+    }
+  } catch (err) {
+    console.warn('Auto-cleanup notifications notice:', err)
+  }
+}
+
+async function handleManualClean() {
+  const ok = confirm('All notifications older than 2 weeks (14 days) will be cleared. Continue?')
+  if (!ok) return
+  isCleaning.value = true
+  cleanNotice.value = null
+  try {
+    const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
+    
+    const { error } = await supabase
+      .from('notifications')
+      .delete()
+      .lt('created_at', twoWeeksAgo)
+
+    if (error) throw error
+    cleanNotice.value = '✓ All notifications older than 2 weeks have been cleared.'
+    await fetchNotifications()
+  } catch (err) {
+    cleanNotice.value = `Cleanup failed: ${err.message}`
+  } finally {
+    isCleaning.value = false
+    setTimeout(() => {
+      cleanNotice.value = null
+    }, 4000)
   }
 }
 
@@ -154,8 +202,10 @@ function goBack() {
 // Real-time subscription for new notifications
 let subscription = null
 
-onMounted(() => {
-  fetchNotifications()
+onMounted(async () => {
+  // Execute auto-retention cleanup (2 weeks / 14 days)
+  await runAutoRetentionCleanup()
+  await fetchNotifications()
 
   // Subscribe to real-time notifications
   const userId = auth.user?.id
@@ -192,12 +242,37 @@ onBeforeUnmount(() => {
           Back
         </button>
         <div class="header-info">
-          <h1 class="page-title">Notifications</h1>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <h1 class="page-title">Notifications</h1>
+            <span class="retention-pill" title="Notifications older than 14 days are automatically cleared">
+              <span class="retention-dot"></span>
+              Auto-clear every 2 weeks (14 days)
+            </span>
+          </div>
           <span v-if="unreadCount > 0" class="unread-badge">{{ unreadCount }} unread</span>
         </div>
-        <button v-if="unreadCount > 0" class="mark-all-btn" @click="markAllAsRead">
-          Mark all as read
-        </button>
+        <div class="header-actions">
+          <button
+            class="btn-clean-old"
+            :disabled="isCleaning"
+            @click="handleManualClean"
+            title="Clean up notifications older than 14 days"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"/>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+            </svg>
+            <span>{{ isCleaning ? 'Cleaning...' : 'Prune Old' }}</span>
+          </button>
+          <button v-if="unreadCount > 0" class="mark-all-btn" @click="markAllAsRead">
+            Mark all as read
+          </button>
+        </div>
+      </div>
+
+      <!-- Clean Notice Toast -->
+      <div v-if="cleanNotice" class="clean-toast-banner">
+        {{ cleanNotice }}
       </div>
 
       <!-- Filter Tabs -->
@@ -320,6 +395,97 @@ onBeforeUnmount(() => {
   color: white;
   font-size: 11px;
   font-weight: 600;
+}
+
+.retention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #eff6ff;
+  color: #0152cc;
+  border: 1px solid #bfdbfe;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.retention-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #0152cc;
+}
+
+.btn-clean-old {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: white;
+  border: 1px solid #e2e8f0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-clean-old:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #dc2626;
+}
+
+.btn-clean-old:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.clean-toast-banner {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 16px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.telegram-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #e6f4fa;
+  color: #0088cc;
+  border: 1px solid #c7e6fa;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+
+.telegram-sync-pill:hover {
+  background: #d4eefa;
+  border-color: #0088cc;
+}
+
+.tg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #0088cc;
+  box-shadow: 0 0 0 2px rgba(0, 136, 204, 0.25);
 }
 
 .mark-all-btn {

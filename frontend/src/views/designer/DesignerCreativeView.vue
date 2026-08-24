@@ -1173,10 +1173,10 @@ onMounted(() => {
 <style scoped>
 .dashboard-layout { display: flex; min-height: 100vh; background: #f9fafb; }
 .dashboard-main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
-.dashboard-content { padding: 32px; }
+.dashboard-content { padding: 0; }
 
 .creative-assets-workspace {
-  padding: 28px 36px;
+  padding: 32px 40px 64px;
   background-color: #f8fafc;
   min-height: 100vh;
   position: relative;

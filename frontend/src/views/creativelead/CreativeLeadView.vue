@@ -7,14 +7,20 @@ import { useAuthStore } from '../../stores/auth.js'
 
 const route = useRoute()
 const router = useRouter()
-
 const authStore = useAuthStore()
 
+// State
 const assets = ref([])
 const projects = ref([])
 const loading = ref(false)
+const isRefreshing = ref(false)
+
+// Filters & Controls
 const selectedProjectId = ref('')
 const searchQuery = ref('')
+const selectedStatusFilter = ref('All') // 'All' | 'Pending' | 'Revision' | 'Approved' | 'Draft'
+const selectedTypeFilter = ref('all') // 'all' | 'image' | 'video' | 'document' | 'archive'
+const sortOption = ref('newest') // 'newest' | 'oldest' | 'name-asc' | 'name-desc' | 'size-desc' | 'size-asc'
 const isGridView = ref(true)
 
 // Detail / History modal
@@ -31,80 +37,149 @@ const commentLoading = ref(false)
 const assetComments = ref([])
 const commentsLoading = ref(false)
 
-const filteredAssets = computed(() => {
-  let result = assets.value
-  if (selectedProjectId.value) {
-    result = result.filter(a => a.project_id === selectedProjectId.value)
-  }
-  if (searchQuery.value.trim()) {
-    const q = searchQuery.value.toLowerCase()
-    result = result.filter(a =>
-      a.asset_name.toLowerCase().includes(q) ||
-      a.file_name.toLowerCase().includes(q) ||
-      a.status.toLowerCase().includes(q) ||
-      (a.project_name && a.project_name.toLowerCase().includes(q))
-    )
-  }
-  return result
-})
+// Realtime
+let assetsSubscription = null
 
-const assetSummaryCards = computed(() => {
-  const totalAssets = assets.value.length
-  const approvedAssets = assets.value.filter(asset => asset.status === 'Approved').length
-  const pendingAssets = assets.value.filter(asset => ['Pending', 'Draft', 'Revision'].includes(asset.status)).length
-
+// Filter Tabs with Counts
+const statusTabs = computed(() => {
+  const all = assets.value || []
   return [
-    {
-      title: 'Total Assets',
-      value: totalAssets.toLocaleString(),
-      helper: 'All creative files in the workspace',
-      tone: 'blue',
-      icon: 'assets',
-    },
-    {
-      title: 'Total Approvals',
-      value: approvedAssets.toLocaleString(),
-      helper: 'Assets marked as approved',
-      tone: 'green',
-      icon: 'approved',
-    },
-    {
-      title: 'Total Pending',
-      value: pendingAssets.toLocaleString(),
-      helper: 'Assets waiting for review',
-      tone: 'amber',
-      icon: 'pending',
-    },
+    { label: 'All Assets', value: 'All', count: all.length },
+    { label: 'Pending Review', value: 'Pending', count: all.filter(a => ['Pending', 'Draft'].includes(a.status)).length, dotColor: '#f59e0b' },
+    { label: 'Needs Revision', value: 'Revision', count: all.filter(a => a.status === 'Revision').length, dotColor: '#ef4444' },
+    { label: 'Approved', value: 'Approved', count: all.filter(a => a.status === 'Approved').length, dotColor: '#10b981' },
   ]
 })
 
+// Filtered & Sorted Assets
+const filteredAssets = computed(() => {
+  let result = [...assets.value]
+
+  // 1. Project filter
+  if (selectedProjectId.value) {
+    result = result.filter(a => a.project_id === selectedProjectId.value)
+  }
+
+  // 2. Status Tab filter
+  if (selectedStatusFilter.value !== 'All') {
+    if (selectedStatusFilter.value === 'Pending') {
+      result = result.filter(a => ['Pending', 'Draft'].includes(a.status))
+    } else {
+      result = result.filter(a => a.status === selectedStatusFilter.value)
+    }
+  }
+
+  // 3. File Type filter
+  if (selectedTypeFilter.value !== 'all') {
+    if (selectedTypeFilter.value === 'image') {
+      result = result.filter(a => isImage(a.file_type))
+    } else if (selectedTypeFilter.value === 'video') {
+      result = result.filter(a => a.file_type && a.file_type.startsWith('video/'))
+    } else if (selectedTypeFilter.value === 'document') {
+      result = result.filter(a => a.file_type && (a.file_type.includes('pdf') || a.file_type.includes('word') || a.file_type.includes('document') || a.file_type.includes('text')))
+    } else if (selectedTypeFilter.value === 'archive') {
+      result = result.filter(a => a.file_type && (a.file_type.includes('zip') || a.file_type.includes('rar') || a.file_type.includes('tar') || a.file_type.includes('7z')))
+    }
+  }
+
+  // 4. Search query
+  if (searchQuery.value.trim()) {
+    const q = searchQuery.value.toLowerCase().trim()
+    result = result.filter(a =>
+      (a.asset_name && a.asset_name.toLowerCase().includes(q)) ||
+      (a.file_name && a.file_name.toLowerCase().includes(q)) ||
+      (a.status && a.status.toLowerCase().includes(q)) ||
+      (a.project_name && a.project_name.toLowerCase().includes(q)) ||
+      (a.author && a.author.toLowerCase().includes(q))
+    )
+  }
+
+  // 5. Sort
+  result.sort((a, b) => {
+    if (sortOption.value === 'newest') {
+      return new Date(b.created_at || b.raw?.created_at || 0) - new Date(a.created_at || a.raw?.created_at || 0)
+    }
+    if (sortOption.value === 'oldest') {
+      return new Date(a.created_at || a.raw?.created_at || 0) - new Date(b.created_at || b.raw?.created_at || 0)
+    }
+    if (sortOption.value === 'name-asc') {
+      return (a.asset_name || '').localeCompare(b.asset_name || '')
+    }
+    if (sortOption.value === 'name-desc') {
+      return (b.asset_name || '').localeCompare(a.asset_name || '')
+    }
+    if (sortOption.value === 'size-desc') {
+      return (b.file_size || 0) - (a.file_size || 0)
+    }
+    if (sortOption.value === 'size-asc') {
+      return (a.file_size || 0) - (b.file_size || 0)
+    }
+    return 0
+  })
+
+  return result
+})
+
+// Active Filters Count
+const activeFilterCount = computed(() => {
+  let count = 0
+  if (searchQuery.value.trim()) count++
+  if (selectedProjectId.value) count++
+  if (selectedStatusFilter.value !== 'All') count++
+  if (selectedTypeFilter.value !== 'all') count++
+  return count
+})
+
+function clearAllFilters() {
+  searchQuery.value = ''
+  selectedProjectId.value = ''
+  selectedStatusFilter.value = 'All'
+  selectedTypeFilter.value = 'all'
+}
+
+// Helpers
 function getStatusClass(status) {
   const map = {
-    'Approved': 'approved',
-    'Pending': 'pending',
-    'Revision': 'revision',
-    'Draft': 'pending',
+    'Approved': 'status-approved',
+    'Pending': 'status-pending',
+    'Revision': 'status-revision',
+    'Draft': 'status-draft',
   }
-  return map[status] || 'pending'
+  return map[status] || 'status-pending'
+}
+
+function getStatusDotColor(status) {
+  const map = {
+    'Approved': '#10b981',
+    'Pending': '#f59e0b',
+    'Revision': '#ef4444',
+    'Draft': '#94a3b8',
+  }
+  return map[status] || '#f59e0b'
 }
 
 function formatDate(dateStr) {
   if (!dateStr) return 'N/A'
   return new Date(dateStr).toLocaleDateString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric'
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
   })
 }
 
 function formatDateTime(dateStr) {
   if (!dateStr) return 'N/A'
   return new Date(dateStr).toLocaleString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric',
-    hour: '2-digit', minute: '2-digit'
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
   })
 }
 
 function formatFileSize(bytes) {
-  if (!bytes) return 'N/A'
+  if (!bytes) return '—'
   if (bytes < 1024) return bytes + ' B'
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
@@ -116,7 +191,8 @@ function getFileIcon(fileType) {
   if (fileType.startsWith('video/')) return '🎬'
   if (fileType.startsWith('audio/')) return '🎵'
   if (fileType.includes('pdf')) return '📕'
-  if (fileType.includes('zip') || fileType.includes('rar')) return '📦'
+  if (fileType.includes('zip') || fileType.includes('rar') || fileType.includes('7z') || fileType.includes('tar')) return '📦'
+  if (fileType.includes('word') || fileType.includes('document')) return '📝'
   return '📄'
 }
 
@@ -132,10 +208,25 @@ function getPublicUrl(storagePath) {
 }
 
 function openFileInNewTab(url) {
+  if (!url) return
   window.open(getPublicUrl(url), '_blank')
 }
 
-// === FETCH DATA ===
+function getInitials(name) {
+  if (!name || name === 'Unknown') return '?'
+  return name
+    .split(' ')
+    .map(n => n[0])
+    .join('')
+    .toUpperCase()
+    .substring(0, 2)
+}
+
+function goToAssetDetail(asset) {
+  router.push({ name: 'creativelead-asset-detail', params: { assetId: asset.asset_id } })
+}
+
+// Data Fetching
 async function fetchProjects() {
   try {
     const userId = authStore.user?.id
@@ -161,7 +252,6 @@ async function fetchAssets() {
   try {
     const userId = authStore.user?.id
 
-    // First, get the project IDs assigned to this creative lead
     let projectIds = []
     if (userId) {
       const { data: assignedProjects, error: projError } = await supabase
@@ -180,7 +270,25 @@ async function fetchAssets() {
 
     let query = supabase
       .from('assets')
-      .select('*, users!assets_uploaded_by_fkey(name), projects!assets_project_id_fkey(project_name), approvedBy:users!assets_approved_by_fkey(name)')
+      .select(`
+        asset_id,
+        project_id,
+        asset_name,
+        file_path,
+        cover_url,
+        file_name,
+        file_type,
+        file_size,
+        current_version,
+        status,
+        created_at,
+        updated_at,
+        uploaded_by,
+        approved_by,
+        users!assets_uploaded_by_fkey ( name, email ),
+        approved_by_user:users!assets_approved_by_fkey ( name ),
+        projects!inner ( project_name, client_name )
+      `)
       .in('project_id', projectIds)
       .order('created_at', { ascending: false })
 
@@ -193,38 +301,45 @@ async function fetchAssets() {
 
     assets.value = (data || []).map(a => ({
       asset_id: a.asset_id,
-      asset_name: a.asset_name,
       project_id: a.project_id,
-      project_name: a.projects?.project_name || 'Unknown Project',
-      uploaded_by: a.uploaded_by,
-      file_name: a.file_name,
+      asset_name: a.asset_name || a.file_name || 'Untitled Asset',
       file_path: a.file_path,
+      cover_url: a.cover_url || null,
+      file_name: a.file_name,
       file_type: a.file_type,
       file_size: a.file_size,
       current_version: a.current_version || 1,
       status: a.status || 'Pending',
-      author: a.users?.name || 'Unknown',
-      approved_by: a.approved_by || null,
-      approved_by_name: a.approvedBy?.name || null,
+      author: a.users?.name || a.users?.email || 'Unknown Designer',
+      project_name: a.projects?.project_name || 'General Project',
+      client_name: a.projects?.client_name || '',
+      approved_by: a.approved_by,
+      approved_by_name: a.approved_by_user?.name || null,
       date: formatDate(a.created_at),
       created_at: a.created_at,
-      cover_url: a.cover_url || null,
       raw: a,
     }))
   } catch (err) {
     console.error('fetchAssets error', err)
+    assets.value = []
   } finally {
     loading.value = false
   }
 }
 
-// === DETAIL / VERSION HISTORY ===
+async function refreshAll() {
+  isRefreshing.value = true
+  await Promise.all([fetchProjects(), fetchAssets()])
+  setTimeout(() => {
+    isRefreshing.value = false
+  }, 400)
+}
+
+// Detail Modal
 async function openDetailModal(asset) {
   viewingAsset.value = asset
   showDetailModal.value = true
   versionsLoading.value = true
-  assetVersions.value = []
-  assetComments.value = []
   try {
     const { data, error } = await supabase
       .from('asset_versions')
@@ -251,7 +366,7 @@ function closeDetailModal() {
   assetComments.value = []
 }
 
-// === COMMENTS ===
+// Comments
 async function fetchComments(assetId) {
   commentsLoading.value = true
   try {
@@ -272,17 +387,15 @@ async function fetchComments(assetId) {
   }
 }
 
-function openCommentModal(asset) {
+function openCommentModal(asset, e) {
+  if (e) e.stopPropagation()
   commentingAsset.value = asset
   newComment.value = ''
   showCommentModal.value = true
 }
 
 async function submitComment() {
-  if (!newComment.value.trim() || !commentingAsset.value) {
-    alert('Please enter a comment.')
-    return
-  }
+  if (!newComment.value.trim() || !commentingAsset.value) return
   commentLoading.value = true
   try {
     const userId = authStore.user?.id
@@ -290,7 +403,7 @@ async function submitComment() {
 
     const currentAssetId = commentingAsset.value.asset_id
 
-    const { data, error } = await supabase
+    const { error } = await supabase
       .from('comments')
       .insert({
         asset_id: currentAssetId,
@@ -298,8 +411,6 @@ async function submitComment() {
         comment_by: userId,
         comment: newComment.value.trim(),
       })
-      .select('*, users!comments_comment_by_fkey(name)')
-      .single()
     if (error) throw error
 
     showCommentModal.value = false
@@ -331,56 +442,57 @@ async function deleteComment(commentId) {
   }
 }
 
-// Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets) {
-  if (!assets || assets.length === 0) return 'Planning'
-  
-  const statuses = assets.map(a => a.status)
+// Project Status Synchronization
+function getDerivedProjectStatusFromAssets(assetsList) {
+  if (!assetsList || assetsList.length === 0) return 'Planning'
+  const statuses = assetsList.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
-  
+
   if (allApproved) return 'Completed'
-  if (anyRevision) return 'In Progress'
-  if (anyPending) return 'In Progress'
+  if (anyRevision || anyPending) return 'In Progress'
   return 'Planning'
 }
 
 async function syncProjectStatus(projectId) {
   if (!projectId) return
   try {
-    const { data: assets, error } = await supabase
+    const { data: assetsData, error } = await supabase
       .from('assets')
       .select('status')
       .eq('project_id', projectId)
     if (error) throw error
-    
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [])
-    
-    await supabase
-      .from('projects')
-      .update({ status: derivedStatus })
-      .eq('project_id', projectId)
+
+    const derivedStatus = getDerivedProjectStatusFromAssets(assetsData || [])
+    const updatePayload = { status: derivedStatus }
+    if (derivedStatus === 'Completed') {
+      updatePayload.completed_date = new Date().toISOString()
+    }
+    await supabase.from('projects').update(updatePayload).eq('project_id', projectId)
   } catch (err) {
     console.error('syncProjectStatus error', err)
   }
 }
 
-// === STATUS UPDATE ===
-async function updateStatus(asset, newStatus) {
+// Status Updates
+async function updateStatus(asset, newStatus, e) {
+  if (e) e.stopPropagation()
   try {
     const userId = authStore.user?.id
     const updateData = { status: newStatus }
     if (newStatus === 'Approved' && userId) {
       updateData.approved_by = userId
+    } else if (newStatus !== 'Approved') {
+      updateData.approved_by = null
     }
+
     const { error } = await supabase
       .from('assets')
       .update(updateData)
       .eq('asset_id', asset.asset_id)
     if (error) throw error
-    
-    // Update local objects to keep UI reactive
+
     asset.status = newStatus
     if (viewingAsset.value && viewingAsset.value.asset_id === asset.asset_id) {
       viewingAsset.value.status = newStatus
@@ -397,9 +509,8 @@ async function updateStatus(asset, newStatus) {
         viewingAsset.value.approved_by_name = null
       }
     }
-    
+
     await syncProjectStatus(asset.project_id)
-    
     await fetchAssets()
   } catch (err) {
     console.error('updateStatus error', err)
@@ -407,428 +518,916 @@ async function updateStatus(asset, newStatus) {
   }
 }
 
-// Auto-open detail modal when navigating with assetId query parameter
-watch(() => route.query.assetId, (newAssetId) => {
-  if (newAssetId && assets.value.length > 0) {
-    const asset = assets.value.find(a => a.asset_id === newAssetId)
-    if (asset) {
-      openDetailModal(asset)
+// Auto open detail modal if assetId in route query
+watch(
+  () => route.query.assetId,
+  (newAssetId) => {
+    if (newAssetId && assets.value.length > 0) {
+      const asset = assets.value.find(a => a.asset_id === newAssetId)
+      if (asset) {
+        openDetailModal(asset)
+      }
     }
-  }
-})
+  },
+  { immediate: true }
+)
 
 onMounted(() => {
   fetchProjects()
   fetchAssets()
-  
-  const assetsSubscription = supabase
-    .channel('assets-changes')
-    .on('postgres_changes',
+
+  assetsSubscription = supabase
+    .channel('creative-lead-assets-channel')
+    .on(
+      'postgres_changes',
       { event: '*', schema: 'public', table: 'assets' },
       () => {
         fetchAssets()
       }
     )
-    .on('postgres_changes',
+    .on(
+      'postgres_changes',
       { event: '*', schema: 'public', table: 'projects' },
       () => {
         fetchProjects()
       }
     )
     .subscribe()
-  
-  onBeforeUnmount(() => {
+})
+
+onBeforeUnmount(() => {
+  if (assetsSubscription) {
     supabase.removeChannel(assetsSubscription)
-  })
+  }
 })
 </script>
 
 <template>
   <DashboardLayout>
-    <div class="creative-assets-workspace">
-      <div class="page-header">
-        <div class="page-header-top">
-          <div>
-            <h1 class="page-title">Creative Assets</h1>
-            <p class="page-subtitle">Manage, review, and organize all your creative files in one place.</p>
+    <div class="creative-assets-container">
+      <!-- 1. Header / Hero Section -->
+      <div class="hero-header-card">
+        <div class="hero-text-wrap">
+          <div class="hero-badge">
+            <span class="pulse-dot"></span>
+            Creative Lead Workspace
+          </div>
+          <div class="hero-title-row">
+            <h1 class="hero-main-title">Creative Assets</h1>
+            <span class="assets-count-chip">{{ filteredAssets.length }} assets</span>
+          </div>
+          <p class="hero-subtitle">
+            Review, inspect, annotate, and approve design deliverables across your assigned projects.
+          </p>
+        </div>
+
+        <div class="hero-actions">
+          <!-- Project Filter Dropdown in Hero -->
+          <div class="hero-project-select-wrap">
+            <svg viewBox="0 0 24 24" width="15" height="15" class="select-icon" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M22 19C22 20.1 21.1 21 20 21H4C2.9 21 2 20.1 2 19V5C2 3.9 2.9 3 4 3H9L11 5H20C21.1 5 22 5.9 22 7V19Z" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <select v-model="selectedProjectId" @change="fetchAssets" class="hero-project-select">
+              <option value="">All Assigned Projects</option>
+              <option v-for="p in projects" :key="p.project_id" :value="p.project_id">
+                {{ p.project_name }}
+              </option>
+            </select>
+          </div>
+
+          <button
+            class="btn-action-refresh"
+            :class="{ spinning: isRefreshing }"
+            @click="refreshAll"
+            title="Refresh Assets"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 4v6h-6M1 20v-6h6"/>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. Controls & Filter Bar -->
+      <div class="controls-card">
+        <!-- Left: Search & Status Tabs -->
+        <div class="controls-left">
+          <!-- Live Search Bar -->
+          <div class="search-field-wrapper">
+            <svg viewBox="0 0 24 24" width="16" height="16" class="search-input-icon">
+              <circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="2" fill="none"/>
+              <path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="Search assets, files, designers, or projects..."
+              class="search-input-element"
+            />
+            <button
+              v-if="searchQuery"
+              class="search-clear-btn"
+              @click="searchQuery = ''"
+              title="Clear search"
+            >
+              ✕
+            </button>
+          </div>
+
+          <!-- Status Filter Tabs -->
+          <div class="status-tab-group">
+            <button
+              v-for="tab in statusTabs"
+              :key="tab.value"
+              class="status-tab-btn"
+              :class="{ active: selectedStatusFilter === tab.value }"
+              @click="selectedStatusFilter = tab.value"
+            >
+              <span v-if="tab.dotColor" class="status-tab-dot" :style="{ backgroundColor: tab.dotColor }"></span>
+              <span>{{ tab.label }}</span>
+              <span class="tab-count-badge">{{ tab.count }}</span>
+            </button>
           </div>
         </div>
 
-        <div class="page-toolbar">
-          <div class="toolbar-left">
-            <div class="search-box">
-              <svg class="search-box-icon" viewBox="0 0 24 24" width="16" height="16">
-                <circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="1.5" fill="none"/>
-                <path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              </svg>
-              <input v-model="searchQuery" type="text" placeholder="Search assets by name, file, project, or status..." class="search-box-input" />
-            </div>
+        <!-- Right: Type Filter, Sort, View Toggle -->
+        <div class="controls-right">
+          <!-- File Type Filter -->
+          <div class="type-filter-group">
+            <select v-model="selectedTypeFilter" class="type-select">
+              <option value="all">All File Types</option>
+              <option value="image">🖼️ Images</option>
+              <option value="video">🎬 Videos</option>
+              <option value="document">📄 Documents</option>
+              <option value="archive">📦 Archives</option>
+            </select>
           </div>
-          <div class="toolbar-right">
-            <div class="filter-group">
-              <div class="filter-select-wrap">
-                <svg class="filter-select-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 3H2L10 13.46V19L14 21V13.46L22 3Z"/>
+
+          <!-- Sort Dropdown -->
+          <div class="sort-selector-wrapper">
+            <span class="sort-label">Sort:</span>
+            <select v-model="sortOption" class="sort-select">
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="name-asc">Name (A → Z)</option>
+              <option value="name-desc">Name (Z → A)</option>
+              <option value="size-desc">File Size (Largest)</option>
+              <option value="size-asc">File Size (Smallest)</option>
+            </select>
+          </div>
+
+          <!-- View Mode Toggle -->
+          <div class="view-mode-toggle">
+            <button
+              class="view-mode-btn"
+              :class="{ active: isGridView }"
+              @click="isGridView = true"
+              title="Gallery Grid View"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+              </svg>
+            </button>
+            <button
+              class="view-mode-btn"
+              :class="{ active: !isGridView }"
+              @click="isGridView = false"
+              title="List / Table View"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="8" y1="6" x2="21" y2="6"/>
+                <line x1="8" y1="12" x2="21" y2="12"/>
+                <line x1="8" y1="18" x2="21" y2="18"/>
+                <line x1="3" y1="6" x2="3.01" y2="6"/>
+                <line x1="3" y1="12" x2="3.01" y2="12"/>
+                <line x1="3" y1="18" x2="3.01" y2="18"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Filter Banner (if any) -->
+      <div v-if="activeFilterCount > 0" class="active-filter-banner">
+        <div class="active-filter-text">
+          Showing <strong>{{ filteredAssets.length }}</strong> of {{ assets.length }} creative assets
+          <span v-if="selectedProjectId"> • Project: <strong>{{ projects.find(p => p.project_id === selectedProjectId)?.project_name || 'Selected' }}</strong></span>
+          <span v-if="selectedStatusFilter !== 'All'"> • Status: <strong>{{ selectedStatusFilter }}</strong></span>
+          <span v-if="selectedTypeFilter !== 'all'"> • Type: <strong>{{ selectedTypeFilter }}</strong></span>
+          <span v-if="searchQuery"> • Query: "<strong>{{ searchQuery }}</strong>"</span>
+        </div>
+        <button class="btn-clear-all-filters" @click="clearAllFilters">
+          Clear Filters ✕
+        </button>
+      </div>
+
+      <!-- 3. Main Assets Content Area -->
+      <!-- Loading Skeleton -->
+      <div v-if="loading && assets.length === 0" class="skeleton-gallery-grid">
+        <div v-for="i in 8" :key="i" class="skeleton-asset-card">
+          <div class="skeleton-media-preview"></div>
+          <div class="skeleton-body">
+            <div class="skeleton-line skeleton-title"></div>
+            <div class="skeleton-line skeleton-meta"></div>
+            <div class="skeleton-line skeleton-actions"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Empty State -->
+      <div v-else-if="filteredAssets.length === 0" class="empty-state-card">
+        <div class="empty-icon-circle">
+          <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="#94a3b8" stroke-width="1.5">
+            <path d="M4 7.5L12 3L20 7.5V16.5L12 21L4 16.5V7.5Z"/>
+            <path d="M12 21V12"/>
+            <path d="M20 7.5L12 12L4 7.5"/>
+          </svg>
+        </div>
+        <h3 class="empty-title">No creative assets found</h3>
+        <p class="empty-subtext">
+          {{ searchQuery ? `No assets match your search "${searchQuery}". Try a different keyword or reset filters.` : (selectedProjectId ? 'No assets uploaded to this project yet.' : 'There are currently no assets awaiting review in your assigned projects.') }}
+        </p>
+        <div v-if="activeFilterCount > 0" class="empty-actions">
+          <button class="btn-reset-filters" @click="clearAllFilters">
+            Reset Filters
+          </button>
+        </div>
+      </div>
+
+      <!-- VIEW 1: Modern Grid Gallery Cards -->
+      <div v-else-if="isGridView" class="assets-gallery-grid">
+        <div
+          v-for="asset in filteredAssets"
+          :key="asset.asset_id"
+          class="asset-gallery-card"
+          @click="goToAssetDetail(asset)"
+        >
+          <!-- Media Preview Container -->
+          <div class="card-media-wrap">
+            <!-- Image / Cover -->
+            <img
+              v-if="asset.cover_url"
+              :src="getPublicUrl(asset.cover_url)"
+              :alt="asset.asset_name"
+              class="card-preview-media"
+              loading="lazy"
+            />
+            <img
+              v-else-if="isImage(asset.file_type)"
+              :src="getPublicUrl(asset.file_path)"
+              :alt="asset.asset_name"
+              class="card-preview-media"
+              loading="lazy"
+            />
+            <!-- Fallback Document / Video / Audio / Archive Icon View -->
+            <div v-else class="card-media-fallback">
+              <span class="fallback-icon">{{ getFileIcon(asset.file_type) }}</span>
+              <span class="fallback-ext">{{ asset.file_type?.split('/').pop()?.toUpperCase() || 'FILE' }}</span>
+            </div>
+
+            <!-- Floating Top Badges -->
+            <div class="card-top-badges">
+              <span class="status-pill" :class="getStatusClass(asset.status)">
+                <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(asset.status) }"></span>
+                {{ asset.status }}
+              </span>
+              <span class="version-chip">v{{ asset.current_version }}</span>
+            </div>
+
+            <!-- Hover Overlay -->
+            <div class="card-media-hover-overlay">
+              <button class="btn-inspect-overlay" @click.stop="goToAssetDetail(asset)">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                  <circle cx="12" cy="12" r="3"/>
                 </svg>
-                <select v-model="selectedProjectId" @change="fetchAssets">
-                  <option value="">All Projects</option>
-                  <option v-for="p in projects" :key="p.project_id" :value="p.project_id">
-                    {{ p.project_name }}
-                  </option>
-                </select>
-              </div>
-            </div>
-            <div class="view-toggle">
-              <button class="toggle-btn" :class="{ active: isGridView }" @click="isGridView = true" title="Grid view">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-              </button>
-              <button class="toggle-btn" :class="{ active: !isGridView }" @click="isGridView = false" title="List view">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                <span>Inspect Asset</span>
               </button>
             </div>
           </div>
-        </div>
-      </div>
 
-      <div class="summary-row">
-        <div v-for="card in assetSummaryCards" :key="card.title" class="summary-card" :class="card.tone">
-          <div class="summary-card-top">
-            <div class="summary-icon-wrap">
-              <svg v-if="card.icon === 'assets'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M4 7.5L12 3L20 7.5V16.5L12 21L4 16.5V7.5Z"/>
-                <path d="M12 21V12"/>
-                <path d="M20 7.5L12 12L4 7.5"/>
+          <!-- Card Content Body -->
+          <div class="card-info-body">
+            <!-- Project Association Chip -->
+            <div class="card-project-tag" :title="asset.project_name">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19C22 20.1 21.1 21 20 21H4C2.9 21 2 20.1 2 19V5C2 3.9 2.9 3 4 3H9L11 5H20C21.1 5 22 5.9 22 7V19Z" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
-              <svg v-else-if="card.icon === 'approved'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3">
-                <path d="M20 6L9 17L4 12" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 8V12" stroke-linecap="round"/>
-                <path d="M12 16H12.01" stroke-linecap="round"/>
-                <path d="M10.29 3.86L1.82 18A2 2 0 0 0 3.54 21H20.46A2 2 0 0 0 22.18 18L13.71 3.86A2 2 0 0 0 10.29 3.86Z"/>
-              </svg>
-            </div>
-            <span class="summary-pill">{{ card.title }}</span>
-          </div>
-          <div class="summary-value">{{ card.value }}</div>
-          <p class="summary-helper">{{ card.helper }}</p>
-        </div>
-      </div>
-
-      <div v-if="loading" class="loading-state">
-        <p>Loading assets...</p>
-      </div>
-
-      <div v-else-if="filteredAssets.length === 0" class="empty-state">
-        <div class="empty-icon">📂</div>
-        <h3>No assets found</h3>
-        <p v-if="selectedProjectId">Try selecting a different project.</p>
-        <p v-else>No creative assets available yet.</p>
-      </div>
-
-      <div v-else :class="['assets-display-structure', isGridView ? 'grid-format' : 'list-format']">
-        <div v-for="asset in filteredAssets" :key="asset.asset_id" class="asset-item-card">
-          
-          <div class="preview-thumbnail-wrapper" @click="router.push({ name: 'creativelead-asset-detail', params: { assetId: asset.asset_id } })">
-            <img v-if="asset.cover_url" :src="getPublicUrl(asset.cover_url)" :alt="asset.asset_name + ' cover'" class="thumbnail-img" />
-            <img v-else-if="isImage(asset.file_type)" :src="getPublicUrl(asset.file_path)" :alt="asset.asset_name" class="thumbnail-img" />
-            <div v-else class="file-type-preview">
-              <span class="file-type-icon-large">{{ getFileIcon(asset.file_type) }}</span>
-              <span class="file-type-label">{{ asset.file_type?.split('/').pop()?.toUpperCase() || 'FILE' }}</span>
-            </div>
-            <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
-              <span class="dot"></span>{{ asset.status }}
-            </span>
-          </div>
-
-          <div class="asset-meta-details">
-            <div class="title-version-row">
-              <h3 class="asset-title-text" :title="asset.asset_name">{{ asset.asset_name }}</h3>
-              <span class="version-tag">v{{ asset.current_version }}</span>
+              <span>{{ asset.project_name }}</span>
             </div>
 
-            <div class="attribution-row">
-              <div class="attr-block">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                <span>{{ asset.author }}</span>
+            <!-- Title -->
+            <h3 class="card-asset-title" :title="asset.asset_name">
+              {{ asset.asset_name }}
+            </h3>
+
+            <!-- Attribution & Size -->
+            <div class="card-attribution-row">
+              <div class="author-chip" :title="'Uploaded by ' + asset.author">
+                <div class="author-avatar">{{ getInitials(asset.author) }}</div>
+                <span class="author-name">{{ asset.author }}</span>
               </div>
-              <div class="attr-block">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19C22 20.1 21.1 21 20 21H4C2.9 21 2 20.1 2 19V5C2 3.9 2.9 3 4 3H9L11 5H20C21.1 5 22 5.9 22 7V19Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-                <span>{{ asset.project_name }}</span>
-              </div>
-              <div class="attr-block">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-                <span>{{ asset.date }}</span>
-              </div>
-            </div>
-
-            <div class="asset-footer-metrics">
-              <div class="footer-actions">
-                <button class="btn-history-link" @click="router.push({ name: 'creativelead-asset-detail', params: { assetId: asset.asset_id } })">View Details</button>
-              </div>
-              <span class="file-size-indicator">{{ formatFileSize(asset.file_size) }}</span>
-            </div>
-
-            <div class="quick-actions-row">
-              <button class="icon-btn-sm view-file-btn" title="Open file" @click="openFileInNewTab(asset.file_path)">
-                <svg viewBox="0 0 24 24" width="14" height="14"><path d="M1 12S4 4 12 4S23 12 23 12S20 20 12 20S1 12 1 12Z" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
-              </button>
-              <button class="icon-btn-sm approve-btn" title="Approve" @click="updateStatus(asset, 'Approved')">
-                <svg viewBox="0 0 24 24" width="14" height="14"><path d="M20 6L9 17L4 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-              </button>
-              <button class="icon-btn-sm revise-btn" title="Mark Revision" @click="updateStatus(asset, 'Revision')">
-                <svg viewBox="0 0 24 24" width="14" height="14"><path d="M1 12S4 4 12 4S23 12 23 12S20 20 12 20S1 12 1 12Z" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 8V12L15 15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              </button>
-              <button class="icon-btn-sm comment-btn-sm" title="Add Comment" @click="openCommentModal(asset)">
-                <svg viewBox="0 0 24 24" width="14" height="14"><path d="M21 15C21 15.5 20.5 16 20 16H6L2 20V4C2 3.5 2.5 3 3 3H20C20.5 3 21 3.5 21 4V15Z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linejoin="round"/></svg>
-              </button>
+              <span class="file-size-badge">{{ formatFileSize(asset.file_size) }}</span>
             </div>
           </div>
 
-        </div>
-      </div>
+          <!-- Card Action Review Bar -->
+          <div class="card-action-bar" @click.stop>
+            <div class="quick-review-actions">
+              <!-- Approve button -->
+              <button
+                class="btn-review-act approve-act"
+                :class="{ active: asset.status === 'Approved' }"
+                title="Approve Asset"
+                @click="updateStatus(asset, 'Approved', $event)"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+                <span>{{ asset.status === 'Approved' ? 'Approved' : 'Approve' }}</span>
+              </button>
 
-      <!-- ====== COMMENT MODAL ====== -->
-      <div v-if="showCommentModal && commentingAsset" class="modal-overlay" @click.self="showCommentModal = false">
-        <div class="modal-card comment-card">
-          <div class="modal-header">
-            <h2>Add Comment</h2>
-            <button class="modal-close" @click="showCommentModal = false">✕</button>
-          </div>
-          <div class="modal-body-form">
-            <div class="form-group">
-              <label>Asset</label>
-              <div class="comment-asset-info">{{ commentingAsset.asset_name }}</div>
+              <!-- Revision button -->
+              <button
+                class="btn-review-act revise-act"
+                :class="{ active: asset.status === 'Revision' }"
+                title="Request Revision"
+                @click="updateStatus(asset, 'Revision', $event)"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M1 4v6h6M23 20v-6h-6"/>
+                  <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
+                </svg>
+                <span>Revise</span>
+              </button>
             </div>
-            <div class="form-group">
-              <label>Your Comment <span class="req">*</span></label>
-              <textarea v-model="newComment" rows="4" placeholder="Enter your comment or feedback..." class="comment-textarea"></textarea>
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="btn-cancel" @click="showCommentModal = false">Cancel</button>
-              <button type="button" class="btn-primary" :disabled="commentLoading || !newComment.trim()" @click="submitComment">
-                {{ commentLoading ? 'Submitting...' : 'Submit Comment' }}
+
+            <div class="secondary-actions">
+              <!-- Feedback Comment -->
+              <button
+                class="icon-action-btn"
+                title="Add Review Comment"
+                @click="openCommentModal(asset, $event)"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                </svg>
+              </button>
+
+              <!-- Open Raw File -->
+              <button
+                class="icon-action-btn"
+                title="Open original file in new tab"
+                @click="openFileInNewTab(asset.file_path)"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                  <polyline points="15 3 21 3 21 9"/>
+                  <line x1="10" y1="14" x2="21" y2="3"/>
+                </svg>
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- ====== DETAIL / VERSION HISTORY MODAL ====== -->
-      <div v-if="showDetailModal && viewingAsset" class="modal-overlay" @click.self="closeDetailModal">
-        <div class="modal-card detail-card">
-          <div class="modal-header">
-            <h2>{{ viewingAsset.asset_name }}</h2>
-            <button class="modal-close" @click="closeDetailModal">✕</button>
-          </div>
-          <div class="detail-body">
-            <div class="detail-file-preview">
-              <span class="detail-label">Current File (v{{ viewingAsset.current_version }})</span>
-              <div v-if="isImage(viewingAsset.file_type)" class="file-preview-image">
-                <img :src="getPublicUrl(viewingAsset.file_path)" :alt="viewingAsset.asset_name" @click="openFileInNewTab(viewingAsset.file_path)" style="cursor:pointer" />
-              </div>
-              <div v-else class="file-preview-doc">
-                <span class="file-icon-large">{{ getFileIcon(viewingAsset.file_type) }}</span>
-                <div class="file-info-text">
-                  <a :href="getPublicUrl(viewingAsset.file_path)" target="_blank" class="file-link">{{ viewingAsset.file_name }}</a>
-                  <span class="file-meta">{{ formatFileSize(viewingAsset.file_size) }} · {{ viewingAsset.file_type }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="detail-grid">
-              <div class="detail-item">
-                <span class="detail-label">Status</span>
-                <span class="detail-value">
-                  <span class="status-badge-indicator" :class="getStatusClass(viewingAsset.status)">
-                    <span class="dot"></span>{{ viewingAsset.status }}
-                  </span>
-                </span>
-              </div>
-              <div class="detail-item">
-                <span class="detail-label">Project</span>
-                <span class="detail-value">{{ viewingAsset.project_name || 'N/A' }}</span>
-              </div>
-              <div class="detail-item">
-                <span class="detail-label">Uploaded By</span>
-                <span class="detail-value">{{ viewingAsset.author }}</span>
-              </div>
-              <div class="detail-item">
-                <span class="detail-label">Created</span>
-                <span class="detail-value">{{ viewingAsset.date }}</span>
-              </div>
-              <div v-if="viewingAsset.approved_by_name" class="detail-item">
-                <span class="detail-label">Approved By</span>
-                <span class="detail-value approved-by-value">✅ {{ viewingAsset.approved_by_name }}</span>
-              </div>
-              <div v-if="viewingAsset.approved_by" class="detail-item">
-                <span class="detail-label">Approved Date</span>
-                <span class="detail-value">{{ formatDate(viewingAsset.raw?.updated_at) }}</span>
-              </div>
-            </div>
-
-            <div class="detail-quick-actions">
-              <button class="btn-secondary" @click="openFileInNewTab(viewingAsset.file_path)">Open File</button>
-              <button class="btn-secondary" @click="openCommentModal(viewingAsset)">Add Comment</button>
-              <button v-if="viewingAsset.status !== 'Approved'" class="btn-primary-sm" @click="updateStatus(viewingAsset, 'Approved')">Approve</button>
-              <button v-if="viewingAsset.status !== 'Revision'" class="btn-secondary revise-btn-detail" @click="updateStatus(viewingAsset, 'Revision')" style="color: #b91c1c; border-color: #fee2e2; background-color: #fff5f5; font-weight: 600;">Request Revision</button>
-            </div>
-
-            <div class="detail-comments-section">
-              <span class="detail-label">Comments</span>
-              <div v-if="commentsLoading" class="comments-loading">Loading comments...</div>
-              <div v-else-if="assetComments.length === 0" class="comments-empty">No comments yet.</div>
-              <div v-else class="comments-list">
-                <div v-for="c in assetComments" :key="c.comment_id" class="comment-item">
-                  <div class="comment-header">
-                    <span class="comment-author">{{ c.author }}</span>
-                    <span class="comment-date">{{ formatDateTime(c.created_at) }}</span>
-                    <button v-if="authStore.user?.id === c.comment_by" class="comment-delete-btn" @click="deleteComment(c.comment_id)" title="Delete comment">✕</button>
+      <!-- VIEW 2: Modern High-Density Table / List View -->
+      <div v-else class="table-view-card">
+        <div class="table-scroll-wrapper">
+          <table class="assets-data-table">
+            <thead>
+              <tr>
+                <th>Asset & Preview</th>
+                <th>Project</th>
+                <th>Uploaded By</th>
+                <th>Version</th>
+                <th>File Size</th>
+                <th>Date</th>
+                <th>Status</th>
+                <th class="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="asset in filteredAssets"
+                :key="asset.asset_id"
+                class="table-row-clickable"
+                @click="goToAssetDetail(asset)"
+              >
+                <!-- Thumbnail & Asset Name -->
+                <td class="td-asset-main">
+                  <div class="tbl-asset-preview-block">
+                    <div class="tbl-thumb-wrap">
+                      <img
+                        v-if="asset.cover_url || isImage(asset.file_type)"
+                        :src="getPublicUrl(asset.cover_url || asset.file_path)"
+                        :alt="asset.asset_name"
+                        class="tbl-thumb-img"
+                      />
+                      <span v-else class="tbl-thumb-icon">{{ getFileIcon(asset.file_type) }}</span>
+                    </div>
+                    <div class="tbl-title-meta">
+                      <span class="tbl-asset-name">{{ asset.asset_name }}</span>
+                      <span class="tbl-file-name">{{ asset.file_name }}</span>
+                    </div>
                   </div>
-                  <div class="comment-text">{{ c.comment }}</div>
+                </td>
+
+                <!-- Project -->
+                <td>
+                  <span class="tbl-project-badge">{{ asset.project_name }}</span>
+                </td>
+
+                <!-- Author -->
+                <td>
+                  <div class="tbl-author-cell">
+                    <div class="author-avatar-sm">{{ getInitials(asset.author) }}</div>
+                    <span>{{ asset.author }}</span>
+                  </div>
+                </td>
+
+                <!-- Version -->
+                <td>
+                  <span class="version-chip">v{{ asset.current_version }}</span>
+                </td>
+
+                <!-- Size -->
+                <td class="td-size">{{ formatFileSize(asset.file_size) }}</td>
+
+                <!-- Date -->
+                <td class="td-date">{{ asset.date }}</td>
+
+                <!-- Status -->
+                <td>
+                  <span class="status-pill" :class="getStatusClass(asset.status)">
+                    <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(asset.status) }"></span>
+                    {{ asset.status }}
+                  </span>
+                </td>
+
+                <!-- Actions -->
+                <td class="text-right" @click.stop>
+                  <div class="tbl-actions-wrap">
+                    <button
+                      class="tbl-icon-btn approve-tbl-btn"
+                      :class="{ active: asset.status === 'Approved' }"
+                      title="Approve"
+                      @click="updateStatus(asset, 'Approved', $event)"
+                    >
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                    </button>
+                    <button
+                      class="tbl-icon-btn revise-tbl-btn"
+                      :class="{ active: asset.status === 'Revision' }"
+                      title="Request Revision"
+                      @click="updateStatus(asset, 'Revision', $event)"
+                    >
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M1 4v6h6M23 20v-6h-6"/>
+                        <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
+                      </svg>
+                    </button>
+                    <button
+                      class="tbl-icon-btn"
+                      title="Comment"
+                      @click="openCommentModal(asset, $event)"
+                    >
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                      </svg>
+                    </button>
+                    <button class="tbl-open-btn" @click="goToAssetDetail(asset)">
+                      <span>Inspect</span>
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <path d="M5 12h14M12 5l7 7-7 7"/>
+                      </svg>
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ====== COMMENT / FEEDBACK MODAL ====== -->
+      <Teleport to="body">
+        <Transition name="modal-fade">
+          <div v-if="showCommentModal && commentingAsset" class="modal-overlay" @click.self="showCommentModal = false">
+            <div class="modal-card">
+              <div class="modal-header">
+                <div class="header-icon-badge comment-badge-icon">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                  </svg>
+                </div>
+                <div class="header-titles">
+                  <h2 class="modal-title">Creative Lead Feedback</h2>
+                  <p class="modal-subtitle">Leave actionable feedback or direction for the design team.</p>
+                </div>
+                <button class="modal-close-btn" @click="showCommentModal = false">✕</button>
+              </div>
+
+              <div class="modal-body-form">
+                <div class="asset-target-banner">
+                  <span class="target-label">Asset:</span>
+                  <span class="target-name">{{ commentingAsset.asset_name }}</span>
+                  <span class="version-chip">v{{ commentingAsset.current_version }}</span>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label">Review Comment / Direction <span class="req">*</span></label>
+                  <textarea
+                    v-model="newComment"
+                    rows="4"
+                    placeholder="Specify design changes, color tweaks, typography adjustments, or general approval notes..."
+                    class="form-textarea"
+                    autofocus
+                  ></textarea>
+                </div>
+
+                <div class="modal-footer">
+                  <button type="button" class="btn-secondary" @click="showCommentModal = false">Cancel</button>
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    :disabled="commentLoading || !newComment.trim()"
+                    @click="submitComment"
+                  >
+                    <span v-if="commentLoading" class="spinner-sm"></span>
+                    <span v-else>Post Comment</span>
+                  </button>
                 </div>
               </div>
-              <button class="btn-add-comment" @click="openCommentModal(viewingAsset)">+ Add Comment</button>
             </div>
+          </div>
+        </Transition>
+      </Teleport>
 
-            <div class="version-history-section">
-              <span class="detail-label">Version History</span>
-              
-              <div v-if="viewingAsset.approved_by_name" class="approval-info-card">
-                <span class="approval-info-icon">✅</span>
-                <div class="approval-info-text">
-                  <span class="approval-info-label">Approved by <strong>{{ viewingAsset.approved_by_name }}</strong></span>
-                  <span v-if="viewingAsset.raw?.updated_at" class="approval-info-date">{{ formatDateTime(viewingAsset.raw.updated_at) }}</span>
+      <!-- ====== QUICK DETAIL / VERSION HISTORY MODAL ====== -->
+      <Teleport to="body">
+        <Transition name="modal-fade">
+          <div v-if="showDetailModal && viewingAsset" class="modal-overlay" @click.self="closeDetailModal">
+            <div class="modal-card detail-modal-card">
+              <div class="modal-header">
+                <div class="header-icon-badge">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M4 7.5L12 3L20 7.5V16.5L12 21L4 16.5V7.5Z"/>
+                    <path d="M12 21V12"/>
+                    <path d="M20 7.5L12 12L4 7.5"/>
+                  </svg>
                 </div>
+                <div class="header-titles">
+                  <h2 class="modal-title">{{ viewingAsset.asset_name }}</h2>
+                  <p class="modal-subtitle">Project: {{ viewingAsset.project_name }} · Version {{ viewingAsset.current_version }}</p>
+                </div>
+                <button class="modal-close-btn" @click="closeDetailModal">✕</button>
               </div>
 
-              <div v-if="versionsLoading" class="versions-loading">Loading versions...</div>
-              <div v-else-if="assetVersions.length === 0" class="versions-empty">No version history available.</div>
-              <div v-else class="version-list">
-                <div v-for="ver in assetVersions" :key="ver.version_id" class="version-item">
-                  <div class="version-number-badge">v{{ ver.version_number }}</div>
-                  <div class="version-details">
-                    <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">{{ ver.file_name }}</a>
-                    <div class="version-meta-row">
-                      <span>{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
-                      <span class="version-separator">·</span>
-                      <span>{{ ver.author }}</span>
-                      <span class="version-separator">·</span>
-                      <span>{{ formatDate(ver.created_at) }}</span>
+              <div class="detail-modal-body">
+                <!-- Left: Preview & Actions -->
+                <div class="detail-left-pane">
+                  <div class="detail-preview-frame">
+                    <img
+                      v-if="viewingAsset.cover_url || isImage(viewingAsset.file_type)"
+                      :src="getPublicUrl(viewingAsset.cover_url || viewingAsset.file_path)"
+                      :alt="viewingAsset.asset_name"
+                      class="detail-preview-img"
+                      @click="openFileInNewTab(viewingAsset.file_path)"
+                    />
+                    <div v-else class="detail-fallback-frame">
+                      <span class="detail-fallback-icon">{{ getFileIcon(viewingAsset.file_type) }}</span>
+                      <span class="detail-fallback-name">{{ viewingAsset.file_name }}</span>
+                    </div>
+                  </div>
+
+                  <!-- Quick Review Actions Bar inside Modal -->
+                  <div class="detail-action-bar">
+                    <button
+                      class="btn-detail-act btn-detail-approve"
+                      :class="{ active: viewingAsset.status === 'Approved' }"
+                      @click="updateStatus(viewingAsset, 'Approved')"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                      <span>{{ viewingAsset.status === 'Approved' ? 'Approved' : 'Approve Asset' }}</span>
+                    </button>
+                    <button
+                      class="btn-detail-act btn-detail-revise"
+                      :class="{ active: viewingAsset.status === 'Revision' }"
+                      @click="updateStatus(viewingAsset, 'Revision')"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M1 4v6h6M23 20v-6h-6"/>
+                        <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
+                      </svg>
+                      <span>Request Revision</span>
+                    </button>
+                    <button class="btn-detail-act btn-detail-open" @click="openFileInNewTab(viewingAsset.file_path)">
+                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                        <polyline points="15 3 21 3 21 9"/>
+                        <line x1="10" y1="14" x2="21" y2="3"/>
+                      </svg>
+                      <span>Open File</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Right: Metadata, Discussions, Versions -->
+                <div class="detail-right-pane">
+                  <!-- Metadata Grid -->
+                  <div class="detail-meta-grid">
+                    <div class="meta-item">
+                      <span class="meta-k">Status</span>
+                      <span class="status-pill" :class="getStatusClass(viewingAsset.status)">
+                        <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(viewingAsset.status) }"></span>
+                        {{ viewingAsset.status }}
+                      </span>
+                    </div>
+                    <div class="meta-item">
+                      <span class="meta-k">Uploaded By</span>
+                      <span class="meta-v">{{ viewingAsset.author }}</span>
+                    </div>
+                    <div class="meta-item">
+                      <span class="meta-k">File Size</span>
+                      <span class="meta-v">{{ formatFileSize(viewingAsset.file_size) }}</span>
+                    </div>
+                    <div class="meta-item">
+                      <span class="meta-k">Created</span>
+                      <span class="meta-v">{{ viewingAsset.date }}</span>
+                    </div>
+                  </div>
+
+                  <!-- Comments Feed -->
+                  <div class="detail-comments-box">
+                    <div class="box-sub-header">
+                      <span class="sub-header-title">Review Discussion ({{ assetComments.length }})</span>
+                    </div>
+
+                    <div v-if="commentsLoading" class="feed-state-text">Loading comments...</div>
+                    <div v-else-if="assetComments.length === 0" class="feed-state-text">No comments on this asset yet.</div>
+                    <div v-else class="comments-scroll-stack">
+                      <div v-for="c in assetComments" :key="c.comment_id" class="comment-bubble">
+                        <div class="bubble-header">
+                          <span class="bubble-author">{{ c.author }}</span>
+                          <span class="bubble-time">{{ formatDateTime(c.created_at) }}</span>
+                          <button
+                            v-if="authStore.user?.id === c.comment_by"
+                            class="bubble-del-btn"
+                            @click="deleteComment(c.comment_id)"
+                            title="Delete"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                        <p class="bubble-body">{{ c.comment }}</p>
+                      </div>
+                    </div>
+
+                    <!-- Quick inline comment composer -->
+                    <div class="inline-comment-composer">
+                      <input
+                        v-model="newComment"
+                        type="text"
+                        placeholder="Write a feedback note..."
+                        class="inline-input"
+                        @keyup.enter="submitComment"
+                      />
+                      <button
+                        class="inline-send-btn"
+                        :disabled="!newComment.trim() || commentLoading"
+                        @click="submitComment"
+                      >
+                        Send
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Versions Stack -->
+                  <div class="detail-versions-box">
+                    <div class="box-sub-header">
+                      <span class="sub-header-title">Version History</span>
+                    </div>
+                    <div v-if="versionsLoading" class="feed-state-text">Loading version records...</div>
+                    <div v-else-if="assetVersions.length === 0" class="feed-state-text">No previous versions.</div>
+                    <div v-else class="versions-list-stack">
+                      <div v-for="ver in assetVersions" :key="ver.version_id" class="version-row">
+                        <span class="version-badge-pill">v{{ ver.version_number }}</span>
+                        <div class="version-info">
+                          <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-link">
+                            {{ ver.file_name }}
+                          </a>
+                          <span class="version-submeta">
+                            {{ formatFileSize(ver.file_size) }} · {{ ver.author }} · {{ formatDate(ver.created_at) }}
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      </div>
+        </Transition>
+      </Teleport>
 
     </div>
   </DashboardLayout>
 </template>
 
 <style scoped>
-.creative-assets-workspace {
-  padding: 28px 36px;
+/* Main Container */
+.creative-assets-container {
+  padding: 32px 40px;
   background-color: #f8fafc;
   min-height: 100vh;
-  position: relative;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #0f172a;
 }
 
-.page-header {
+/* 1. Hero Header Card */
+.hero-header-card {
+  background: #ffffff;
+  border-radius: 18px;
+  padding: 28px 32px;
+  border: 1px solid #eef2f6;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02), 0 6px 16px rgba(15, 23, 42, 0.02);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 24px;
   margin-bottom: 24px;
 }
 
-.page-header-top {
-  margin-bottom: 20px;
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #eff6ff;
+  color: #0152cc;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  margin-bottom: 8px;
 }
 
-.page-title {
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: #0152cc;
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.25);
+  animation: pulseAnimation 2s infinite;
+}
+
+@keyframes pulseAnimation {
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.5); }
+  70% { transform: scale(1); box-shadow: 0 0 0 6px rgba(1, 82, 204, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(1, 82, 204, 0); }
+}
+
+.hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.hero-main-title {
   font-size: 26px;
   font-weight: 800;
   color: #0f172a;
-  margin: 0 0 4px;
-  letter-spacing: -0.03em;
-  line-height: 1.2;
-  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  margin: 0;
+  letter-spacing: -0.5px;
 }
 
-.page-subtitle {
-  font-size: 14px;
+.assets-count-chip {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.hero-subtitle {
+  font-size: 13.5px;
   color: #64748b;
-  margin: 0;
+  margin: 6px 0 0;
+  max-width: 620px;
   line-height: 1.5;
 }
 
-.page-toolbar {
+.hero-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.toolbar-left {
-  flex: 1;
-  min-width: 0;
-  max-width: 420px;
-}
-
-.search-box {
-  position: relative;
-  width: 100%;
-}
-
-.search-box-icon {
-  position: absolute;
-  left: 14px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: #94a3b8;
-  pointer-events: none;
-}
-
-.search-box-input {
-  width: 100%;
-  padding: 10px 14px 10px 42px;
-  border-radius: 10px;
-  border: 1px solid #e2e8f0;
-  background: #ffffff;
-  font-size: 13px;
-  font-family: inherit;
-  color: #0f172a;
-  outline: none;
-  box-sizing: border-box;
-  transition: all 0.2s ease;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-}
-
-.search-box-input::placeholder {
-  color: #94a3b8;
-}
-
-.search-box-input:focus {
-  border-color: #0152cc;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
-}
-
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-shrink: 0;
 }
 
-.filter-group {
+.hero-project-select-wrap {
+  position: relative;
   display: flex;
   align-items: center;
 }
 
-.filter-select-wrap {
-  position: relative;
+.select-icon {
+  position: absolute;
+  left: 12px;
+  color: #0152cc;
+  pointer-events: none;
 }
 
-.filter-select-icon {
+.hero-project-select {
+  padding: 10px 16px 10px 36px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 13px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+  transition: all 0.18s;
+  min-width: 200px;
+}
+
+.hero-project-select:focus {
+  border-color: #0152cc;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.1);
+}
+
+.btn-action-refresh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.btn-action-refresh:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+
+.btn-action-refresh.spinning svg {
+  animation: spin 0.6s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 2. Controls & Filter Bar */
+.controls-card {
+  background: #ffffff;
+  border: 1px solid #eef2f6;
+  border-radius: 16px;
+  padding: 14px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.015);
+}
+
+.controls-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  flex-wrap: wrap;
+}
+
+.search-field-wrapper {
+  position: relative;
+  width: 100%;
+  max-width: 320px;
+}
+
+.search-input-icon {
   position: absolute;
   left: 12px;
   top: 50%;
@@ -837,456 +1436,933 @@ onMounted(() => {
   pointer-events: none;
 }
 
-.filter-select-wrap select {
-  padding: 9px 32px 9px 36px;
+.search-input-element {
+  width: 100%;
+  padding: 9px 34px 9px 36px;
   border-radius: 10px;
   border: 1px solid #e2e8f0;
-  background: #ffffff;
+  background: #f8fafc;
+  color: #0f172a;
   font-size: 13px;
   font-family: inherit;
-  color: #334155;
-  cursor: pointer;
   outline: none;
-  min-width: 160px;
-  appearance: none;
-  -webkit-appearance: none;
-  transition: all 0.2s ease;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  box-sizing: border-box;
+  transition: all 0.18s ease;
 }
 
-.filter-select-wrap select:focus {
+.search-input-element:focus {
+  background: #ffffff;
   border-color: #0152cc;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.1);
 }
 
-.view-toggle {
-  display: flex;
-  background: #f1f5f9;
-  border-radius: 8px;
-  padding: 3px;
-  gap: 2px;
-}
-
-.toggle-btn {
-  background: transparent;
+.search-clear-btn {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
   border: none;
-  padding: 6px 9px;
-  border-radius: 6px;
   color: #94a3b8;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  transition: all 0.2s ease;
+  font-size: 12px;
+  padding: 2px;
 }
 
-.toggle-btn.active {
+.search-clear-btn:hover {
+  color: #ef4444;
+}
+
+.status-tab-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.status-tab-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.status-tab-btn:hover {
+  color: #0f172a;
+}
+
+.status-tab-btn.active {
+  background: #ffffff;
+  color: #0152cc;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.status-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.tab-count-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.12);
+  color: inherit;
+}
+
+.controls-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.type-select,
+.sort-select {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+
+.type-select:focus,
+.sort-select:focus {
+  border-color: #0152cc;
+}
+
+.sort-selector-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sort-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.view-mode-toggle {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 8px;
+}
+
+.view-mode-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.view-mode-btn:hover {
+  color: #0f172a;
+}
+
+.view-mode-btn.active {
   background: #ffffff;
   color: #0152cc;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
-.toggle-btn:hover:not(.active) {
+/* Active Filter Banner */
+.active-filter-banner {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 12px;
+  padding: 10px 18px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+  font-size: 13px;
+  color: #1e40af;
+}
+
+.btn-clear-all-filters {
+  background: none;
+  border: none;
+  color: #0152cc;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.btn-clear-all-filters:hover {
+  background: #dbeafe;
+}
+
+/* Skeletons & Empty State */
+.skeleton-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 20px;
+}
+
+.skeleton-asset-card {
+  background: #ffffff;
+  border: 1px solid #edf0f4;
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.skeleton-media-preview {
+  height: 180px;
+  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}
+
+.skeleton-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skeleton-line {
+  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: 4px;
+}
+
+.skeleton-title { width: 70%; height: 18px; }
+.skeleton-meta { width: 45%; height: 14px; }
+.skeleton-actions { width: 100%; height: 30px; }
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.empty-state-card {
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+  border-radius: 18px;
+  padding: 60px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.empty-icon-circle {
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  background: #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.empty-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: #1e293b;
+  margin: 0;
+}
+
+.empty-subtext {
+  font-size: 13.5px;
+  color: #64748b;
+  max-width: 420px;
+  margin: 0;
+}
+
+.btn-reset-filters {
+  padding: 9px 18px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0152cc;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-reset-filters:hover {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+/* 3. Grid View: Asset Cards */
+.assets-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 20px;
+}
+
+.asset-gallery-card {
+  background: #ffffff;
+  border: 1px solid #edf0f4;
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.015);
+  cursor: pointer;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  position: relative;
+}
+
+.asset-gallery-card:hover {
+  transform: translateY(-4px);
+  border-color: #cbd5e1;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.07);
+}
+
+.card-media-wrap {
+  position: relative;
+  width: 100%;
+  height: 180px;
+  background: #f1f5f9;
+  overflow: hidden;
+}
+
+.card-preview-media {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.3s ease;
+}
+
+.asset-gallery-card:hover .card-preview-media {
+  transform: scale(1.04);
+}
+
+.card-media-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+}
+
+.fallback-icon {
+  font-size: 38px;
+}
+
+.fallback-ext {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: 0.5px;
+}
+
+.card-top-badges {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  z-index: 2;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.status-pending { background: rgba(254, 243, 199, 0.92); color: #92400e; }
+.status-revision { background: rgba(254, 226, 226, 0.92); color: #991b1b; }
+.status-approved { background: rgba(209, 250, 229, 0.92); color: #065f46; }
+.status-draft { background: rgba(241, 245, 249, 0.92); color: #475569; }
+
+.version-chip {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  color: #ffffff;
+  backdrop-filter: blur(6px);
+}
+
+.card-media-hover-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  z-index: 3;
+}
+
+.asset-gallery-card:hover .card-media-hover-overlay {
+  opacity: 1;
+}
+
+.btn-inspect-overlay {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: none;
+  background: #ffffff;
+  color: #0152cc;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  transform: translateY(4px);
+  transition: all 0.2s;
+}
+
+.asset-gallery-card:hover .btn-inspect-overlay {
+  transform: translateY(0);
+}
+
+.btn-inspect-overlay:hover {
+  background: #0152cc;
+  color: #ffffff;
+}
+
+/* Card Body */
+.card-info-body {
+  padding: 14px 16px 10px;
+}
+
+.card-project-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #0152cc;
+  background: #eff6ff;
+  padding: 2px 8px;
+  border-radius: 5px;
+  margin-bottom: 8px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-asset-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0 0 8px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 0.15s;
+}
+
+.asset-gallery-card:hover .card-asset-title {
+  color: #0152cc;
+}
+
+.card-attribution-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
   color: #64748b;
 }
 
-.summary-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 24px;
-}
-
-.summary-card {
-  position: relative;
-  overflow: hidden;
-  background: #ffffff;
-  border: 1px solid #eef2f6;
-  border-radius: 14px;
-  padding: 20px 22px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-  transition: box-shadow 0.2s ease;
-}
-
-.summary-card:hover {
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
-}
-
-.summary-card::after {
-  content: '';
-  position: absolute;
-  inset: auto -24px -24px auto;
-  width: 88px;
-  height: 88px;
-  border-radius: 999px;
-  background: radial-gradient(circle, rgba(1, 82, 204, 0.1) 0%, rgba(1, 82, 204, 0) 68%);
-  pointer-events: none;
-}
-
-.summary-card.green::after {
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.12) 0%, rgba(16, 185, 129, 0) 68%);
-}
-
-.summary-card.amber::after {
-  background: radial-gradient(circle, rgba(245, 158, 11, 0.12) 0%, rgba(245, 158, 11, 0) 68%);
-}
-
-.summary-card-top {
+.author-chip {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: 6px;
+  min-width: 0;
 }
 
-.summary-icon-wrap {
+.author-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #e0e7ff;
+  color: #4338ca;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.author-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.file-size-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+/* Card Action Bar */
+.card-action-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px 12px;
+  border-top: 1px solid #f1f5f9;
+  background: #fafbfc;
+}
+
+.quick-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-review-act {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.approve-act {
+  color: #059669;
+}
+.approve-act:hover,
+.approve-act.active {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.revise-act {
+  color: #d97706;
+}
+.revise-act:hover,
+.revise-act.active {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.secondary-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.icon-action-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.icon-action-btn:hover {
+  background: #f1f5f9;
+  color: #0152cc;
+  border-color: #cbd5e1;
+}
+
+/* 4. List / Table View */
+.table-view-card {
+  background: #ffffff;
+  border: 1px solid #edf0f4;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.015);
+}
+
+.table-scroll-wrapper {
+  overflow-x: auto;
+}
+
+.assets-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+
+.assets-data-table th {
+  padding: 14px 18px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.assets-data-table td {
+  padding: 14px 18px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.table-row-clickable {
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.table-row-clickable:hover {
+  background-color: #f8fafc;
+}
+
+.tbl-asset-preview-block {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tbl-thumb-wrap {
   width: 44px;
   height: 44px;
-  border-radius: 12px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.summary-card.blue .summary-icon-wrap {
-  color: #0152cc;
-  background: #eff6ff;
-}
-
-.summary-card.green .summary-icon-wrap {
-  color: #10b981;
-  background: #ecfdf5;
-}
-
-.summary-card.amber .summary-icon-wrap {
-  color: #f59e0b;
-  background: #fffbeb;
-}
-
-.summary-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #f8fafc;
-  color: #64748b;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.summary-value {
-  font-size: 28px;
-  line-height: 1;
-  font-weight: 800;
-  color: #0f172a;
-  letter-spacing: -0.03em;
-  margin-bottom: 6px;
-}
-
-.summary-helper {
-  margin: 0;
-  font-size: 13px;
-  color: #94a3b8;
-}
-
-@media (max-width: 1100px) {
-  .summary-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 720px) {
-  .summary-row {
-    grid-template-columns: 1fr;
-  }
-}
-
-.loading-state {
-  text-align: center;
-  padding: 60px;
-  color: #64748b;
-}
-
-.empty-state {
-  text-align: center;
-  padding: 80px 20px;
-  color: #64748b;
-}
-.empty-icon {
-  font-size: 48px;
-  margin-bottom: 16px;
-}
-.empty-state h3 {
-  font-size: 18px;
-  color: #334155;
-  margin: 0 0 8px;
-}
-.empty-state p {
-  font-size: 14px;
-  margin: 0 0 20px;
-  color: #94a3b8;
-}
-
-.assets-display-structure.grid-format {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 20px;
-}
-
-@media (max-width: 1280px) {
-  .assets-display-structure.grid-format { grid-template-columns: repeat(3, 1fr); }
-}
-@media (max-width: 900px) {
-  .assets-display-structure.grid-format { grid-template-columns: repeat(2, 1fr); }
-}
-
-.asset-item-card {
-  background: #ffffff;
-  border: 1px solid #edf0f4;
-  border-radius: 12px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  transition: box-shadow 0.2s ease, transform 0.2s ease;
-}
-
-.asset-item-card:hover {
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
-  transform: translateY(-2px);
-}
-
-.preview-thumbnail-wrapper {
-  position: relative;
-  width: 100%;
-  height: 150px;
-  background-color: #f8fafc;
-  cursor: pointer;
-  overflow: hidden;
-}
-
-.thumbnail-img {
+.tbl-thumb-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.file-type-preview {
-  width: 100%;
-  height: 100%;
+.tbl-thumb-icon {
+  font-size: 18px;
+}
+
+.tbl-title-meta {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: #f1f5f9;
+  min-width: 0;
 }
 
-.file-type-icon-large {
-  font-size: 36px;
-  line-height: 1;
-}
-
-.file-type-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: #94a3b8;
-  margin-top: 6px;
-}
-
-.status-badge-indicator {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 20px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.status-badge-indicator.approved { background-color: #f0fdf4; color: #166534; }
-.status-badge-indicator.pending { background-color: #fffbeb; color: #92400e; }
-.status-badge-indicator.revision { background-color: #fef2f2; color: #991b1b; }
-
-.status-badge-indicator .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
-}
-.status-badge-indicator.approved .dot { background-color: #10b981; }
-.status-badge-indicator.pending .dot { background-color: #f59e0b; }
-.status-badge-indicator.revision .dot { background-color: #ef4444; }
-
-.asset-meta-details {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  flex-grow: 1;
-}
-
-.title-version-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.asset-title-text {
-  font-size: 14px;
+.tbl-asset-name {
   font-weight: 700;
   color: #0f172a;
-  margin: 0;
-  white-space: nowrap;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex: 1;
-  min-width: 0;
-  margin-right: 8px;
-}
-
-.version-tag {
-  font-size: 11px;
-  font-weight: 600;
-  color: #94a3b8;
-  justify-content: flex-start;
-  padding: 2px 6px;
-  border-radius: 4px;
   white-space: nowrap;
 }
 
-.attribution-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid #f8fafc;
-  padding-bottom: 10px;
+.tbl-file-name {
+  font-size: 11.5px;
+  color: #94a3b8;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.attr-block {
+.tbl-project-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #0152cc;
+  background: #eff6ff;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.tbl-author-cell {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  font-weight: 500;
+  color: #334155;
+  font-size: 12.5px;
+}
+
+.author-avatar-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #e0e7ff;
+  color: #4338ca;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.td-size,
+.td-date {
   font-size: 12px;
   color: #64748b;
 }
 
-.asset-footer-metrics {
-  margin-top: auto;
-  display: flex;
-  justify-content: space-between;
+.text-right {
+  text-align: right;
+}
+
+.tbl-actions-wrap {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
 }
 
-.footer-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.btn-history-link {
-  background: transparent;
-  border: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: #0152cc;
-  cursor: pointer;
-  padding: 0;
-}
-
-.file-size-indicator {
-  font-size: 11px;
-  color: #94a3b8;
-  font-weight: 500;
-}
-
-.quick-actions-row {
-  display: flex;
-  gap: 4px;
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid #f1f5f9;
-}
-
-.icon-btn-sm {
+.tbl-icon-btn {
   width: 28px;
   height: 28px;
   border-radius: 6px;
-  border: none;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  background: transparent;
-  color: #9ca3af;
   transition: all 0.15s;
 }
-.icon-btn-sm:hover { background: #f1f5f9; }
-.view-file-btn:hover { background: #f0fdf4; color: #22c55e; }
-.approve-btn:hover { background: #f0fdf4; color: #10b981; }
-.revise-btn:hover { background: #fef9c3; color: #854d0e; }
-.comment-btn-sm:hover { background: #eff6ff; color: #0152cc; }
+
+.tbl-icon-btn:hover {
+  background: #eff6ff;
+  color: #0152cc;
+  border-color: #bfdbfe;
+}
+
+.approve-tbl-btn:hover,
+.approve-tbl-btn.active {
+  background: #ecfdf5;
+  color: #059669;
+  border-color: #a7f3d0;
+}
+
+.revise-tbl-btn:hover,
+.revise-tbl-btn.active {
+  background: #fffbeb;
+  color: #d97706;
+  border-color: #fde68a;
+}
+
+.tbl-open-btn {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0152cc;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.tbl-open-btn:hover {
+  background: #0152cc;
+  color: #ffffff;
+  border-color: #0152cc;
+}
+
+/* Modals */
+.modal-fade-enter-active,
+.modal-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.modal-fade-enter-from,
+.modal-fade-leave-to {
+  opacity: 0;
+  transform: scale(0.98);
+}
 
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.4);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.6);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 1200;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  padding: 24px 16px;
+  overflow-y: auto;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .modal-card {
-  background: white;
-  border-radius: 14px;
-  width: 520px;
-  max-width: 90vw;
-  max-height: 85vh;
-  overflow-y: auto;
-  box-shadow: 0 25px 50px rgba(0,0,0,0.15);
-  animation: slideUp 0.25s ease;
+  background: #ffffff;
+  border-radius: 20px;
+  width: 100%;
+  max-width: 580px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
 }
-@keyframes slideUp {
-  from { opacity: 0; transform: translateY(20px); }
-  to { opacity: 1; transform: translateY(0); }
+
+.detail-modal-card {
+  max-width: 960px;
+  max-height: 88vh;
 }
-.detail-card { width: 620px; }
-.comment-card { width: 480px; }
 
 .modal-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 20px 24px;
-  border-bottom: 1px solid #f1f5f9;
+  gap: 16px;
+  padding: 20px 26px;
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  border-bottom: 1px solid #eef2f6;
 }
-.modal-header h2 { font-size: 16px; font-weight: 700; color: #0f172a; margin: 0; }
-.modal-close {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  border: none;
-  background: #f3f4f6;
-  color: #6b7280;
-  cursor: pointer;
-  font-size: 14px;
+
+.header-icon-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #0152cc;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
-.modal-close:hover { background: #e5e7eb; }
+
+.comment-badge-icon {
+  background: #fef3c7;
+  color: #d97706;
+}
+
+.header-titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.modal-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0;
+}
+
+.modal-subtitle {
+  font-size: 12px;
+  color: #64748b;
+  margin: 2px 0 0;
+}
+
+.modal-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.modal-close-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
 
 .modal-body-form {
-  padding: 24px;
+  padding: 22px 26px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.asset-target-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+
+.target-label {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.target-name {
+  font-weight: 700;
+  color: #0f172a;
+  flex: 1;
 }
 
 .form-group {
@@ -1294,353 +2370,432 @@ onMounted(() => {
   flex-direction: column;
   gap: 6px;
 }
-.form-group label {
+
+.form-label {
   font-size: 12px;
   font-weight: 600;
-  color: #475569;
+  color: #334155;
 }
-.req { color: #ef4444; }
 
-.form-group input, .form-group select, .form-group textarea {
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 8px 12px;
-  font-size: 13px;
-  outline: none;
-  font-family: inherit;
+.req {
+  color: #ef4444;
+}
+
+.form-textarea {
   width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #fcfdfe;
+  font-size: 13.5px;
+  font-family: inherit;
+  outline: none;
+  resize: vertical;
+  min-height: 90px;
   box-sizing: border-box;
 }
-.form-group input:focus, .form-group select:focus, .form-group textarea:focus {
+
+.form-textarea:focus {
   border-color: #0152cc;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.1);
 }
 
-.comment-textarea {
-  resize: vertical;
-  min-height: 80px;
-}
-
-.comment-asset-info {
-  font-size: 13px;
-  color: #334155;
-  padding: 6px 0;
-  font-weight: 500;
-}
-
-.modal-actions {
+.modal-footer {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f5f9;
 }
-.btn-cancel {
-  padding: 8px 16px;
-  border-radius: 6px;
+
+.btn-secondary {
+  padding: 9px 18px;
+  border-radius: 8px;
   border: 1px solid #e2e8f0;
-  background: white;
-  font-size: 12px;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12.5px;
   font-weight: 600;
-  color: #64748b;
   cursor: pointer;
+  transition: all 0.15s;
 }
+
+.btn-secondary:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
 .btn-primary {
-  padding: 8px 16px;
-  border-radius: 6px;
+  padding: 9px 20px;
+  border-radius: 8px;
   border: none;
   background: #0152cc;
-  font-size: 12px;
-  font-weight: 600;
-  color: white;
-  cursor: pointer;
-}
-.btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
-.btn-primary-sm {
-  padding: 6px 12px;
-  border-radius: 6px;
-  border: none;
-  background: #10b981;
-  font-size: 12px;
-  font-weight: 600;
-  color: white;
-  cursor: pointer;
-}
-.btn-secondary {
-  padding: 8px 16px;
-  border-radius: 6px;
-  border: 1px solid #e2e8f0;
-  background: white;
-  font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-  cursor: pointer;
-}
-
-.detail-body { padding: 24px; }
-
-.detail-file-preview {
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.detail-file-preview .detail-label {
-  margin-bottom: 8px;
-  display: block;
-}
-
-.file-preview-image img {
-  width: 100%;
-  max-height: 300px;
-  object-fit: cover;
-  border-radius: 8px;
-}
-.file-preview-doc {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 16px;
-  background: #f8fafc;
-  border-radius: 8px;
-}
-.file-icon-large {
-  font-size: 28px;
-}
-.file-info-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
-}
-.file-link {
-  font-size: 14px;
-  color: #0152cc;
-  font-weight: 600;
-  text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.file-link:hover { text-decoration: underline; }
-.file-meta {
-  font-size: 12px;
-  color: #94a3b8;
-}
-
-.detail-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.detail-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.detail-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: #9ca3af;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-.detail-value {
-  font-size: 14px;
-  color: #334155;
-  margin: 0;
-}
-.approved-by-value {
-  color: #166534;
-  font-weight: 600;
-}
-
-.detail-quick-actions {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-  flex-wrap: wrap;
-}
-
-.detail-comments-section {
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.detail-comments-section .detail-label {
-  margin-bottom: 12px;
-  display: block;
-}
-
-.comments-loading, .comments-empty {
-  font-size: 13px;
-  color: #94a3b8;
-  padding: 16px;
-  text-align: center;
-}
-
-.comments-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.comment-item {
-  padding: 12px;
-  background: #f8fafc;
-  border-radius: 8px;
-  border-left: 3px solid #0152cc;
-}
-.comment-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.comment-author {
-  font-size: 12px;
+  color: #ffffff;
+  font-size: 12.5px;
   font-weight: 700;
-  color: #334155;
-}
-.comment-date {
-  font-size: 11px;
-  color: #94a3b8;
-}
-.comment-delete-btn {
-  margin-left: auto;
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  border: none;
-  background: transparent;
-  color: #9ca3af;
   cursor: pointer;
-  font-size: 11px;
+  transition: all 0.15s;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #0143a8;
+}
+
+.btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.spinner-sm {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
+/* Detail Modal 2-Pane Body */
+.detail-modal-body {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  gap: 20px;
+  padding: 22px 26px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.detail-left-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.detail-preview-frame {
+  width: 100%;
+  min-height: 280px;
+  max-height: 380px;
+  background: #0f172a;
+  border-radius: 12px;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.comment-delete-btn:hover {
-  background: #fef2f2;
-  color: #ef4444;
-}
-.comment-text {
-  font-size: 13px;
-  color: #475569;
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
 
-.btn-add-comment {
-  background: transparent;
-  border: 1px dashed #cbd5e1;
-  border-radius: 6px;
-  padding: 8px 16px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #0152cc;
-  cursor: pointer;
+.detail-preview-img {
   width: 100%;
-  transition: all 0.15s;
-}
-.btn-add-comment:hover {
-  border-color: #0152cc;
-  background: #eff6ff;
-}
-
-.version-history-section {
-  margin-top: 0;
-}
-.version-history-section .detail-label {
-  margin-bottom: 12px;
-  display: block;
+  height: 100%;
+  max-height: 380px;
+  object-fit: contain;
+  cursor: zoom-in;
 }
 
-.approval-info-card {
+.detail-fallback-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: #ffffff;
+}
+
+.detail-fallback-icon {
+  font-size: 54px;
+}
+
+.detail-fallback-name {
+  font-size: 13px;
+  color: #cbd5e1;
+}
+
+.detail-action-bar {
+  display: flex;
+  gap: 10px;
+}
+
+.btn-detail-act {
+  flex: 1;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  border-radius: 8px;
-  margin-bottom: 12px;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
 }
-.approval-info-icon {
-  font-size: 18px;
+
+.btn-detail-approve {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
 }
-.approval-info-text {
+.btn-detail-approve:hover,
+.btn-detail-approve.active {
+  background: #10b981;
+  color: #ffffff;
+  border-color: #10b981;
+}
+
+.btn-detail-revise {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.btn-detail-revise:hover,
+.btn-detail-revise.active {
+  background: #f59e0b;
+  color: #ffffff;
+  border-color: #f59e0b;
+}
+
+.btn-detail-open {
+  background: #ffffff;
+  color: #475569;
+}
+.btn-detail-open:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.detail-right-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.detail-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 14px;
+  background: #f8fafc;
+  border-radius: 12px;
+}
+
+.meta-item {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-.approval-info-label {
-  font-size: 13px;
-  color: #166534;
-}
-.approval-info-date {
-  font-size: 11px;
-  color: #6b7280;
+
+.meta-k {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
 }
 
-.versions-loading, .versions-empty {
-  font-size: 13px;
+.meta-v {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.detail-comments-box,
+.detail-versions-box {
+  background: #ffffff;
+  border: 1px solid #edf0f4;
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.box-sub-header {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.feed-state-text {
+  font-size: 12px;
   color: #94a3b8;
-  padding: 20px;
+  padding: 10px 0;
   text-align: center;
 }
 
-.version-list {
+.comments-scroll-stack {
+  max-height: 160px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.version-item {
-  display: flex;
-  gap: 12px;
-  padding: 12px;
+
+.comment-bubble {
   background: #f8fafc;
   border-radius: 8px;
-  align-items: flex-start;
+  padding: 8px 12px;
+  font-size: 12px;
 }
-.version-number-badge {
-  background: #0152cc;
-  color: white;
-  font-size: 11px;
+
+.bubble-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.bubble-author {
   font-weight: 700;
-  padding: 4px 8px;
-  border-radius: 4px;
-  white-space: nowrap;
-  min-width: fit-content;
+  color: #0f172a;
 }
-.version-details {
+
+.bubble-time {
+  font-size: 10.5px;
+  color: #94a3b8;
+  margin-left: auto;
+}
+
+.bubble-del-btn {
+  background: none;
+  border: none;
+  color: #ef4444;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.bubble-body {
+  margin: 0;
+  color: #334155;
+  line-height: 1.4;
+}
+
+.inline-comment-composer {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.inline-input {
   flex: 1;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.inline-input:focus {
+  border-color: #0152cc;
+}
+
+.inline-send-btn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: none;
+  background: #0152cc;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.inline-send-btn:disabled {
+  opacity: 0.6;
+}
+
+.versions-list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.version-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  background: #f8fafc;
+  border-radius: 6px;
+}
+
+.version-badge-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  background: #e2e8f0;
+  color: #334155;
+  border-radius: 4px;
+}
+
+.version-info {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
-.version-file-name {
-  font-size: 13px;
+
+.version-link {
+  font-size: 12px;
   font-weight: 600;
   color: #0152cc;
   text-decoration: none;
-  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.version-file-name:hover { text-decoration: underline; }
-.version-meta-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: #94a3b8;
-  margin-top: 4px;
-  flex-wrap: wrap;
+
+.version-link:hover {
+  text-decoration: underline;
 }
-.version-separator {
-  color: #d1d5db;
+
+.version-submeta {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+/* Responsive */
+@media (max-width: 1440px) {
+  .assets-gallery-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@media (max-width: 1100px) {
+  .assets-gallery-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .detail-modal-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .creative-assets-container {
+    padding: 20px 16px;
+  }
+  .assets-gallery-grid {
+    grid-template-columns: 1fr;
+  }
+  .hero-header-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .hero-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .controls-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .controls-left, .controls-right {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .search-field-wrapper {
+    max-width: 100%;
+  }
 }
 </style>
