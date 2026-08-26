@@ -379,8 +379,18 @@ function getStatusClassFromAssets(status) {
   return map[status] || 'planning'
 }
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets) {
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
   if (!assets || assets.length === 0) return { label: 'Pending', class: 'planning' }
   
   const statuses = assets.map(a => a.status)
@@ -388,7 +398,8 @@ function getDerivedProjectStatusFromAssets(assets) {
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (allApproved) return { label: 'Completed', class: 'completed' }
+  if (existingStatus === 'Completed') return { label: 'Completed', class: 'completed' }
+  if (allApproved) return { label: 'Approved', class: 'completed' }
   if (anyRevision) return { label: 'In Progress', class: 'progress' }
   if (anyPending) return { label: 'In Progress', class: 'progress' }
   return { label: 'Pending', class: 'planning' }
@@ -396,7 +407,7 @@ function getDerivedProjectStatusFromAssets(assets) {
 
 const derivedProjectStatus = computed(() => {
   if (!viewingProject.value || !projectAssets.value) return { label: 'Planning', class: 'planning' }
-  return getDerivedProjectStatusFromAssets(projectAssets.value)
+  return getDerivedProjectStatusFromAssets(projectAssets.value, viewingProject.value.status)
 })
 
 // Sync project status in the database based on assets
@@ -409,13 +420,19 @@ async function syncProjectStatusFromAssets(projectId) {
       .eq('project_id', projectId)
     if (error) throw error
     
-    const derived = getDerivedProjectStatusFromAssets(assets || [])
+    const { data: curProj } = await supabase
+      .from('projects')
+      .select('status, completed_date')
+      .eq('project_id', projectId)
+      .single()
+
+    const derived = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
     
     // Build update payload
     const updatePayload = { status: derived.label }
     
     // If status is becoming "Completed", set the completed_date
-    if (derived.label === 'Completed') {
+    if (derived.label === 'Completed' && !curProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
     }
     
@@ -896,7 +913,7 @@ onMounted(() => {
                     <span class="asset-item-name">{{ asset.asset_name }}</span>
                     <span class="asset-item-meta">{{ asset.file_name }} · {{ asset.author }}</span>
                   </div>
-                  <span class="asset-item-status pill-badge-status" :class="getStatusClassFromAssets(asset.status)">{{ asset.status }}</span>
+                  <span class="asset-item-status pill-badge-status" :class="getStatusClassFromAssets(asset.status)">{{ formatAssetStatusLabel(asset.status) }}</span>
                 </div>
               </div>
             </div>

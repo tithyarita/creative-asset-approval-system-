@@ -38,8 +38,8 @@ const statusTabs = computed(() => {
   return [
     { label: 'All Projects', value: 'All', count: all.length },
     { label: 'In Progress', value: 'In Progress', count: all.filter((p) => p.status === 'In Progress').length },
-    { label: 'Review Required', value: 'Review Required', count: all.filter((p) => p.status === 'Review Required').length },
-    { label: 'Planning', value: 'Planning', count: all.filter((p) => p.status === 'Planning').length },
+    { label: 'Ready for Client', value: 'Approved', count: all.filter((p) => p.status === 'Approved').length },
+    { label: 'Planning', value: 'Planning', count: all.filter((p) => p.status === 'Planning' || p.status === 'Pending').length },
     { label: 'Completed', value: 'Completed', count: all.filter((p) => p.status === 'Completed').length },
   ]
 })
@@ -50,7 +50,11 @@ const filteredProjects = computed(() => {
 
   // 1. Status Tab filter
   if (selectedStatusFilter.value !== 'All') {
-    list = list.filter((p) => p.status === selectedStatusFilter.value)
+    if (selectedStatusFilter.value === 'Planning') {
+      list = list.filter((p) => p.status === 'Planning' || p.status === 'Pending')
+    } else {
+      list = list.filter((p) => p.status === selectedStatusFilter.value)
+    }
   }
 
   // 2. Search Query
@@ -101,14 +105,14 @@ const kanbanColumns = computed(() => {
   const groups = [
     { key: 'Planning', label: 'Planning & Specs', color: '#64748b', bg: '#f8fafc' },
     { key: 'In Progress', label: 'In Production', color: '#0152cc', bg: '#eff6ff' },
-    { key: 'Review Required', label: 'Lead & Client Review', color: '#d97706', bg: '#fffbeb' },
+    { key: 'Approved', label: 'Lead Approved (Client Review)', color: '#d97706', bg: '#fffbeb' },
     { key: 'Completed', label: 'Completed & Delivered', color: '#10b981', bg: '#f0fdf4' },
   ]
 
   return groups.map((col) => {
     let items = (creativeStore.projects || []).filter((p) => {
-      if (col.key === 'Review Required') {
-        return p.status === 'Review Required' || p.status === 'Urgent Attention'
+      if (col.key === 'Planning') {
+        return p.status === 'Planning' || p.status === 'Pending'
       }
       return p.status === col.key
     })

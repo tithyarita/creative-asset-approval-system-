@@ -6,6 +6,7 @@ import ServiceSidebarNav from './ServiceSidebarNav.vue'
 import DesignerSidebarNav from './DesignerSidebarNav.vue'
 import TopNav from './TopNav.vue'
 import CommandBar from './CommandBar.vue'
+import GlobalScratchpadDrawer from './common/GlobalScratchpadDrawer.vue'
 
 const route = useRoute()
 const isDesignerRoute = route.path.toLowerCase().startsWith('/designer')
@@ -26,6 +27,7 @@ const isServiceRoute = route.path.toLowerCase().startsWith('/service')
       </div>
     </main>
     <CommandBar />
+    <GlobalScratchpadDrawer />
   </div>
 </template>
 

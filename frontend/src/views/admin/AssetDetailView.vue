@@ -109,8 +109,18 @@ function goBack() {
   router.push({ name: 'admin-assets' })
 }
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets) {
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
   if (!assets || assets.length === 0) return 'Planning'
   
   const statuses = assets.map(a => a.status)
@@ -118,7 +128,8 @@ function getDerivedProjectStatusFromAssets(assets) {
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (allApproved) return 'Completed'
+  if (existingStatus === 'Completed') return 'Completed'
+  if (allApproved) return 'Approved'
   if (anyRevision) return 'In Progress'
   if (anyPending) return 'In Progress'
   return 'Planning'
@@ -134,11 +145,21 @@ async function syncProjectStatus(projectId) {
       .eq('project_id', projectId)
     if (error) throw error
     
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [])
+    const { data: curProj } = await supabase
+      .from('projects')
+      .select('status, completed_date')
+      .eq('project_id', projectId)
+      .single()
+
+    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
+    const updatePayload = { status: derivedStatus }
+    if (derivedStatus === 'Completed' && !curProj?.completed_date) {
+      updatePayload.completed_date = new Date().toISOString()
+    }
     
     await supabase
       .from('projects')
-      .update({ status: derivedStatus })
+      .update(updatePayload)
       .eq('project_id', projectId)
   } catch (err) {
     console.error('syncProjectStatus error', err)
@@ -511,7 +532,7 @@ onMounted(() => {
                   <span class="detail-label">Status</span>
                   <span class="detail-value">
                     <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
-                      <span class="dot"></span>{{ asset.status }}
+                      <span class="dot"></span>{{ formatAssetStatusLabel(asset.status) }}
                     </span>
                   </span>
                 </div>

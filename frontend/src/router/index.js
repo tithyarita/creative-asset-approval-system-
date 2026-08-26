@@ -86,6 +86,12 @@ const adminRoutes = [
     meta: { requiresAuth: true, role: 'Admin Group' },
   },
   {
+    path: '/admin/notes',
+    name: 'admin-notes',
+    component: () => import('../views/creativelead/CreativeNotesView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
     path: '/admin/settings',
     name: 'admin-settings',
     component: () => import('../views/admin/SettingsView.vue'),
@@ -134,6 +140,12 @@ const creativeLeadRoutes = [
     meta: { requiresAuth: true, role: 'Creative Lead Group' },
   },
   {
+    path: '/creativelead/notes',
+    name: 'creativelead-notes',
+    component: () => import('../views/creativelead/CreativeNotesView.vue'),
+    meta: { requiresAuth: true, role: 'Creative Lead Group' },
+  },
+  {
     path: '/creativelead/settings',
     name: 'creativelead-settings',
     component: () => import('../views/creativelead/CreativeLeadSettingsView.vue'),
@@ -151,13 +163,13 @@ const designerRoutes = [
     component: () => import('../views/designer/DesignerDashboardView.vue'),
     meta: { requiresAuth: true, role: 'Designer Group' },
   },
-    {
+  {
     path: '/designer/projects',
     name: 'designer-projects',
     component: () => import('../views/designer/DesignerProjectView.vue'),
     meta: { requiresAuth: true, role: 'Designer Group' },
   },
-      {
+  {
     path: '/designer/assets',
     name: 'designer-assets',
     component: () => import('../views/designer/DesignerCreativeView.vue'),
@@ -167,6 +179,12 @@ const designerRoutes = [
     path: '/designer/assets/:assetId',
     name: 'designer-asset-detail',
     component: () => import('../views/designer/DesignerAssetsDetailView.vue'),
+    meta: { requiresAuth: true, role: 'Designer Group' },
+  },
+  {
+    path: '/designer/notes',
+    name: 'designer-notes',
+    component: () => import('../views/creativelead/CreativeNotesView.vue'),
     meta: { requiresAuth: true, role: 'Designer Group' },
   },
   {
@@ -191,6 +209,12 @@ const profileRoutes = [
     path: '/notifications',
     name: 'notifications',
     component: () => import('../views/NotificationsView.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/notes',
+    name: 'personal-notes',
+    component: () => import('../views/creativelead/CreativeNotesView.vue'),
     meta: { requiresAuth: true },
   },
 ]
@@ -221,6 +245,12 @@ const serviceRoutes = [
     path: '/service/assets/:assetId',
     name: 'service-asset-detail',
     component: () => import('../views/service/AssetDetailServiceView.vue'),
+    meta: { requiresAuth: true, role: 'Account Service Group' },
+  },
+  {
+    path: '/service/notes',
+    name: 'service-notes',
+    component: () => import('../views/creativelead/CreativeNotesView.vue'),
     meta: { requiresAuth: true, role: 'Account Service Group' },
   },
 ]

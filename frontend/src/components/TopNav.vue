@@ -60,10 +60,10 @@ async function loadProfile() {
 		.from('users')
 		.select('name, role, avatar_url')
 		.eq('user_id', auth.user.id)
-		.single()
+		.maybeSingle()
 
 	if (error) {
-		console.warn('TopNav profile load failed:', error.message || error)
+		console.warn('TopNav profile load notice:', error.message || error)
 		profile.value = null
 		return
 	}

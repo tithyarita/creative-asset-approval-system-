@@ -5,6 +5,7 @@ import CreativeLeadSidebarNav from '../../components/CreativeLeadSidebarNav.vue'
 import TopNav from '../../components/TopNav.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested } from '../../services/telegramService'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
 import VersionComparer from '../../components/VersionComparer.vue'
 
@@ -115,8 +116,18 @@ function goBack() {
   router.push({ name: 'creativelead-assets' })
 }
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets) {
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
   if (!assets || assets.length === 0) return 'Planning'
   
   const statuses = assets.map(a => a.status)
@@ -124,7 +135,8 @@ function getDerivedProjectStatusFromAssets(assets) {
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (allApproved) return 'Completed'
+  if (existingStatus === 'Completed') return 'Completed'
+  if (allApproved) return 'Approved'
   if (anyRevision) return 'In Progress'
   if (anyPending) return 'In Progress'
   return 'Planning'
@@ -140,11 +152,21 @@ async function syncProjectStatus(projectId) {
       .eq('project_id', projectId)
     if (error) throw error
     
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [])
+    const { data: curProj } = await supabase
+      .from('projects')
+      .select('status, completed_date')
+      .eq('project_id', projectId)
+      .single()
+
+    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
+    const updatePayload = { status: derivedStatus }
+    if (derivedStatus === 'Completed' && !curProj?.completed_date) {
+      updatePayload.completed_date = new Date().toISOString()
+    }
     
     await supabase
       .from('projects')
-      .update({ status: derivedStatus })
+      .update(updatePayload)
       .eq('project_id', projectId)
   } catch (err) {
     console.error('syncProjectStatus error', err)
@@ -260,6 +282,24 @@ async function updateStatus(newStatus) {
       .eq('asset_id', asset.value.asset_id)
     if (error) throw error
     
+    if (newStatus === 'Approved') {
+      notifyTelegramAssetApproved({
+        assetId: asset.value.asset_id,
+        assetName: asset.value.asset_name,
+        projectId: asset.value.project_id,
+        approverId: userId,
+        approverName: authStore.userName || authStore.user?.email,
+      }).catch(e => console.warn('Telegram approval notification error:', e))
+    } else if (newStatus === 'Revision') {
+      notifyTelegramRevisionRequested({
+        assetId: asset.value.asset_id,
+        assetName: asset.value.asset_name,
+        projectId: asset.value.project_id,
+        requesterId: userId,
+        requesterName: authStore.userName || authStore.user?.email,
+      }).catch(e => console.warn('Telegram revision notification error:', e))
+    }
+
     // Sync project status based on all assets
     await syncProjectStatus(asset.value.project_id)
     
@@ -563,7 +603,7 @@ onMounted(() => {
                       <span class="detail-label">Status</span>
                       <span class="detail-value">
                         <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
-                          <span class="dot"></span>{{ asset.status }}
+                          <span class="dot"></span>{{ formatAssetStatusLabel(asset.status) }}
                         </span>
                       </span>
                     </div>

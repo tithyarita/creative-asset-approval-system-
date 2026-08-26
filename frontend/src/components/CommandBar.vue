@@ -21,6 +21,7 @@ const staticPages = [
   { label: 'Go to Dashboard', description: 'View system widgets and stats', route: '/admin/dashboard', icon: 'dashboard', roles: ['Admin', 'Creative Lead', 'Designer', 'Account Service', 'Service'] },
   { label: 'Go to Projects', description: 'Manage and review creative projects', route: '/admin/projects', icon: 'projects', roles: ['Admin', 'Creative Lead', 'Designer', 'Account Service', 'Service'] },
   { label: 'Go to Creative Assets', description: 'Browse and approve creative assets', route: '/admin/assets', icon: 'assets', roles: ['Admin', 'Creative Lead', 'Designer', 'Account Service', 'Service'] },
+  { label: 'Go to Personal Notes', description: 'Open personal Kanban scratchpad and sticky wall', route: '/notes', icon: 'notes', roles: ['Admin', 'Creative Lead', 'Designer', 'Account Service', 'Service'] },
   { label: 'Go to User Management', description: 'Manage users, roles, and profiles', route: '/admin/users', icon: 'users', roles: ['Admin'] },
   { label: 'Go to Audit Logs', description: 'View database operations audit trail', route: '/admin/audit-logs', icon: 'audit', roles: ['Admin'] },
   { label: 'Go to Settings', description: 'Configure workspace settings and webhooks', route: '/admin/settings', icon: 'settings', roles: ['Admin'] },
@@ -38,6 +39,7 @@ const icons = {
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="2" fill="none"/><rect x="14" y="3" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="2" fill="none"/><rect x="14" y="14" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="2" fill="none"/><rect x="3" y="14" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="2" fill="none"/>',
   projects: '<path d="M22 19C22 20.1 21.1 21 20 21H4C2.9 21 2 20.1 2 19V5C2 3.9 2.9 3 4 3H9L11 5H20C21.1 5 22 5.9 22 7V19Z" stroke="currentColor" stroke-width="2" fill="none"/>',
   assets: '<circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2" fill="none"/><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="2" fill="none"/>',
+  notes: '<rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><line x1="7" y1="8" x2="17" y2="8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="7" y1="12" x2="17" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="7" y1="16" x2="13" y2="16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   users: '<path d="M17 21V19C17 17.9 16.1 17 15 17H5C3.9 17 3 17.9 3 19V21" stroke="currentColor" stroke-width="2" fill="none"/><circle cx="9" cy="7" r="4" stroke="currentColor" stroke-width="2" fill="none"/>',
   audit: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="2" fill="none"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" stroke="currentColor" stroke-width="2" fill="none"/>',
   settings: '<circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2" fill="none"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="currentColor" stroke-width="2" fill="none"/>',
@@ -141,7 +143,17 @@ const allResults = computed(() => {
   
   // 1. Pages
   filteredPages.value.forEach(p => {
-    list.push({ type: 'page', ...p })
+    let resolvedRoute = p.route
+    if (p.label === 'Go to Dashboard') {
+      resolvedRoute = userRole.value === 'Creative Lead' ? '/creativelead/dashboard' : (userRole.value === 'Designer' ? '/designer/dashboard' : (userRole.value === 'Account Service' || userRole.value === 'Service' ? '/service/dashboard' : '/admin/dashboard'))
+    } else if (p.label === 'Go to Projects') {
+      resolvedRoute = userRole.value === 'Creative Lead' ? '/creativelead/projects' : (userRole.value === 'Designer' ? '/designer/projects' : (userRole.value === 'Account Service' || userRole.value === 'Service' ? '/service/approval-projects' : '/admin/projects'))
+    } else if (p.label === 'Go to Creative Assets') {
+      resolvedRoute = userRole.value === 'Creative Lead' ? '/creativelead/assets' : (userRole.value === 'Designer' ? '/designer/assets' : (userRole.value === 'Account Service' || userRole.value === 'Service' ? '/service/approval-projects' : '/admin/assets'))
+    } else if (p.label === 'Go to Personal Notes') {
+      resolvedRoute = userRole.value === 'Creative Lead' ? '/creativelead/notes' : (userRole.value === 'Designer' ? '/designer/notes' : (userRole.value === 'Account Service' || userRole.value === 'Service' ? '/service/notes' : '/admin/notes'))
+    }
+    list.push({ type: 'page', ...p, route: resolvedRoute })
   })
 
   // 2. Actions

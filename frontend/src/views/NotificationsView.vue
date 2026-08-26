@@ -154,18 +154,12 @@ const cleanNotice = ref(null)
 async function runAutoRetentionCleanup() {
   try {
     const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
-    
-    // 1. Try Supabase RPC cleanup_old_notifications if defined
-    const { error: rpcError } = await supabase.rpc('cleanup_old_notifications', { days_retention: 14 })
-    if (rpcError) {
-      // 2. Direct fallback delete
-      await supabase
-        .from('notifications')
-        .delete()
-        .lt('created_at', twoWeeksAgo)
-    }
+    await supabase
+      .from('notifications')
+      .delete()
+      .lt('created_at', twoWeeksAgo)
   } catch (err) {
-    console.warn('Auto-cleanup notifications notice:', err)
+    // Silently ignore if table is locked or clean
   }
 }
 

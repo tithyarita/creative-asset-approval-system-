@@ -5,6 +5,7 @@ import DesignerSidebarNav from '../../components/DesignerSidebarNav.vue'
 import TopNav from '../../components/TopNav.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { notifyTelegramAssetUploaded } from '../../services/telegramService'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
 import VersionComparer from '../../components/VersionComparer.vue'
 
@@ -115,8 +116,18 @@ function goBack() {
   router.push({ name: 'designer-assets' })
 }
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets) {
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
   if (!assets || assets.length === 0) return 'Planning'
   
   const statuses = assets.map(a => a.status)
@@ -124,7 +135,8 @@ function getDerivedProjectStatusFromAssets(assets) {
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (allApproved) return 'Completed'
+  if (existingStatus === 'Completed') return 'Completed'
+  if (allApproved) return 'Approved'
   if (anyRevision) return 'In Progress'
   if (anyPending) return 'In Progress'
   return 'Planning'
@@ -140,11 +152,21 @@ async function syncProjectStatus(projectId) {
       .eq('project_id', projectId)
     if (error) throw error
     
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [])
+    const { data: curProj } = await supabase
+      .from('projects')
+      .select('status, completed_date')
+      .eq('project_id', projectId)
+      .single()
+
+    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
+    const updatePayload = { status: derivedStatus }
+    if (derivedStatus === 'Completed' && !curProj?.completed_date) {
+      updatePayload.completed_date = new Date().toISOString()
+    }
     
     await supabase
       .from('projects')
-      .update({ status: derivedStatus })
+      .update(updatePayload)
       .eq('project_id', projectId)
   } catch (err) {
     console.error('syncProjectStatus error', err)
@@ -331,7 +353,7 @@ async function uploadNewVersion() {
       if (saveOldError) throw saveOldError
     }
 
-    // Update the assets table with new version info
+    // Update the assets table with new version info and reset status to Pending
     const { error: updateError } = await supabase
       .from('assets')
       .update({
@@ -340,6 +362,7 @@ async function uploadNewVersion() {
         file_type: file.type || 'application/octet-stream',
         file_size: file.size,
         current_version: newVersionNumber,
+        status: 'Pending',
       })
       .eq('asset_id', asset.value.asset_id)
     if (updateError) throw updateError
@@ -357,6 +380,19 @@ async function uploadNewVersion() {
         file_size: file.size,
       })
     if (versionError) throw versionError
+
+    // Dispatch Telegram notification directly to Creative Lead & Broadcast
+    notifyTelegramAssetUploaded({
+      assetId: asset.value.asset_id,
+      assetName: asset.value.asset_name,
+      projectId: asset.value.project_id,
+      projectName: asset.value.project_name,
+      uploaderId: userId,
+      uploaderName: authStore.userName || authStore.user?.email,
+      version: newVersionNumber,
+    }).catch(e => console.warn('Telegram notification error:', e))
+
+    await syncProjectStatus(asset.value.project_id)
 
     showVersionModal.value = false
     await fetchAsset()
@@ -560,7 +596,7 @@ onMounted(() => {
                       <span class="detail-label">Status</span>
                       <span class="detail-value">
                         <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
-                          <span class="dot"></span>{{ asset.status }}
+                          <span class="dot"></span>{{ formatAssetStatusLabel(asset.status) }}
                         </span>
                       </span>
                     </div>

@@ -336,11 +336,106 @@ async function deleteDesigner(designer) {
   }
 }
 
+// ===== ASSIGN TASK DIRECTLY TO DESIGNER =====
+const projectsList = ref([])
+const showAssignTaskModal = ref(false)
+const targetDesigner = ref(null)
+const assignTaskForm = ref({
+  project_id: '',
+  task_name: '',
+  priority: 'Medium',
+  due_date: '',
+  description: ''
+})
+const assignTaskLoading = ref(false)
+
+async function fetchProjectsList() {
+  try {
+    const { data, error } = await supabase
+      .from('projects')
+      .select('project_id, project_name')
+      .order('created_at', { ascending: false })
+    if (error) throw error
+    projectsList.value = data || []
+  } catch (err) {
+    console.error('fetchProjectsList error:', err)
+  }
+}
+
+function openAssignTaskModal(designer) {
+  targetDesigner.value = designer
+  assignTaskForm.value = {
+    project_id: projectsList.value[0]?.project_id || '',
+    task_name: '',
+    priority: 'Medium',
+    due_date: '',
+    description: ''
+  }
+  showAssignTaskModal.value = true
+}
+
+async function submitTaskAssignment() {
+  if (!assignTaskForm.value.task_name.trim() || !assignTaskForm.value.project_id || !targetDesigner.value) {
+    alert('Please enter a task name and select a project.')
+    return
+  }
+
+  assignTaskLoading.value = true
+  try {
+    const designerId = targetDesigner.value.user_id || targetDesigner.value.id
+
+    // 1. Create project task
+    const { data: newTask, error: taskError } = await supabase
+      .from('project_tasks')
+      .insert({
+        project_id: assignTaskForm.value.project_id,
+        task_name: assignTaskForm.value.task_name.trim(),
+        priority: assignTaskForm.value.priority,
+        due_date: assignTaskForm.value.due_date || null,
+        description: assignTaskForm.value.description || null,
+        status: 'Pending'
+      })
+      .select()
+      .single()
+
+    if (taskError) throw taskError
+
+    // 2. Assign to designer
+    const { error: assignError } = await supabase
+      .from('task_assignments')
+      .insert({
+        task_id: newTask.task_id,
+        designer_id: designerId
+      })
+
+    if (assignError) throw assignError
+
+    showAssignTaskModal.value = false
+    targetDesigner.value = null
+    await fetchDesigners()
+  } catch (err) {
+    console.error('submitTaskAssignment error:', err)
+    alert('Failed to assign task: ' + (err.message || err))
+  } finally {
+    assignTaskLoading.value = false
+  }
+}
+
+// ===== VIEW FULL WORKLOAD MODAL =====
+const showWorkloadModal = ref(false)
+const workloadDesigner = ref(null)
+
+function openWorkloadModal(designer) {
+  workloadDesigner.value = designer
+  showWorkloadModal.value = true
+}
+
 // Realtime subscriptions
 let realtimeSub = null
 
 onMounted(() => {
   fetchDesigners()
+  fetchProjectsList()
 
   realtimeSub = supabase
     .channel('creative-designers-live')
@@ -574,13 +669,20 @@ onBeforeUnmount(() => {
 
           <!-- Card Actions Footer -->
           <div class="card-footer-actions">
+            <button class="btn-card-action assign" @click="openAssignTaskModal(designer)" title="Assign a project deliverable to this designer">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              <span>Assign</span>
+            </button>
+            <button class="btn-card-action workload" @click="openWorkloadModal(designer)" title="View all assigned tasks & workload details">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="7" y1="8" x2="17" y2="8"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+              <span>Tasks ({{ designer.tasks.length }})</span>
+            </button>
             <button class="btn-card-action edit" @click="openEditModal(designer)" title="Edit Designer">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
               <span>Edit</span>
             </button>
             <button class="btn-card-action delete" @click="deleteDesigner(designer)" title="Delete Designer">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-              <span>Delete</span>
             </button>
           </div>
         </div>
@@ -640,6 +742,12 @@ onBeforeUnmount(() => {
               </td>
               <td>
                 <div class="table-actions-row">
+                  <button class="table-action-btn assign" @click="openAssignTaskModal(designer)" title="Assign Task">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                  </button>
+                  <button class="table-action-btn workload" @click="openWorkloadModal(designer)" title="View Tasks">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="7" y1="8" x2="17" y2="8"/></svg>
+                  </button>
                   <button class="table-action-btn edit" @click="openEditModal(designer)" title="Edit">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                   </button>
@@ -743,6 +851,160 @@ onBeforeUnmount(() => {
             >
               {{ modalLoading ? 'Saving...' : (isEditing ? 'Save Changes' : 'Create Designer') }}
             </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= ASSIGN TASK MODAL ================= -->
+      <div v-if="showAssignTaskModal" class="modal-overlay" @click.self="showAssignTaskModal = false">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div class="modal-header-titles">
+              <span class="role-chip" style="margin-bottom:4px;display:inline-block;">Quick Task Assignment</span>
+              <h3>Assign Task to {{ targetDesigner?.name }}</h3>
+              <p>Allocate a project deliverable or creative task to this designer.</p>
+            </div>
+            <button class="modal-close" @click="showAssignTaskModal = false">✕</button>
+          </div>
+
+          <form @submit.prevent="submitTaskAssignment" class="modal-body">
+            <div class="modal-form-fields">
+              <div class="form-group">
+                <label>Target Project <span class="req">*</span></label>
+                <select v-model="assignTaskForm.project_id" class="form-input" required>
+                  <option value="" disabled>-- Select Active Project --</option>
+                  <option v-for="p in projectsList" :key="p.project_id" :value="p.project_id">
+                    {{ p.project_name }}
+                  </option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label>Task Deliverable Name <span class="req">*</span></label>
+                <input
+                  v-model="assignTaskForm.task_name"
+                  type="text"
+                  placeholder="e.g. Design 3 Homepage Banner Concepts"
+                  class="form-input"
+                  required
+                />
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label>Priority</label>
+                  <select v-model="assignTaskForm.priority" class="form-input">
+                    <option value="Low">Low Priority</option>
+                    <option value="Medium">Medium Priority</option>
+                    <option value="High">High Priority</option>
+                    <option value="Urgent">🔥 Urgent Priority</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Due Date</label>
+                  <input
+                    v-model="assignTaskForm.due_date"
+                    type="date"
+                    class="form-input"
+                  />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>Task Description / Creative Brief</label>
+                <textarea
+                  v-model="assignTaskForm.description"
+                  rows="3"
+                  placeholder="Detailed requirements, dimensions, reference links..."
+                  class="form-input"
+                ></textarea>
+              </div>
+            </div>
+
+            <div class="modal-footer">
+              <button type="button" class="btn-cancel" @click="showAssignTaskModal = false">Cancel</button>
+              <button
+                type="submit"
+                class="btn-primary"
+                :disabled="assignTaskLoading || !assignTaskForm.task_name || !assignTaskForm.project_id"
+              >
+                {{ assignTaskLoading ? 'Assigning Task...' : 'Assign Deliverable' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- ================= DESIGNER WORKLOAD MODAL ================= -->
+      <div v-if="showWorkloadModal && workloadDesigner" class="modal-overlay" @click.self="showWorkloadModal = false">
+        <div class="modal-card workload-modal-card">
+          <div class="modal-header">
+            <div class="modal-header-titles">
+              <span class="role-chip" style="margin-bottom:4px;display:inline-block;">Workload Details</span>
+              <h3>{{ workloadDesigner.name }}'s Deliverables</h3>
+              <p>{{ workloadDesigner.email }} · {{ workloadDesigner.activeCount }} Active Tasks</p>
+            </div>
+            <button class="modal-close" @click="showWorkloadModal = false">✕</button>
+          </div>
+
+          <div class="modal-body workload-modal-body">
+            <!-- Workload Stats Row -->
+            <div class="workload-stats-row">
+              <div class="workload-stat-chip">
+                <span class="stat-chip-lbl">Total Tasks</span>
+                <span class="stat-chip-val">{{ workloadDesigner.tasks.length }}</span>
+              </div>
+              <div class="workload-stat-chip active">
+                <span class="stat-chip-lbl">In Progress</span>
+                <span class="stat-chip-val">{{ workloadDesigner.activeCount }}</span>
+              </div>
+              <div class="workload-stat-chip completed">
+                <span class="stat-chip-lbl">Completed</span>
+                <span class="stat-chip-val">{{ workloadDesigner.tasks.filter(t => t.status === 'Completed').length }}</span>
+              </div>
+              <div class="workload-stat-chip">
+                <span class="stat-chip-lbl">Workload Status</span>
+                <span class="stat-chip-val" :class="getWorkloadBadge(workloadDesigner.workloadStatus).class">{{ workloadDesigner.workloadStatus }}</span>
+              </div>
+            </div>
+
+            <!-- Task List -->
+            <div class="workload-tasks-list">
+              <h4 class="workload-list-title">Assigned Deliverables</h4>
+              <div v-if="workloadDesigner.tasks.length === 0" class="workload-empty-state">
+                ✨ No deliverables assigned to this designer yet.
+              </div>
+              <div v-else class="workload-task-items">
+                <div
+                  v-for="t in workloadDesigner.tasks"
+                  :key="t.taskId"
+                  class="workload-task-item"
+                  :class="{ completed: t.status === 'Completed' }"
+                >
+                  <div class="workload-task-left">
+                    <span class="workload-task-title">{{ t.taskName }}</span>
+                    <span class="workload-task-proj">📁 {{ t.projectName }}</span>
+                  </div>
+                  <div class="workload-task-right">
+                    <span v-if="t.dueDate" class="workload-task-due">📅 {{ t.dueDate }}</span>
+                    <span class="workload-task-status-pill" :class="t.status.toLowerCase().replace(/\s+/g, '-')">
+                      {{ t.status }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button
+              type="button"
+              class="btn-primary"
+              @click="openAssignTaskModal(workloadDesigner); showWorkloadModal = false;"
+            >
+              + Assign Another Task
+            </button>
+            <button type="button" class="btn-cancel" @click="showWorkloadModal = false">Close</button>
           </div>
         </div>
       </div>
@@ -1536,5 +1798,193 @@ onBeforeUnmount(() => {
   color: #64748b;
   cursor: pointer;
   font-family: inherit;
+}
+
+/* Action Buttons Extensions */
+.btn-card-action.assign {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #0152cc;
+}
+.btn-card-action.assign:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.btn-card-action.workload {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+}
+.btn-card-action.workload:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.table-action-btn.assign:hover { background: #eff6ff; color: #0152cc; border-color: #93c5fd; }
+.table-action-btn.workload:hover { background: #f1f5f9; color: #0f172a; border-color: #cbd5e1; }
+
+/* Workload Modal */
+.workload-modal-card {
+  max-width: 580px;
+}
+
+.workload-modal-body {
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.workload-stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.workload-stat-chip {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+}
+
+.workload-stat-chip.active {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.workload-stat-chip.active .stat-chip-val {
+  color: #0152cc;
+}
+
+.workload-stat-chip.completed {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+.workload-stat-chip.completed .stat-chip-val {
+  color: #15803d;
+}
+
+.stat-chip-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+.stat-chip-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.workload-tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workload-list-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #1e293b;
+  margin: 0 0 4px;
+}
+
+.workload-empty-state {
+  padding: 24px;
+  text-align: center;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: #64748b;
+}
+
+.workload-task-items {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.workload-task-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  transition: all 0.15s ease;
+}
+
+.workload-task-item:hover {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.03);
+}
+
+.workload-task-item.completed {
+  opacity: 0.75;
+  background: #fcfdfd;
+}
+
+.workload-task-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.workload-task-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.workload-task-proj {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.workload-task-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workload-task-due {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.workload-task-status-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  text-transform: capitalize;
+}
+
+.workload-task-status-pill.in-progress {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.workload-task-status-pill.completed {
+  background: #f0fdf4;
+  color: #15803d;
+}
+
+.workload-task-status-pill.pending {
+  background: #fefce8;
+  color: #a16207;
 }
 </style>

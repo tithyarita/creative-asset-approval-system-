@@ -9,6 +9,17 @@ import { supabase } from '../lib/supabase'
 const STORAGE_KEY = 'caas_telegram_settings'
 export const BOT_USERNAME = 'assetsystem_bot'
 export const DEFAULT_BOT_TOKEN = '8877376213:AAG6aggmxW4fNpvyiJ5prawWrQBzRci8768'
+export const APP_BASE_URL = 'https://creative-asset-approval-system-ydm9.vercel.app'
+export const DASHBOARD_LOGIN_URL = 'https://creative-asset-approval-system-ydm9.vercel.app/login'
+
+export function getAppBaseUrl() {
+  if (typeof window !== 'undefined' && window.location && window.location.origin) {
+    if (!window.location.origin.includes('localhost') && !window.location.origin.includes('127.0.0.1')) {
+      return window.location.origin
+    }
+  }
+  return APP_BASE_URL
+}
 
 export const DEFAULT_TELEGRAM_CONFIG = {
   enabled: true,
@@ -321,8 +332,7 @@ export async function sendTelegramMessage(botToken, chatId, htmlText) {
  */
 export async function sendTestNotification(botToken, chatId) {
   const timeStr = new Date().toLocaleString()
-  const origin = window.location.origin
-  const testMessage = `🤖 <b>Creative Asset Approval System</b>\n\n✅ <b>Telegram Integration Connected Successfully!</b>\n\n⏰ <b>Timestamp:</b> <code>${timeStr}</code>\n🔔 <b>Status:</b> Active & Listening for alerts\n\n👉 <a href="${origin}/creativelead/dashboard">Open Workspace</a>\n\nYou will now receive live notifications for project assignments, asset reviews, comments, and approvals directly here.`
+  const testMessage = `🤖 <b>Creative Asset Approval System</b>\n\n✅ <b>Telegram Integration Connected Successfully!</b>\n\n⏰ <b>Timestamp:</b> <code>${timeStr}</code>\n🔔 <b>Status:</b> Active & Listening for alerts\n\n👉 <a href="${DASHBOARD_LOGIN_URL}">Open Dashboard</a>\n\nYou will now receive live notifications for project assignments, asset reviews, comments, and approvals directly here.`
   return await sendTelegramMessage(botToken, chatId, testMessage)
 }
 
@@ -421,7 +431,7 @@ export async function formatNotificationToTelegram(notification) {
   const type = notification.type || 'general'
   const title = notification.title || 'Notification'
   const message = notification.message || ''
-  const origin = window.location.origin
+  const baseUrl = getAppBaseUrl()
   const timeStr = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
 
   // Enrich with actor names and project/asset info
@@ -430,34 +440,26 @@ export async function formatNotificationToTelegram(notification) {
   let emojiHeader = '🔔'
   let typeLabel = 'System Alert'
   let actorLabel = 'Action By'
-  let actionLink = `${origin}/notifications`
-  let actionText = 'View Notifications in App'
+  let actionLink = null
+  let actionText = null
 
   switch (type) {
     case 'project_assigned':
       emojiHeader = '🚀'
       typeLabel = 'New Project Assigned'
       actorLabel = 'Assigned By'
-      if (notification.project_id) {
-        actionLink = `${origin}/creativelead/projects/${notification.project_id}`
-        actionText = 'Open Project Workspace'
-      }
       break
     case 'task_assigned':
       emojiHeader = '📋'
       typeLabel = 'New Task Assigned'
       actorLabel = 'Assigned By'
-      if (notification.project_id) {
-        actionLink = `${origin}/designer/dashboard`
-        actionText = 'View Assigned Tasks'
-      }
       break
     case 'asset_uploaded':
       emojiHeader = '🎨'
       typeLabel = 'New Deliverable Uploaded'
       actorLabel = 'Uploaded By'
       if (notification.asset_id) {
-        actionLink = `${origin}/creativelead/assets/${notification.asset_id}`
+        actionLink = `${baseUrl}/creativelead/assets/${notification.asset_id}`
         actionText = 'Review & Inspect Asset'
       }
       break
@@ -466,7 +468,7 @@ export async function formatNotificationToTelegram(notification) {
       typeLabel = 'Revision Requested'
       actorLabel = 'Requested By'
       if (notification.asset_id) {
-        actionLink = `${origin}/designer/assets/${notification.asset_id}`
+        actionLink = `${baseUrl}/designer/assets/${notification.asset_id}`
         actionText = 'View Revision Feedback'
       }
       break
@@ -475,7 +477,7 @@ export async function formatNotificationToTelegram(notification) {
       typeLabel = 'Asset Approved'
       actorLabel = 'Approved By'
       if (notification.asset_id) {
-        actionLink = `${origin}/creativelead/assets/${notification.asset_id}`
+        actionLink = `${baseUrl}/creativelead/assets/${notification.asset_id}`
         actionText = 'View Approved Deliverable'
       }
       break
@@ -489,7 +491,7 @@ export async function formatNotificationToTelegram(notification) {
       typeLabel = 'New Review Feedback'
       actorLabel = 'Feedback From'
       if (notification.asset_id) {
-        actionLink = `${origin}/creativelead/assets/${notification.asset_id}`
+        actionLink = `${baseUrl}/creativelead/assets/${notification.asset_id}`
         actionText = 'View & Reply to Feedback'
       }
       break
@@ -497,10 +499,6 @@ export async function formatNotificationToTelegram(notification) {
       emojiHeader = '🏆'
       typeLabel = 'Project Completed & Delivered'
       actorLabel = 'Managed By'
-      if (notification.project_id) {
-        actionLink = `${origin}/creativelead/projects/${notification.project_id}`
-        actionText = 'View Completed Project'
-      }
       break
     default:
       emojiHeader = '🔔'
@@ -531,9 +529,22 @@ export async function formatNotificationToTelegram(notification) {
     text += `\n`
   }
 
-  // Direct Interactive Action Link
-  text += `👉 <a href="${actionLink}">${actionText}</a>\n\n`
-  text += `⏰ <i>${timeStr} · AssetFlow</i>`
+  // Direct Interactive Action Links
+  // 1. Specific Asset or Action Link (e.g. Review & Inspect Asset, View Revision Feedback)
+  if (actionLink && actionText) {
+    text += `👉 <a href="${actionLink}">${actionText}</a>\n`
+  }
+
+  // 2. Open Project Workspace link if project_id exists
+  if (notification.project_id) {
+    const projectWorkspaceUrl = `${baseUrl}/creativelead/projects/${notification.project_id}`
+    text += `👉 <a href="${projectWorkspaceUrl}">Open Project Workspace</a>\n`
+  } else if (!actionLink) {
+    // If no specific asset action and no project_id, show Open Dashboard linking to /login
+    text += `👉 <a href="${DASHBOARD_LOGIN_URL}">Open Dashboard</a>\n`
+  }
+
+  text += `\n⏰ <i>${timeStr} · AssetFlow</i>`
 
   return text
 }
@@ -549,33 +560,309 @@ function escapeHtml(unsafe) {
 }
 
 /**
+ * Fetch global system-wide Telegram integration settings from Supabase
+ */
+let cachedSystemSettings = null
+let lastSettingsFetch = 0
+
+export async function getSystemTelegramSettings() {
+  const now = Date.now()
+  if (cachedSystemSettings && now - lastSettingsFetch < 30000) {
+    return cachedSystemSettings
+  }
+  try {
+    const { data, error } = await supabase
+      .from('system_settings')
+      .select('value')
+      .eq('key', 'telegram_integration')
+      .maybeSingle()
+
+    if (!error && data?.value) {
+      cachedSystemSettings = data.value
+      lastSettingsFetch = now
+      return data.value
+    }
+  } catch (err) {
+    console.warn('Could not fetch system_settings for telegram:', err)
+  }
+  return null
+}
+
+/**
  * Dispatch a notification to Telegram if enabled
  */
 export async function dispatchTelegramNotification(notification) {
-  const config = getTelegramConfig()
-  if (!config.enabled) return { skipped: true, reason: 'Telegram notifications disabled' }
+  try {
+    const localConfig = getTelegramConfig()
+    const dbSettings = await getSystemTelegramSettings()
 
-  // Check event type filter
-  const eventType = notification.type || 'general'
-  if (config.notifyEvents && config.notifyEvents[eventType] === false) {
-    return { skipped: true, reason: `Event type ${eventType} is disabled in config` }
+    const botToken = (dbSettings?.bot_token || localConfig.botToken || DEFAULT_BOT_TOKEN).trim()
+    const isEnabled = dbSettings?.enabled ?? localConfig.enabled ?? true
+    if (!isEnabled) {
+      return { skipped: true, reason: 'Telegram notifications disabled' }
+    }
+
+    // Check event type filter
+    const eventType = notification.type || 'general'
+    const notifyEvents = dbSettings?.notify_events || localConfig.notifyEvents || {}
+    if (notifyEvents[eventType] === false) {
+      return { skipped: true, reason: `Event type ${eventType} is disabled in config` }
+    }
+
+    // Collect target chat IDs (deduplicated)
+    const targetChatIds = new Set()
+
+    // 1. Try recipient user's personal telegram_chat_id first
+    if (notification.user_id) {
+      const userChatId = await getUserTelegramChatId(notification.user_id)
+      if (userChatId && String(userChatId).trim()) {
+        targetChatIds.add(String(userChatId).trim())
+      }
+    }
+
+    // 2. If it's an asset upload or comment, ensure the project's Creative Lead receives it
+    if (notification.project_id && (eventType === 'asset_uploaded' || eventType === 'comment_added')) {
+      try {
+        const { data: proj } = await supabase
+          .from('projects')
+          .select('creative_lead_id')
+          .eq('project_id', notification.project_id)
+          .maybeSingle()
+        if (proj?.creative_lead_id) {
+          const leadChatId = await getUserTelegramChatId(proj.creative_lead_id)
+          if (leadChatId && String(leadChatId).trim()) {
+            targetChatIds.add(String(leadChatId).trim())
+          }
+        }
+      } catch (e) {
+        console.warn('Error fetching project lead for telegram:', e)
+      }
+    }
+
+    // 3. Fall back or broadcast to global configured Chat ID
+    const globalChatId = dbSettings?.default_chat_id || localConfig.chatId
+    if (globalChatId && String(globalChatId).trim()) {
+      targetChatIds.add(String(globalChatId).trim())
+    }
+
+    // 4. If targetChatIds is still empty, broadcast to any active Creative Lead or Admin with a linked Telegram
+    if (targetChatIds.size === 0) {
+      try {
+        const { data: leads } = await supabase
+          .from('users')
+          .select('telegram_chat_id')
+          .in('role', ['Creative Lead', 'Admin', 'Super Admin'])
+          .not('telegram_chat_id', 'is', null)
+        if (leads && leads.length > 0) {
+          leads.forEach(l => {
+            if (l.telegram_chat_id && String(l.telegram_chat_id).trim()) {
+              targetChatIds.add(String(l.telegram_chat_id).trim())
+            }
+          })
+        }
+      } catch (e) {
+        console.warn('Fallback lead search error:', e)
+      }
+    }
+
+    if (targetChatIds.size === 0) {
+      console.warn('No Telegram Chat ID found for notification:', notification)
+      return { skipped: true, reason: 'No user or broadcast Chat ID found' }
+    }
+
+    const html = await formatNotificationToTelegram(notification)
+    const results = []
+    for (const chatId of targetChatIds) {
+      try {
+        const res = await sendTelegramMessage(botToken, chatId, html)
+        results.push(res)
+      } catch (sendErr) {
+        console.error(`Error sending telegram to chat ${chatId}:`, sendErr)
+      }
+    }
+
+    return { success: true, count: results.length, results }
+  } catch (err) {
+    console.error('dispatchTelegramNotification error:', err)
+    return { success: false, error: err.message }
   }
+}
 
-  // 1. Try recipient user's personal telegram_chat_id first
-  let targetChatId = null
-  if (notification.user_id) {
-    targetChatId = await getUserTelegramChatId(notification.user_id)
+/**
+ * Direct Event Dispatcher: Designer Uploaded Asset or New Version
+ */
+export async function notifyTelegramAssetUploaded({ assetId, assetName, projectId, projectName, uploaderId, uploaderName, version }) {
+  try {
+    let leadId = null
+    let pName = projectName
+    if (projectId) {
+      const { data: proj } = await supabase
+        .from('projects')
+        .select('creative_lead_id, project_name')
+        .eq('project_id', projectId)
+        .maybeSingle()
+      if (proj) {
+        leadId = proj.creative_lead_id
+        if (!pName) pName = proj.project_name
+      }
+    }
+
+    let uName = uploaderName
+    if (!uName && uploaderId) {
+      const { data: u } = await supabase
+        .from('users')
+        .select('name')
+        .eq('user_id', uploaderId)
+        .maybeSingle()
+      if (u?.name) uName = u.name
+    }
+
+    const versionStr = version ? ` (v${version})` : ''
+    const notification = {
+      type: 'asset_uploaded',
+      user_id: leadId,
+      project_id: projectId,
+      asset_id: assetId,
+      title: 'New Asset Deliverable',
+      message: `${uName || 'Designer'} uploaded new deliverable "${assetName || 'Asset'}"${versionStr} to project "${pName || 'Project'}" for your review.`,
+    }
+
+    return await dispatchTelegramNotification(notification)
+  } catch (err) {
+    console.error('notifyTelegramAssetUploaded error:', err)
   }
+}
 
-  // 2. Fall back to global configured Chat ID
-  if (!targetChatId) {
-    targetChatId = config.chatId
+/**
+ * Direct Event Dispatcher: Creative Lead Approved Asset
+ */
+export async function notifyTelegramAssetApproved({ assetId, assetName, projectId, approverId, approverName }) {
+  try {
+    let uploaderId = null
+    let aName = assetName
+    let pId = projectId
+    if (assetId) {
+      const { data: asset } = await supabase
+        .from('assets')
+        .select('uploaded_by, asset_name, project_id')
+        .eq('asset_id', assetId)
+        .maybeSingle()
+      if (asset) {
+        uploaderId = asset.uploaded_by
+        if (!aName) aName = asset.asset_name
+        if (!pId) pId = asset.project_id
+      }
+    }
+
+    let leadName = approverName
+    if (!leadName && approverId) {
+      const { data: u } = await supabase
+        .from('users')
+        .select('name')
+        .eq('user_id', approverId)
+        .maybeSingle()
+      if (u?.name) leadName = u.name
+    }
+
+    const notification = {
+      type: 'asset_approved',
+      user_id: uploaderId,
+      project_id: pId,
+      asset_id: assetId,
+      title: 'Asset Approved',
+      message: `Your asset "${aName || 'Deliverable'}" was approved by ${leadName || 'Creative Lead'}.`,
+    }
+
+    return await dispatchTelegramNotification(notification)
+  } catch (err) {
+    console.error('notifyTelegramAssetApproved error:', err)
   }
+}
 
-  if (!targetChatId) {
-    return { skipped: true, reason: 'No user or broadcast Chat ID found' }
+/**
+ * Direct Event Dispatcher: Creative Lead or Service Requested Revision
+ */
+export async function notifyTelegramRevisionRequested({ assetId, assetName, projectId, requesterId, requesterName, feedback }) {
+  try {
+    let uploaderId = null
+    let aName = assetName
+    let pId = projectId
+    if (assetId) {
+      const { data: asset } = await supabase
+        .from('assets')
+        .select('uploaded_by, asset_name, project_id')
+        .eq('asset_id', assetId)
+        .maybeSingle()
+      if (asset) {
+        uploaderId = asset.uploaded_by
+        if (!aName) aName = asset.asset_name
+        if (!pId) pId = asset.project_id
+      }
+    }
+
+    let reqName = requesterName
+    if (!reqName && requesterId) {
+      const { data: u } = await supabase
+        .from('users')
+        .select('name')
+        .eq('user_id', requesterId)
+        .maybeSingle()
+      if (u?.name) reqName = u.name
+    }
+
+    const notification = {
+      type: 'revision_requested',
+      user_id: uploaderId,
+      project_id: pId,
+      asset_id: assetId,
+      title: 'Revision Requested',
+      message: feedback ? `Revision requested by ${reqName || 'Reviewer'}: "${feedback}"` : `Revision requested on your asset "${aName || 'Deliverable'}" by ${reqName || 'Reviewer'}.`,
+    }
+
+    return await dispatchTelegramNotification(notification)
+  } catch (err) {
+    console.error('notifyTelegramRevisionRequested error:', err)
   }
+}
 
-  const html = await formatNotificationToTelegram(notification)
-  return await sendTelegramMessage(config.botToken || DEFAULT_BOT_TOKEN, targetChatId, html)
+/**
+ * Direct Event Dispatcher: Feedback Comment Added
+ */
+export async function notifyTelegramCommentAdded({ assetId, projectId, commentBy, commenterName, commentText }) {
+  try {
+    let targetUserId = null
+    if (assetId) {
+      const { data: asset } = await supabase
+        .from('assets')
+        .select('uploaded_by, project_id')
+        .eq('asset_id', assetId)
+        .maybeSingle()
+      if (asset && asset.uploaded_by !== commentBy) {
+        targetUserId = asset.uploaded_by
+      }
+    }
+    if (!targetUserId && projectId) {
+      const { data: proj } = await supabase
+        .from('projects')
+        .select('creative_lead_id')
+        .eq('project_id', projectId)
+        .maybeSingle()
+      if (proj && proj.creative_lead_id !== commentBy) {
+        targetUserId = proj.creative_lead_id
+      }
+    }
+
+    const notification = {
+      type: 'comment_added',
+      user_id: targetUserId,
+      project_id: projectId,
+      asset_id: assetId,
+      title: 'New Review Feedback',
+      message: commentText || 'New comment added.',
+    }
+
+    return await dispatchTelegramNotification(notification)
+  } catch (err) {
+    console.error('notifyTelegramCommentAdded error:', err)
+  }
 }

@@ -47,19 +47,32 @@ const modalTextareaRef = ref(null)
 const previewImageUrl = ref(null)
 
 // Derived status from assets
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 const derivedProjectStatus = computed(() => {
   if (!creativeStore.activeProjectAssets || creativeStore.activeProjectAssets.length === 0) {
-    return { label: 'Planning', class: 'planning' }
+    return { label: project.value?.status || 'Planning', class: getStatusClass(project.value?.status || 'Planning') }
   }
   const statuses = creativeStore.activeProjectAssets.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (allApproved) return { label: 'Completed', class: 'completed' }
+  if (project.value?.status === 'Completed' || project.value?.clientApproved) {
+    return { label: 'Completed', class: 'completed' }
+  }
+  if (allApproved) return { label: 'Approved', class: 'approved' }
   if (anyRevision) return { label: 'In Progress', class: 'progress' }
   if (anyPending) return { label: 'In Progress', class: 'progress' }
-  return { label: 'Planning', class: 'planning' }
+  return { label: project.value?.status || 'Planning', class: getStatusClass(project.value?.status || 'Planning') }
 })
 
 // Filtered tasks
@@ -105,9 +118,11 @@ const assetStats = computed(() => {
 function getStatusClass(status) {
   const map = {
     'Planning': 'planning',
+    'Pending': 'planning',
     'In Progress': 'progress',
     'Review Required': 'review',
     'Urgent Attention': 'urgent',
+    'Approved': 'completed',
     'Completed': 'completed',
     'On Hold': 'planning',
   }
@@ -117,9 +132,11 @@ function getStatusClass(status) {
 function getStatusColor(status) {
   const map = {
     'Planning': '#6b7280',
+    'Pending': '#f59e0b',
     'In Progress': '#2563eb',
     'Review Required': '#d97706',
     'Urgent Attention': '#dc2626',
+    'Approved': '#10b981',
     'Completed': '#16a34a',
     'On Hold': '#9ca3af',
   }
@@ -324,7 +341,7 @@ async function handleTaskDatesUpdate({ task_id, start_date, due_date }) {
         start_date,
         due_date
       }
-      await creativeStore.saveTask(pId, task_id, payload, [], userId)
+      await creativeStore.saveTask(pId, task_id, payload, undefined, userId)
     }
   } catch (err) {
     console.error('handleTaskDatesUpdate error', err)
@@ -927,7 +944,7 @@ watch(() => route.params.projectId, (newId) => {
                           {{ asset.asset_name }}
                         </h4>
                         <span class="pill-badge-status" :class="getStatusClassFromAssets(asset.status)">
-                          {{ asset.status }}
+                          {{ formatAssetStatusLabel(asset.status) }}
                         </span>
                       </div>
 
@@ -1168,6 +1185,7 @@ watch(() => route.params.projectId, (newId) => {
         :show="showTaskModal"
         :task="editingTask"
         :project-id="project.project_id || project.id"
+        :project="project"
         :designers-list="creativeStore.designersList"
         @close="showTaskModal = false"
         @saved="onTaskSaved"

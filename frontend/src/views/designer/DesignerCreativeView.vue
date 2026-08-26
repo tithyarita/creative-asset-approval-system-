@@ -5,6 +5,7 @@ import DesignerSidebarNav from '../../components/DesignerSidebarNav.vue'
 import TopNav from '../../components/TopNav.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { notifyTelegramAssetUploaded } from '../../services/telegramService'
 
 const route = useRoute()
 const router = useRouter()
@@ -94,11 +95,26 @@ const showDeleteConfirm = ref(false)
 const deletingAsset = ref(null)
 const deleteLoading = ref(false)
 
+// Status Filter Tabs
+const statusFilterTab = ref('All')
+
 const filteredAssets = computed(() => {
   let result = assets.value
   if (selectedProjectId.value) {
     result = result.filter(a => a.project_id === selectedProjectId.value)
   }
+
+  // Filter by workflow status tab
+  if (statusFilterTab.value === 'Needs Revision') {
+    result = result.filter(a => a.status === 'Revision' || a.status === 'Revision Requested')
+  } else if (statusFilterTab.value === 'Under Review') {
+    result = result.filter(a => ['Pending', 'Review Required', 'In Progress'].includes(a.status))
+  } else if (statusFilterTab.value === 'Approved') {
+    result = result.filter(a => a.status === 'Approved')
+  } else if (statusFilterTab.value === 'Draft') {
+    result = result.filter(a => a.status === 'Draft')
+  }
+
   if (searchQuery.value.trim()) {
     const q = searchQuery.value.toLowerCase()
     result = result.filter(a =>
@@ -387,6 +403,18 @@ async function uploadAsset() {
       })
     if (versionError) throw versionError
 
+    // Dispatch Telegram notification directly to Creative Lead & Broadcast
+    notifyTelegramAssetUploaded({
+      assetId: assetData.asset_id,
+      assetName: uploadForm.value.asset_name.trim(),
+      projectId: uploadForm.value.project_id,
+      uploaderId: userId,
+      uploaderName: authStore.userName || authStore.user?.email,
+      version: 1,
+    }).catch(e => console.warn('Telegram notification error:', e))
+
+    await syncProjectStatus(uploadForm.value.project_id)
+
     showUploadModal.value = false
     await fetchAssets()
   } catch (err) {
@@ -436,7 +464,7 @@ async function uploadNewVersion() {
 
     const newVersionNumber = (versionAsset.value.current_version || 1) + 1
 
-    // Update the assets table with new file info and incremented version
+    // Update the assets table with new file info, incremented version, and reset status to Pending for review
     const { error: updateError } = await supabase
       .from('assets')
       .update({
@@ -445,6 +473,7 @@ async function uploadNewVersion() {
         file_type: file.type || 'application/octet-stream',
         file_size: file.size,
         current_version: newVersionNumber,
+        status: 'Pending',
       })
       .eq('asset_id', versionAsset.value.asset_id)
     if (updateError) throw updateError
@@ -462,6 +491,18 @@ async function uploadNewVersion() {
         file_size: file.size,
       })
     if (versionError) throw versionError
+
+    // Dispatch Telegram notification directly to Creative Lead & Broadcast
+    notifyTelegramAssetUploaded({
+      assetId: versionAsset.value.asset_id,
+      assetName: versionAsset.value.asset_name,
+      projectId: versionAsset.value.project_id,
+      uploaderId: userId,
+      uploaderName: authStore.userName || authStore.user?.email,
+      version: newVersionNumber,
+    }).catch(e => console.warn('Telegram notification error:', e))
+
+    await syncProjectStatus(versionAsset.value.project_id)
 
     showVersionModal.value = false
     await fetchAssets()
@@ -628,8 +669,18 @@ function cancelDelete() {
   deletingAsset.value = null
 }
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets) {
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
   if (!assets || assets.length === 0) return 'Planning'
   
   const statuses = assets.map(a => a.status)
@@ -637,7 +688,8 @@ function getDerivedProjectStatusFromAssets(assets) {
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (allApproved) return 'Completed'
+  if (existingStatus === 'Completed') return 'Completed'
+  if (allApproved) return 'Approved'
   if (anyRevision) return 'In Progress'
   if (anyPending) return 'In Progress'
   return 'Planning'
@@ -653,11 +705,21 @@ async function syncProjectStatus(projectId) {
       .eq('project_id', projectId)
     if (error) throw error
     
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [])
+    const { data: curProj } = await supabase
+      .from('projects')
+      .select('status, completed_date')
+      .eq('project_id', projectId)
+      .single()
+
+    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
+    const updatePayload = { status: derivedStatus }
+    if (derivedStatus === 'Completed' && !curProj?.completed_date) {
+      updatePayload.completed_date = new Date().toISOString()
+    }
     
     await supabase
       .from('projects')
-      .update({ status: derivedStatus })
+      .update(updatePayload)
       .eq('project_id', projectId)
   } catch (err) {
     console.error('syncProjectStatus error', err)
@@ -809,6 +871,28 @@ onMounted(() => {
         </div>
       </div>
 
+      <!-- Workflow Filter Tabs -->
+      <div class="workflow-tabs-container">
+        <div class="workflow-tabs-pills">
+          <button
+            v-for="tab in [
+              { id: 'All', label: 'All Assets', count: assets.length },
+              { id: 'Needs Revision', label: '⚠️ Needs Revision', count: assets.filter(a => a.status === 'Revision' || a.status === 'Revision Requested').length },
+              { id: 'Under Review', label: '⏳ Under Review', count: assets.filter(a => ['Pending', 'Review Required', 'In Progress'].includes(a.status)).length },
+              { id: 'Approved', label: '✅ Approved', count: assets.filter(a => a.status === 'Approved').length },
+              { id: 'Draft', label: '📝 Drafts', count: assets.filter(a => a.status === 'Draft').length }
+            ]"
+            :key="tab.id"
+            class="workflow-tab-btn"
+            :class="{ active: statusFilterTab === tab.id, alert: tab.id === 'Needs Revision' && tab.count > 0 }"
+            @click="statusFilterTab = tab.id"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="tab-badge-num">{{ tab.count }}</span>
+          </button>
+        </div>
+      </div>
+
       <!-- Loading -->
       <div v-if="loading" class="loading-state">
         <p>Loading assets...</p>
@@ -825,7 +909,7 @@ onMounted(() => {
 
       <!-- Assets Grid -->
       <div v-else :class="['assets-display-structure', isGridView ? 'grid-format' : 'list-format']">
-        <div v-for="asset in filteredAssets" :key="asset.asset_id" class="asset-item-card">
+        <div v-for="asset in filteredAssets" :key="asset.asset_id" class="asset-item-card" :class="{ 'needs-revision-card': asset.status === 'Revision' || asset.status === 'Revision Requested' }">
           
           <div class="preview-thumbnail-wrapper" @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })">
             <img v-if="asset.cover_url" :src="getPublicUrl(asset.cover_url)" :alt="asset.asset_name + ' cover'" class="thumbnail-img" />
@@ -835,11 +919,16 @@ onMounted(() => {
               <span class="file-type-label">{{ asset.file_type?.split('/').pop()?.toUpperCase() || 'FILE' }}</span>
             </div>
             <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
-              <span class="dot"></span>{{ asset.status }}
+              <span class="dot"></span>{{ formatAssetStatusLabel(asset.status) }}
             </span>
-            <!-- <span v-if="asset.approved_by_name" class="approved-by-badge" title="Approved by {{ asset.approved_by_name }}">
-              ✅ {{ asset.approved_by_name }}
-            </span> -->
+          </div>
+
+          <!-- Revision Quick Action Banner -->
+          <div v-if="asset.status === 'Revision' || asset.status === 'Revision Requested'" class="revision-action-bar">
+            <span class="rev-urgent-tag">⚠️ Revision Required</span>
+            <button class="btn-quick-revision" @click.stop="openVersionModal(asset)" title="Upload fixed version for Lead review">
+              + Upload v{{ (asset.current_version || 1) + 1 }}
+            </button>
           </div>
 
           <div class="asset-meta-details">
@@ -2277,5 +2366,107 @@ onMounted(() => {
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(1, 82, 204, 0.3);
   z-index: 90;
+}
+
+/* Workflow Filter Tabs */
+.workflow-tabs-container {
+  margin-bottom: 20px;
+}
+
+.workflow-tabs-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.workflow-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 30px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.workflow-tab-btn:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.workflow-tab-btn.active {
+  background: #0152cc;
+  border-color: #0152cc;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(1, 82, 204, 0.25);
+}
+
+.workflow-tab-btn.alert {
+  border-color: #fca5a5;
+  background: #fff1f2;
+  color: #e11d48;
+}
+
+.workflow-tab-btn.alert.active {
+  background: #e11d48;
+  border-color: #e11d48;
+  color: #ffffff;
+}
+
+.tab-badge-num {
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(0, 0, 0, 0.08);
+  padding: 2px 7px;
+  border-radius: 12px;
+}
+
+.workflow-tab-btn.active .tab-badge-num {
+  background: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+
+/* Revision Action Bar */
+.needs-revision-card {
+  border: 2px solid #fda4af !important;
+  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.08) !important;
+}
+
+.revision-action-bar {
+  background: #fff1f2;
+  border-bottom: 1px solid #fecdd3;
+  padding: 8px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.rev-urgent-tag {
+  font-size: 11px;
+  font-weight: 800;
+  color: #be123c;
+  text-transform: uppercase;
+}
+
+.btn-quick-revision {
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 6px;
+  border: none;
+  background: #e11d48;
+  color: #ffffff;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-quick-revision:hover {
+  background: #be123c;
+  transform: translateY(-1px);
 }
 </style>

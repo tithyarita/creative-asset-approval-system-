@@ -22,7 +22,15 @@ const stats = ref([
   { label: 'Closed Cases', value: '0', info: 'Stable', tone: 'neutral' },
 ])
 
-const assets = ref([])
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
 
 function getStatusClass(status) {
   const map = {
@@ -157,7 +165,7 @@ onMounted(() => {
                     <td><span class="text-secondary">{{ asset.client }}</span></td>
                     <td><span class="date-chip">📅 {{ asset.date }}</span></td>
                     <td>
-                      <span class="status-chip" :class="asset.badge">{{ asset.status }}</span>
+                      <span class="status-chip" :class="asset.badge">{{ formatAssetStatusLabel(asset.status) }}</span>
                     </td>
                   </tr>
                 </tbody>

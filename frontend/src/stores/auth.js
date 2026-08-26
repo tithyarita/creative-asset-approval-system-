@@ -41,11 +41,11 @@ export const useAuthStore = defineStore('auth', () => {
         .from('users')
         .select('role')
         .eq('user_id', user.value.id)
-        .single()
+        .maybeSingle()
       if (error) throw error
       userRole.value = data?.role || null
     } catch (err) {
-      console.error('fetchUserRole error', err)
+      console.warn('fetchUserRole notice', err)
       userRole.value = null
     }
   }
@@ -68,7 +68,7 @@ export const useAuthStore = defineStore('auth', () => {
         .from("users")
         .select("role,name")
         .eq("user_id", data.user.id)
-        .single()
+        .maybeSingle()
 
       if (profileError) {
         console.error("Profile error:", profileError)

@@ -14,6 +14,10 @@ const props = defineProps({
     type: String,
     required: true
   },
+  project: {
+    type: Object,
+    default: null
+  },
   designersList: {
     type: Array,
     default: () => []
@@ -53,13 +57,25 @@ watch(() => props.task, (newVal) => {
         form.value.designer_ids = (data || []).map(a => a.designer_id)
       })
   } else {
+    // If project has an assigned designer, preselect that designer by default
+    let defaultDesignerIds = []
+    const projDesignerName = props.project?.designer || props.project?.designer_name
+    if (projDesignerName && props.designersList && props.designersList.length > 0) {
+      const matched = props.designersList.find(d => 
+        d.name && d.name.trim().toLowerCase() === projDesignerName.trim().toLowerCase()
+      )
+      if (matched && matched.user_id) {
+        defaultDesignerIds = [matched.user_id]
+      }
+    }
+
     form.value = {
       task_name: '',
       description: '',
       status: 'Pending',
-      start_date: '',
+      start_date: new Date().toISOString().split('T')[0],
       due_date: '',
-      designer_ids: [],
+      designer_ids: defaultDesignerIds,
     }
   }
 }, { immediate: true })

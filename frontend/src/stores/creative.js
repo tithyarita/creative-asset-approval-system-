@@ -61,9 +61,11 @@ export const useCreativeStore = defineStore('creative', () => {
   function getStatusClass(status) {
     const map = {
       'Planning': 'planning',
+      'Pending': 'planning',
       'In Progress': 'progress',
       'Review Required': 'review',
       'Urgent Attention': 'urgent',
+      'Approved': 'approved',
       'Completed': 'completed',
       'On Hold': 'planning',
     }
@@ -73,9 +75,11 @@ export const useCreativeStore = defineStore('creative', () => {
   function getStatusColor(status) {
     const map = {
       'Planning': '#6b7280',
+      'Pending': '#f59e0b',
       'In Progress': '#2563eb',
       'Review Required': '#d97706',
       'Urgent Attention': '#dc2626',
+      'Approved': '#059669',
       'Completed': '#16a34a',
       'On Hold': '#9ca3af',
     }
@@ -415,21 +419,23 @@ export const useCreativeStore = defineStore('creative', () => {
         activeTaskId = newTask.task_id
       }
 
-      // Update assignments
-      await supabase
-        .from('task_assignments')
-        .delete()
-        .eq('task_id', activeTaskId)
-
-      if (designerIds.length > 0) {
-        const newAssignments = designerIds.map(dId => ({
-          task_id: activeTaskId,
-          designer_id: dId,
-        }))
-        const { error: assignError } = await supabase
+      // Update assignments only if designerIds is explicitly provided as an array
+      if (Array.isArray(designerIds)) {
+        await supabase
           .from('task_assignments')
-          .insert(newAssignments)
-        if (assignError) throw assignError
+          .delete()
+          .eq('task_id', activeTaskId)
+
+        if (designerIds.length > 0) {
+          const newAssignments = designerIds.map(dId => ({
+            task_id: activeTaskId,
+            designer_id: dId,
+          }))
+          const { error: assignError } = await supabase
+            .from('task_assignments')
+            .insert(newAssignments)
+          if (assignError) throw assignError
+        }
       }
 
       await fetchProjectTasks(projectId)
@@ -459,33 +465,43 @@ export const useCreativeStore = defineStore('creative', () => {
         .eq('task_id', task.task_id)
       if (error) throw error
 
-      const { data: allTasks, error: tasksError } = await supabase
-        .from('project_tasks')
+      // Fetch assets for project to properly determine project status
+      const { data: assetsData } = await supabase
+        .from('assets')
         .select('status')
         .eq('project_id', projectId)
-      if (tasksError) throw tasksError
 
-      const taskStatuses = (allTasks || []).map(t => t.status)
-      let newProjectStatus = 'Pending'
-
-      if (taskStatuses.some(s => s === 'In Progress')) {
-        newProjectStatus = 'In Progress'
-      }
-
-      if (newStatus === 'Completed' && taskStatuses.every(s => s === 'Completed')) {
-        newProjectStatus = 'Completed'
-      }
-
-      const updatePayload = { status: newProjectStatus }
-      if (newProjectStatus === 'Completed') {
-        updatePayload.completed_date = new Date().toISOString()
-      }
-
-      const { error: updateError } = await supabase
+      const { data: curProj } = await supabase
         .from('projects')
-        .update(updatePayload)
+        .select('status')
         .eq('project_id', projectId)
-      if (updateError) throw updateError
+        .single()
+
+      if (assetsData && assetsData.length > 0) {
+        const derived = getDerivedStatus(assetsData, curProj?.status)
+        await supabase
+          .from('projects')
+          .update({ status: derived.label })
+          .eq('project_id', projectId)
+      } else {
+        const { data: allTasks, error: tasksError } = await supabase
+          .from('project_tasks')
+          .select('status')
+          .eq('project_id', projectId)
+        if (tasksError) throw tasksError
+
+        const taskStatuses = (allTasks || []).map(t => t.status)
+        let newProjectStatus = 'Pending'
+
+        if (taskStatuses.some(s => s === 'In Progress')) {
+          newProjectStatus = 'In Progress'
+        }
+
+        await supabase
+          .from('projects')
+          .update({ status: newProjectStatus })
+          .eq('project_id', projectId)
+      }
 
       await fetchProjects(userId)
       await fetchProjectTasks(projectId)
@@ -520,9 +536,15 @@ export const useCreativeStore = defineStore('creative', () => {
       }))
       
       // Auto-sync project status from assets list
-      const derived = getDerivedStatus(activeProjectAssets.value)
+      const { data: currentProj } = await supabase
+        .from('projects')
+        .select('status, completed_date')
+        .eq('project_id', projectId)
+        .single()
+
+      const derived = getDerivedStatus(activeProjectAssets.value, currentProj?.status)
       const updatePayload = { status: derived.label }
-      if (derived.label === 'Completed') {
+      if (derived.label === 'Completed' && !currentProj?.completed_date) {
         updatePayload.completed_date = new Date().toISOString()
       }
       await supabase.from('projects').update(updatePayload).eq('project_id', projectId)
@@ -537,14 +559,17 @@ export const useCreativeStore = defineStore('creative', () => {
     }
   }
 
-  function getDerivedStatus(assets) {
+  function getDerivedStatus(assets, existingStatus = null) {
     if (!assets || assets.length === 0) return { label: 'Pending', class: 'planning' }
     const statuses = assets.map(a => a.status)
     const allApproved = statuses.every(s => s === 'Approved')
     const anyRevision = statuses.some(s => s === 'Revision')
     const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
     
-    if (allApproved) return { label: 'Completed', class: 'completed' }
+    if (existingStatus === 'Completed') {
+      return { label: 'Completed', class: 'completed' }
+    }
+    if (allApproved) return { label: 'Approved', class: 'approved' }
     if (anyRevision) return { label: 'In Progress', class: 'progress' }
     if (anyPending) return { label: 'In Progress', class: 'progress' }
     return { label: 'Pending', class: 'planning' }

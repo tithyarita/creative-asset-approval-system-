@@ -45,6 +45,16 @@ const showCommentModal = ref(false)
 const newComment = ref('')
 const commentLoading = ref(false)
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 function getStatusClass(status) {
   const map = {
     'Approved': 'approved',
@@ -308,7 +318,7 @@ onMounted(() => {
                 <div class="detail-item">
                   <span class="detail-label">Status</span>
                   <span class="detail-value">
-                    <span class="status-badge" :class="getStatusClass(asset.status)">{{ asset.status }}</span>
+                    <span class="status-badge" :class="getStatusClass(asset.status)">{{ formatAssetStatusLabel(asset.status) }}</span>
                   </span>
                 </div>
                 <div class="detail-item">

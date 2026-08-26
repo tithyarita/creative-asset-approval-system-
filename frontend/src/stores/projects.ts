@@ -10,11 +10,11 @@ export const useProjectStore = defineStore('projects', () => {
   async function fetchCompletedProjects(): Promise<void> {
     loading.value = true
     try {
-      // 1. Fetch Completed projects and nested assets
+      // 1. Fetch Approved and Completed projects and nested assets
       const { data, error } = await supabase
         .from('projects')
         .select('*, assets!assets_project_id_fkey(status)')
-        .eq('status', 'Completed')
+        .in('status', ['Approved', 'Completed'])
         .order('created_at', { ascending: false })
 
       if (error) throw error
@@ -32,6 +32,7 @@ export const useProjectStore = defineStore('projects', () => {
       projects.value = (data || []).map((p: any) => {
         const totalAssets = p.assets ? p.assets.length : 0
         const approvedAssets = p.assets ? p.assets.filter((a: any) => a.status === 'Approved').length : 0
+        const isClientApproved = p.status === 'Completed' || approvedProjectIds.has(p.project_id)
         
         let badge = 'active'
         let notes = 'Under Review'
@@ -39,8 +40,12 @@ export const useProjectStore = defineStore('projects', () => {
 
         if (p.status === 'Completed') {
           badge = 'on-track'
-          notes = 'All Reviews Completed'
+          notes = 'Project Completed & Client Approved'
           progress = 100
+        } else if (p.status === 'Approved') {
+          badge = 'ready'
+          notes = 'Lead Approved - Ready for Client Review'
+          progress = 90
         } else if (p.status === 'Pending') {
           badge = 'urgent'
           notes = totalAssets > 0 ? `${approvedAssets}/${totalAssets} Assets Approved` : 'Awaiting Assignment'
@@ -61,7 +66,7 @@ export const useProjectStore = defineStore('projects', () => {
           status: p.status || 'Pending',
           badge: badge,
           notes: notes,
-          clientApproved: approvedProjectIds.has(p.project_id),
+          clientApproved: isClientApproved,
         }
       })
     } catch (err) {

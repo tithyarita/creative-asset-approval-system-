@@ -6,6 +6,7 @@ import { useProjectStore } from '../../stores/projects'
 import { useAssetStore } from '../../stores/assets'
 import { useCommentStore } from '../../stores/comments'
 import { useAuthStore } from '../../stores/auth'
+import { dispatchTelegramNotification } from '../../services/telegramService'
 import { jsPDF } from 'jspdf'
 
 const router = useRouter()
@@ -53,6 +54,16 @@ function getFileIcon(fileName) {
   return '📄'
 }
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 function getAssetStatusClass(status) {
   const map = {
     'Approved': 'approved',
@@ -79,16 +90,21 @@ async function approveProject(project) {
   if (!confirm(`Are you sure you want to approve the project "${project.title || project.raw?.project_name}"? This will set the project to Completed and approve all of its assets.`)) return
   
   try {
-    const projectId = project.raw?.project_id
+    const projectId = project.raw?.project_id || project.id
     if (!projectId) return
 
-    // 1. Update project status to 'Completed' using store
-    await projectStore.updateProjectStatus(projectId, 'Completed')
+    // 1. Update project status to 'Completed' and set completed_date
+    const now = new Date().toISOString()
+    const { error: projErr } = await supabase
+      .from('projects')
+      .update({ status: 'Completed', completed_date: now })
+      .eq('project_id', projectId)
+    if (projErr) throw projErr
 
-    // 2. Update all assets of this project to 'Approved' using store
+    // 2. Update all assets of this project to 'Approved'
     await assetStore.approveAllProjectAssets(projectId)
 
-    // 3. Add comment stating project was approved using store
+    // 3. Add comment stating project was approved
     const userId = authStore.user?.id
     if (userId) {
       const loggedBy = authStore.userName || authStore.user?.email || 'Account Service'
@@ -99,6 +115,14 @@ async function approveProject(project) {
         comment: `[Client Approval - Logged by ${loggedBy}] Project approved and completed by client.`,
       })
     }
+
+    // 4. Dispatch Telegram notification directly
+    dispatchTelegramNotification({
+      type: 'project_completed',
+      project_id: projectId,
+      title: 'Project Completed & Delivered',
+      message: `Project "${project.title || project.raw?.project_name}" has been approved and completed by client.`,
+    }).catch(e => console.warn('Telegram notification error:', e))
 
     alert(`Project approved successfully!`)
     
@@ -537,7 +561,7 @@ onMounted(() => {
                   <span class="asset-name">{{ asset.asset_name }}</span>
                   <span class="asset-sub">{{ asset.file_name || 'No file' }} · v{{ asset.current_version }} · {{ asset.author }}</span>
                 </div>
-                <span class="pill-badge" :class="getAssetStatusClass(asset.status)">{{ asset.status }}</span>
+                <span class="pill-badge" :class="getAssetStatusClass(asset.status)">{{ formatAssetStatusLabel(asset.status) }}</span>
               </div>
             </div>
           </div>

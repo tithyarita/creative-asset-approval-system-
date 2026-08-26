@@ -9,6 +9,7 @@ import { useAuthStore } from '../../stores/auth'
 import BaseModal from '../../components/common/BaseModal.vue'
 import BaseInput from '../../components/common/BaseInput.vue'
 import BaseButton from '../../components/common/BaseButton.vue'
+import { notifyTelegramRevisionRequested } from '../../services/telegramService'
 
 const authStore = useAuthStore()
 const projectStore = useProjectStore()
@@ -207,8 +208,8 @@ async function submitRevisionRequest() {
     const commentText = `[Client Feedback - Logged by ${loggedBy}] ${newRequestForm.value.feedback.trim()}`
 
     if (newRequestForm.value.asset_id) {
-      // 1. Update specific asset status to 'Pending' using store
-      await assetStore.updateAssetStatus(newRequestForm.value.asset_id, 'Pending')
+      // 1. Update specific asset status to 'Revision'
+      await assetStore.updateAssetStatus(newRequestForm.value.asset_id, 'Revision')
 
       // 2. Insert comment using store
       await commentStore.insertComment({
@@ -217,6 +218,18 @@ async function submitRevisionRequest() {
         comment_by: userId,
         comment: commentText,
       })
+
+      // 3. Update project status to 'In Progress'
+      await projectStore.updateProjectStatus(newRequestForm.value.project_id, 'In Progress')
+
+      // 4. Dispatch Telegram notification directly
+      notifyTelegramRevisionRequested({
+        assetId: newRequestForm.value.asset_id,
+        projectId: newRequestForm.value.project_id,
+        requesterId: userId,
+        requesterName: loggedBy,
+        feedback: newRequestForm.value.feedback.trim(),
+      }).catch(e => console.warn('Telegram revision notification error:', e))
     } else {
       // 1. Insert comment containing client feedback at project level using store
       await commentStore.insertComment({
@@ -226,8 +239,17 @@ async function submitRevisionRequest() {
         comment: commentText,
       })
 
-      // 2. Update project status to 'Pending' using store
-      await projectStore.updateProjectStatus(newRequestForm.value.project_id, 'Pending')
+      // 2. Update project status to 'In Progress'
+      await projectStore.updateProjectStatus(newRequestForm.value.project_id, 'In Progress')
+
+      // 3. Dispatch Telegram notification directly
+      notifyTelegramRevisionRequested({
+        assetId: null,
+        projectId: newRequestForm.value.project_id,
+        requesterId: userId,
+        requesterName: loggedBy,
+        feedback: newRequestForm.value.feedback.trim(),
+      }).catch(e => console.warn('Telegram revision notification error:', e))
     }
 
     showCreateModal.value = false

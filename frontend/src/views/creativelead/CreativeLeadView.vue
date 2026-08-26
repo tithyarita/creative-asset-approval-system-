@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth.js'
+import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested } from '../../services/telegramService'
 
 const route = useRoute()
 const router = useRouter()
@@ -442,15 +443,26 @@ async function deleteComment(commentId) {
   }
 }
 
+function formatAssetStatusLabel(status) {
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  return map[status] || status || 'Waiting for Feedback'
+}
+
 // Project Status Synchronization
-function getDerivedProjectStatusFromAssets(assetsList) {
+function getDerivedProjectStatusFromAssets(assetsList, existingProjectStatus = null) {
   if (!assetsList || assetsList.length === 0) return 'Planning'
   const statuses = assetsList.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
 
-  if (allApproved) return 'Completed'
+  if (existingProjectStatus === 'Completed') return 'Completed'
+  if (allApproved) return 'Approved'
   if (anyRevision || anyPending) return 'In Progress'
   return 'Planning'
 }
@@ -464,9 +476,15 @@ async function syncProjectStatus(projectId) {
       .eq('project_id', projectId)
     if (error) throw error
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(assetsData || [])
+    const { data: currentProj } = await supabase
+      .from('projects')
+      .select('status, completed_date')
+      .eq('project_id', projectId)
+      .single()
+
+    const derivedStatus = getDerivedProjectStatusFromAssets(assetsData || [], currentProj?.status)
     const updatePayload = { status: derivedStatus }
-    if (derivedStatus === 'Completed') {
+    if (derivedStatus === 'Completed' && !currentProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
     }
     await supabase.from('projects').update(updatePayload).eq('project_id', projectId)
@@ -503,11 +521,28 @@ async function updateStatus(asset, newStatus, e) {
           .eq('user_id', userId)
           .single()
         viewingAsset.value.approved_by = userId
-        viewingAsset.value.approved_by_name = userProfile?.name || authStore.user.email
       } else {
         viewingAsset.value.approved_by = null
         viewingAsset.value.approved_by_name = null
       }
+    }
+
+    if (newStatus === 'Approved') {
+      notifyTelegramAssetApproved({
+        assetId: asset.asset_id,
+        assetName: asset.asset_name,
+        projectId: asset.project_id,
+        approverId: userId,
+        approverName: authStore.userName || authStore.user?.email,
+      }).catch(e => console.warn('Telegram approval notification error:', e))
+    } else if (newStatus === 'Revision') {
+      notifyTelegramRevisionRequested({
+        assetId: asset.asset_id,
+        assetName: asset.asset_name,
+        projectId: asset.project_id,
+        requesterId: userId,
+        requesterName: authStore.userName || authStore.user?.email,
+      }).catch(e => console.warn('Telegram revision notification error:', e))
     }
 
     await syncProjectStatus(asset.project_id)
@@ -794,7 +829,7 @@ onBeforeUnmount(() => {
             <div class="card-top-badges">
               <span class="status-pill" :class="getStatusClass(asset.status)">
                 <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(asset.status) }"></span>
-                {{ asset.status }}
+                {{ formatAssetStatusLabel(asset.status) }}
               </span>
               <span class="version-chip">v{{ asset.current_version }}</span>
             </div>
@@ -966,7 +1001,7 @@ onBeforeUnmount(() => {
                 <td>
                   <span class="status-pill" :class="getStatusClass(asset.status)">
                     <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(asset.status) }"></span>
-                    {{ asset.status }}
+                    {{ formatAssetStatusLabel(asset.status) }}
                   </span>
                 </td>
 
@@ -1150,7 +1185,7 @@ onBeforeUnmount(() => {
                       <span class="meta-k">Status</span>
                       <span class="status-pill" :class="getStatusClass(viewingAsset.status)">
                         <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(viewingAsset.status) }"></span>
-                        {{ viewingAsset.status }}
+                        {{ formatAssetStatusLabel(viewingAsset.status) }}
                       </span>
                     </div>
                     <div class="meta-item">

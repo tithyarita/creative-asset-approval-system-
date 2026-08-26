@@ -73,9 +73,11 @@ function getDeadlineBadge(days) {
 function getStatusClass(status) {
   const map = {
     'Planning': 'planning',
+    'Pending': 'planning',
     'In Progress': 'progress',
     'Review Required': 'review',
     'Urgent Attention': 'urgent',
+    'Approved': 'approved',
     'Completed': 'completed',
     'On Hold': 'planning',
   }
@@ -85,9 +87,11 @@ function getStatusClass(status) {
 function getStatusColor(status) {
   const map = {
     'Planning': '#64748b',
+    'Pending': '#f59e0b',
     'In Progress': '#0152cc',
     'Review Required': '#d97706',
     'Urgent Attention': '#dc2626',
+    'Approved': '#059669',
     'Completed': '#10b981',
     'On Hold': '#94a3b8',
   }
@@ -408,6 +412,10 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="header-actions">
+            <router-link to="/creativelead/notes" class="btn-secondary-notes">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="7" y1="8" x2="17" y2="8"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="7" y1="16" x2="13" y2="16"/></svg>
+              <span>Personal Notes Board</span>
+            </router-link>
             <button class="btn-primary" @click="goToAllProjects">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19C22 20.1 21.1 21 20 21H4C2.9 21 2 20.1 2 19V5C2 3.9 2.9 3 4 3H9L11 5H20C21.1 5 22 5.9 22 7V19Z"/></svg>
               <span>Manage Projects</span>
@@ -496,13 +504,13 @@ onBeforeUnmount(() => {
               <!-- Status Filter -->
               <div class="status-filter-pills">
                 <button 
-                  v-for="st in ['All', 'In Progress', 'Planning', 'Completed']" 
+                  v-for="st in ['All', 'In Progress', 'Approved', 'Planning', 'Completed']" 
                   :key="st"
                   class="st-pill-btn"
                   :class="{ active: statusFilter === st }"
                   @click="statusFilter = st"
                 >
-                  {{ st }}
+                  {{ st === 'Approved' ? 'Ready for Client' : st }}
                 </button>
               </div>
 
@@ -820,6 +828,28 @@ onBeforeUnmount(() => {
 }
 .btn-primary:hover {
   background: #0143a8;
+}
+
+.btn-secondary-notes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: white;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+  transition: all 0.15s ease;
+  font-family: inherit;
+}
+.btn-secondary-notes:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0152cc;
 }
 
 /* Metrics Grid */
