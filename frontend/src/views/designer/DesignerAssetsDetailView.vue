@@ -1,17 +1,26 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import DesignerSidebarNav from '../../components/DesignerSidebarNav.vue'
-import TopNav from '../../components/TopNav.vue'
+import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
-import { notifyTelegramAssetUploaded } from '../../services/telegramService'
+import { notifyTelegramAssetUploaded, notifyTelegramCommentAdded } from '../../services/telegramService'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
 import VersionComparer from '../../components/VersionComparer.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+
+const breadcrumbs = computed(() => {
+  if (!asset.value) return []
+  return [
+    { label: 'Creative Assets', to: '/designer/assets' },
+    { label: asset.value.project_name || 'Project', to: `/designer/projects?projectId=${asset.value.project_id}` },
+    { label: asset.value.asset_name || 'Asset' }
+  ]
+})
 
 const showCompareModal = ref(false)
 const asset = ref(null)
@@ -434,6 +443,15 @@ async function submitComment(commentText = '', annotation = null) {
       .single()
     if (error) throw error
 
+    // Dispatch notification to Account Service, Lead, and Reviewers
+    notifyTelegramCommentAdded({
+      assetId: asset.value.asset_id,
+      projectId: asset.value.project_id,
+      commentBy: userId,
+      commenterName: data?.users?.name || authStore.userName,
+      commentText: text.trim(),
+    }).catch(e => console.warn('notifyTelegramCommentAdded error:', e))
+
     showCommentModal.value = false
     newComment.value = ''
     await fetchComments(asset.value.asset_id)
@@ -534,12 +552,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="dashboard-layout">
-    <DesignerSidebarNav />
-    <main class="dashboard-main">
-      <TopNav />
-      <div class="dashboard-content">
-        <div class="asset-detail-page">
+  <DashboardLayout>
+    <div class="asset-detail-page">
           <!-- Loading state -->
           <div v-if="loading" class="loading-state">
             <p>Loading asset details...</p>
@@ -552,6 +566,9 @@ onMounted(() => {
           </div>
 
           <template v-else>
+            <!-- Breadcrumbs navigation -->
+            <Breadcrumbs :items="breadcrumbs" />
+
             <!-- Header with back button -->
             <div class="detail-header">
               <button class="btn-back" @click="goBack">
@@ -777,16 +794,10 @@ onMounted(() => {
             @close="showCompareModal = false" 
           />
         </div>
-      </div>
-    </main>
-  </div>
+  </DashboardLayout>
 </template>
 
 <style scoped>
-.dashboard-layout { display: flex; min-height: 100vh; background: #f9fafb; }
-.dashboard-main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
-.dashboard-content { padding: 0; }
-
 .asset-detail-page {
   padding: 32px 40px 64px;
   background-color: #fafbfc;

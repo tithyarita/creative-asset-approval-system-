@@ -621,7 +621,7 @@ export async function dispatchTelegramNotification(notification) {
     }
 
     // 2. If it's an asset upload or comment, ensure the project's Creative Lead receives it
-    if (notification.project_id && (eventType === 'asset_uploaded' || eventType === 'comment_added')) {
+    if (notification.project_id && (eventType === 'asset_uploaded' || eventType === 'comment_added' || eventType === 'revision_requested')) {
       try {
         const { data: proj } = await supabase
           .from('projects')
@@ -639,29 +639,48 @@ export async function dispatchTelegramNotification(notification) {
       }
     }
 
-    // 3. Fall back or broadcast to global configured Chat ID
+    // 3. For project completed, comments, and revisions, ensure all Account Service team members receive it
+    if (eventType === 'project_completed' || eventType === 'comment_added' || eventType === 'revision_requested') {
+      try {
+        const { data: serviceUsers } = await supabase
+          .from('users')
+          .select('user_id, telegram_chat_id')
+          .in('role', ['Account Service', 'Service', 'Account Service Group'])
+        if (serviceUsers && serviceUsers.length > 0) {
+          serviceUsers.forEach(u => {
+            if (u.telegram_chat_id && String(u.telegram_chat_id).trim()) {
+              targetChatIds.add(String(u.telegram_chat_id).trim())
+            }
+          })
+        }
+      } catch (e) {
+        console.warn('Error fetching Account Service team for telegram:', e)
+      }
+    }
+
+    // 4. Fall back or broadcast to global configured Chat ID
     const globalChatId = dbSettings?.default_chat_id || localConfig.chatId
     if (globalChatId && String(globalChatId).trim()) {
       targetChatIds.add(String(globalChatId).trim())
     }
 
-    // 4. If targetChatIds is still empty, broadcast to any active Creative Lead or Admin with a linked Telegram
+    // 5. If targetChatIds is still empty, broadcast to any active Creative Lead, Admin, or Account Service with a linked Telegram
     if (targetChatIds.size === 0) {
       try {
-        const { data: leads } = await supabase
+        const { data: teamUsers } = await supabase
           .from('users')
           .select('telegram_chat_id')
-          .in('role', ['Creative Lead', 'Admin', 'Super Admin'])
+          .in('role', ['Creative Lead', 'Admin', 'Super Admin', 'Account Service', 'Service'])
           .not('telegram_chat_id', 'is', null)
-        if (leads && leads.length > 0) {
-          leads.forEach(l => {
+        if (teamUsers && teamUsers.length > 0) {
+          teamUsers.forEach(l => {
             if (l.telegram_chat_id && String(l.telegram_chat_id).trim()) {
               targetChatIds.add(String(l.telegram_chat_id).trim())
             }
           })
         }
       } catch (e) {
-        console.warn('Fallback lead search error:', e)
+        console.warn('Fallback team search error:', e)
       }
     }
 
@@ -831,24 +850,33 @@ export async function notifyTelegramRevisionRequested({ assetId, assetName, proj
 export async function notifyTelegramCommentAdded({ assetId, projectId, commentBy, commenterName, commentText }) {
   try {
     let targetUserId = null
+    let assetName = null
+    let projectName = null
+
     if (assetId) {
       const { data: asset } = await supabase
         .from('assets')
-        .select('uploaded_by, project_id')
+        .select('uploaded_by, asset_name, project_id')
         .eq('asset_id', assetId)
         .maybeSingle()
-      if (asset && asset.uploaded_by !== commentBy) {
-        targetUserId = asset.uploaded_by
+      if (asset) {
+        assetName = asset.asset_name
+        if (asset.uploaded_by !== commentBy) {
+          targetUserId = asset.uploaded_by
+        }
       }
     }
-    if (!targetUserId && projectId) {
+    if (projectId) {
       const { data: proj } = await supabase
         .from('projects')
-        .select('creative_lead_id')
+        .select('creative_lead_id, project_name')
         .eq('project_id', projectId)
         .maybeSingle()
-      if (proj && proj.creative_lead_id !== commentBy) {
-        targetUserId = proj.creative_lead_id
+      if (proj) {
+        projectName = proj.project_name
+        if (!targetUserId && proj.creative_lead_id !== commentBy) {
+          targetUserId = proj.creative_lead_id
+        }
       }
     }
 
@@ -858,11 +886,93 @@ export async function notifyTelegramCommentAdded({ assetId, projectId, commentBy
       project_id: projectId,
       asset_id: assetId,
       title: 'New Review Feedback',
-      message: commentText || 'New comment added.',
+      message: commentText || 'New feedback comment added.',
+    }
+
+    // Insert in-app notifications for Account Service users if they are not the author
+    try {
+      const { data: serviceUsers } = await supabase
+        .from('users')
+        .select('user_id')
+        .in('role', ['Account Service', 'Service', 'Account Service Group'])
+      if (serviceUsers && serviceUsers.length > 0) {
+        const notifsToInsert = serviceUsers
+          .filter(u => u.user_id !== commentBy)
+          .map(u => ({
+            user_id: u.user_id,
+            project_id: projectId,
+            asset_id: assetId,
+            title: 'Project Feedback Update',
+            message: `${commenterName || 'Team member'} posted feedback on ${assetName ? `asset "${assetName}" in ` : ''}"${projectName || 'Project'}": "${commentText ? commentText.substring(0, 100) : ''}"`,
+            type: 'comment_added',
+          }))
+        if (notifsToInsert.length > 0) {
+          await supabase.from('notifications').insert(notifsToInsert)
+        }
+      }
+    } catch (e) {
+      console.warn('Error inserting in-app comment notifications for Account Service:', e)
     }
 
     return await dispatchTelegramNotification(notification)
   } catch (err) {
     console.error('notifyTelegramCommentAdded error:', err)
+  }
+}
+
+/**
+ * Direct Event Dispatcher: Project Completed & Delivered
+ */
+export async function notifyTelegramProjectCompleted({ projectId, projectName, clientName, actorName }) {
+  try {
+    let pName = projectName
+    let cName = clientName
+    let leadId = null
+
+    if (projectId && (!pName || !leadId)) {
+      const { data: proj } = await supabase
+        .from('projects')
+        .select('project_name, client_name, creative_lead_id')
+        .eq('project_id', projectId)
+        .maybeSingle()
+      if (proj) {
+        if (!pName) pName = proj.project_name
+        if (!cName) cName = proj.client_name
+        leadId = proj.creative_lead_id
+      }
+    }
+
+    // 1. Insert in-app notifications for ALL Account Service users
+    try {
+      const { data: serviceUsers } = await supabase
+        .from('users')
+        .select('user_id')
+        .in('role', ['Account Service', 'Service', 'Account Service Group'])
+      if (serviceUsers && serviceUsers.length > 0) {
+        const notifsToInsert = serviceUsers.map(u => ({
+          user_id: u.user_id,
+          project_id: projectId,
+          title: 'Project Completed & Ready for Delivery',
+          message: `Project "${pName || 'Project'}"${cName ? ` for client "${cName}"` : ''} has been completed and is ready for client review and sign-off.`,
+          type: 'project_completed',
+        }))
+        await supabase.from('notifications').insert(notifsToInsert)
+      }
+    } catch (e) {
+      console.warn('Error inserting in-app project completed notifications for Account Service:', e)
+    }
+
+    // 2. Dispatch Telegram notification
+    const notification = {
+      type: 'project_completed',
+      user_id: leadId,
+      project_id: projectId,
+      title: 'Project Completed & Ready for Delivery',
+      message: `Project "${pName || 'Project'}"${cName ? ` for client "${cName}"` : ''} has been completed and is ready for client sign-off and delivery.`,
+    }
+
+    return await dispatchTelegramNotification(notification)
+  } catch (err) {
+    console.error('notifyTelegramProjectCompleted error:', err)
   }
 }

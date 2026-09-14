@@ -123,6 +123,8 @@ function goToRelated(notif) {
   const role = auth.userRole
 
   // Navigate based on notification type - check asset_id first for comment / asset notifications
+  const isServiceRole = role === 'Account Service' || role === 'Service' || role === 'Account Service Group' || (typeof role === 'string' && role.toLowerCase().includes('service'))
+
   if (notif.asset_id) {
     if (role === 'Designer') {
       router.push({ name: 'designer-asset-detail', params: { assetId: notif.asset_id } })
@@ -130,7 +132,7 @@ function goToRelated(notif) {
       router.push({ name: 'creativelead-asset-detail', params: { assetId: notif.asset_id } })
     } else if (role === 'Admin') {
       router.push({ name: 'admin-asset-detail', params: { assetId: notif.asset_id } })
-    } else if (role === 'Account Service' || role === 'Service') {
+    } else if (isServiceRole) {
       router.push({ name: 'service-asset-detail', params: { assetId: notif.asset_id } })
     }
   } else if (notif.project_id) {
@@ -141,7 +143,7 @@ function goToRelated(notif) {
       router.push({ name: 'creativelead-project-detail', params: { projectId: notif.project_id } })
     } else if (role === 'Admin') {
       router.push({ name: 'admin-projects', query: { projectId: notif.project_id } })
-    } else if (role === 'Account Service' || role === 'Service') {
+    } else if (isServiceRole) {
       router.push({ name: 'service-approval-projects', query: { projectId: notif.project_id } })
     }
   }

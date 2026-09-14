@@ -1,10 +1,42 @@
 <script setup>
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { supabase } from '../lib/supabase'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+
+const pendingSignOffCount = ref(0)
+let projectChannel = null
+
+async function fetchCounts() {
+  try {
+    const { count } = await supabase
+      .from('projects')
+      .select('project_id', { count: 'exact', head: true })
+      .eq('status', 'Approved')
+
+    pendingSignOffCount.value = count || 0
+  } catch (err) {
+    console.warn('Service badge error', err)
+  }
+}
+
+onMounted(() => {
+  fetchCounts()
+  projectChannel = supabase
+    .channel('service-sidebar-projects-badge')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchCounts()
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (projectChannel) supabase.removeChannel(projectChannel)
+})
 
 const mainNavItems = [
   {
@@ -31,9 +63,9 @@ const mainNavItems = [
 
 const footerNavItems = [
   {
-    label: 'Settings',
-    icon: 'settings',
-    route: '/admin/settings',
+    label: 'My Profile',
+    icon: 'users',
+    route: '/profile',
   }
 ]
 
@@ -77,6 +109,7 @@ async function handleLogout() {
       >
         <span class="nav-icon" v-html="getIconSvg(item.icon)"></span>
         <span class="nav-label">{{ item.label }}</span>
+        <span v-if="item.label === 'Filing Cabinets' && pendingSignOffCount > 0" class="nav-badge" title="Ready for client sign-off">{{ pendingSignOffCount }}</span>
       </router-link>
     </nav>
 
@@ -217,5 +250,18 @@ async function handleLogout() {
 
 .logout-btn:hover {
   background-color: #fff1f1;
+}
+
+.nav-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background-color: #10b981;
+  color: #ffffff;
+  min-width: 18px;
+  text-align: center;
+  line-height: 1.2;
 }
 </style>

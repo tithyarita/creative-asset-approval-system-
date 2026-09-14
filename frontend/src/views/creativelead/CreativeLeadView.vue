@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth.js'
-import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested } from '../../services/telegramService'
+import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested, notifyTelegramProjectCompleted, notifyTelegramCommentAdded } from '../../services/telegramService'
 
 const route = useRoute()
 const router = useRouter()
@@ -404,7 +404,7 @@ async function submitComment() {
 
     const currentAssetId = commentingAsset.value.asset_id
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('comments')
       .insert({
         asset_id: currentAssetId,
@@ -412,7 +412,18 @@ async function submitComment() {
         comment_by: userId,
         comment: newComment.value.trim(),
       })
+      .select('*, users!comments_comment_by_fkey(name)')
+      .single()
     if (error) throw error
+
+    // Dispatch notification to Account Service, Designer, and Lead
+    notifyTelegramCommentAdded({
+      assetId: currentAssetId,
+      projectId: commentingAsset.value.project_id,
+      commentBy: userId,
+      commenterName: data?.users?.name || authStore.userName,
+      commentText: newComment.value.trim(),
+    }).catch(e => console.warn('notifyTelegramCommentAdded error:', e))
 
     showCommentModal.value = false
     commentingAsset.value = null
@@ -488,6 +499,15 @@ async function syncProjectStatus(projectId) {
       updatePayload.completed_date = new Date().toISOString()
     }
     await supabase.from('projects').update(updatePayload).eq('project_id', projectId)
+
+    // Notify Account Service and team if project reached Completed or Approved
+    if ((derivedStatus === 'Completed' || derivedStatus === 'Approved') && currentProj?.status !== derivedStatus) {
+      notifyTelegramProjectCompleted({
+        projectId,
+        projectName: currentProj?.project_name,
+        clientName: currentProj?.client_name,
+      }).catch(e => console.warn('notifyTelegramProjectCompleted error:', e))
+    }
   } catch (err) {
     console.error('syncProjectStatus error', err)
   }

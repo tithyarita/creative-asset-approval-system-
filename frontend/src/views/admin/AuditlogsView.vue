@@ -1,17 +1,28 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 
 // ── State ────────────────────────────────────────────────────────────
 const allLogs = ref([])
 const totalRows = ref(0)
 const loading = ref(false)
+const isRefreshing = ref(false)
 const selectedLog = ref(null)
 const relatedVersion = ref(null)
 const uploaderName = ref('—')
 const oldUploaderName = ref('—')
 const userMap = ref({})
+
+async function handleRefresh() {
+  isRefreshing.value = true
+  await fetchStatsCounts()
+  await fetchAuditLogs()
+  setTimeout(() => {
+    isRefreshing.value = false
+  }, 400)
+}
 
 const statsCounts = ref({
   total: 0,
@@ -573,26 +584,48 @@ onBeforeUnmount(() => {
 <template>
   <DashboardLayout>
     <div class="audit-page">
-      <!-- ═══ Header ═══ -->
-      <div class="page-header">
-        <div>
-          <div class="header-badge-row">
-            <h1 class="page-title">Audit Logs</h1>
-            <span class="retention-pill" title="Audit logs older than 14 days are automatically cleared">
-              <span class="retention-dot"></span>
-              Auto-clear every 2 weeks (14 days)
-            </span>
+      <!-- Breadcrumb Navigation -->
+      <Breadcrumbs
+        :items="[
+          { label: 'Admin', to: '/admin/dashboard' },
+          { label: 'Audit Logs' },
+        ]"
+      />
+
+      <!-- 1. Executive Hero Header Card -->
+      <div class="hero-header-card">
+        <div class="hero-text-wrap">
+          <div class="hero-badge">
+            <span class="pulse-dot"></span>
+            System Governance & Compliance Ledger
           </div>
-          <p class="page-subtitle">Track every action, change, and event across your creative ecosystem. Records older than 14 days are automatically cleared.</p>
+          <div class="hero-title-row">
+            <h1 class="hero-main-title">Audit Logs</h1>
+            <span class="assets-count-chip">{{ totalRows }} recorded events</span>
+          </div>
+          <p class="hero-subtitle">
+            Track every action, state transition, and security event across your creative ecosystem in real-time. Automated 14-day retention cycle.
+          </p>
         </div>
 
-        <div class="header-actions">
+        <div class="hero-actions">
+          <div class="retention-pill" title="Audit logs older than 14 days are automatically cleared">
+            <span class="retention-dot"></span>
+            <span>14-Day Auto Retention</span>
+          </div>
           <button class="btn-clean-logs" :disabled="isCleaning" @click="handleManualClean" title="Clean up logs older than 14 days now">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="3 6 5 6 21 6"/>
               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
             </svg>
             <span>{{ isCleaning ? 'Cleaning...' : 'Prune Old Logs' }}</span>
+          </button>
+          <button class="btn-refresh-logs" :disabled="isRefreshing" @click="handleRefresh" title="Refresh logs from database">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" :class="{ spin: isRefreshing }">
+              <path d="M23 4v6h-6M1 20v-6h6"/>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+            <span>Refresh</span>
           </button>
         </div>
       </div>
@@ -606,7 +639,24 @@ onBeforeUnmount(() => {
       <div class="stats-row">
         <div v-for="card in statsCards" :key="card.label" class="stat-card">
           <div class="stat-icon" :style="{ background: card.bg, color: card.color }">
-            <div class="dot-placeholder" :style="{ background: card.color }"></div>
+            <svg v-if="card.icon === 'events'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+            </svg>
+            <svg v-else-if="card.icon === 'create'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <svg v-else-if="card.icon === 'update'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+            </svg>
+            <svg v-else-if="card.icon === 'delete'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+            </svg>
+            <svg v-else-if="card.icon === 'login'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/>
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
           </div>
           <div class="stat-info">
             <span class="stat-label">{{ card.label }}</span>
@@ -1057,20 +1107,88 @@ onBeforeUnmount(() => {
   font-size: 14px;
 }
 
-/* ── Header ──────────────────────────────────── */
-.page-header {
+/* ── 1. Executive Hero Header Card ─────────────────────────── */
+.hero-header-card {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid #eef2f6;
+  border-radius: 16px;
+  padding: 24px 28px;
   margin-bottom: 24px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
   gap: 20px;
   flex-wrap: wrap;
 }
 
-.header-badge-row {
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  background: #eff6ff;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0152cc;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 8px;
+}
+
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0152cc;
+  box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.7);
+  animation: pulseRing 1.8s infinite;
+}
+
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.6); }
+  70% { box-shadow: 0 0 0 8px rgba(1, 82, 204, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0); }
+}
+
+.hero-title-row {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hero-main-title {
+  font-size: 24px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0;
+  letter-spacing: -0.3px;
+}
+
+.assets-count-chip {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0152cc;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  padding: 3px 10px;
+  border-radius: 9999px;
+}
+
+.hero-subtitle {
+  font-size: 13px;
+  color: #64748b;
+  margin: 6px 0 0;
+  max-width: 680px;
+  line-height: 1.5;
+}
+
+.hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -1078,27 +1196,53 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: #eff6ff;
-  color: #0152cc;
-  border: 1px solid #bfdbfe;
+  background: #f8fafc;
+  color: #475569;
+  border: 1px solid #e2e8f0;
   font-size: 11.5px;
   font-weight: 700;
-  padding: 4px 10px;
-  border-radius: 999px;
+  padding: 6px 12px;
+  border-radius: 10px;
 }
 
 .retention-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #0152cc;
+  background: #10b981;
 }
 
 .btn-clean-logs {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 16px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid #fee2e2;
+  background: #fef2f2;
+  color: #dc2626;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-clean-logs:hover:not(:disabled) {
+  background: #fee2e2;
+  color: #b91c1c;
+  transform: translateY(-1px);
+}
+
+.btn-clean-logs:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btn-refresh-logs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
   border-radius: 10px;
   border: 1px solid #e2e8f0;
   background: #ffffff;
@@ -1106,18 +1250,22 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all 0.2s ease;
 }
 
-.btn-clean-logs:hover:not(:disabled) {
-  background: #fef2f2;
-  border-color: #fecaca;
-  color: #dc2626;
+.btn-refresh-logs:hover:not(:disabled) {
+  background: #f8fafc;
+  color: #0152cc;
+  border-color: #cbd5e1;
+  transform: translateY(-1px);
 }
 
-.btn-clean-logs:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+.btn-refresh-logs .spin {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 .clean-toast-notice {
@@ -1131,41 +1279,42 @@ onBeforeUnmount(() => {
   margin-bottom: 20px;
 }
 
-.page-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: #111827;
-  margin: 0;
-}
-
-.page-subtitle {
-  font-size: 13px;
-  color: #6b7280;
-  margin: 4px 0 0;
-  max-width: 700px;
-}
-
 /* ── Stats Row ───────────────────────────────── */
 .stats-row {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
-  gap: 12px;
+  gap: 14px;
   margin-bottom: 24px;
+}
+
+@media (max-width: 1200px) {
+  .stats-row {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .stats-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 .stat-card {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 18px 20px;
-  border-radius: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
   background: #fff;
-  border: 1px solid #edf0f4;
-  transition: box-shadow 0.2s;
+  border: 1px solid #eef2f6;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.02);
 }
 
 .stat-card:hover {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.05);
+  border-color: #e2e8f0;
 }
 
 .stat-icon {

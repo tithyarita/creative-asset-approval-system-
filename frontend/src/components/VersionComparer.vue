@@ -80,14 +80,28 @@ function updateSliderPosition(e) {
   sliderPos.value = Math.min(Math.max(x, 0), 100)
 }
 
+function swapVersions() {
+  const temp = leftVersionId.value
+  leftVersionId.value = rightVersionId.value
+  rightVersionId.value = temp
+}
+
+function handleKeyDown(e) {
+  if (e.key === 'Escape') {
+    emit('close')
+  }
+}
+
 onMounted(() => {
   window.addEventListener('mouseup', stopDrag)
   window.addEventListener('touchend', stopDrag)
+  window.addEventListener('keydown', handleKeyDown)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('mouseup', stopDrag)
   window.removeEventListener('touchend', stopDrag)
+  window.removeEventListener('keydown', handleKeyDown)
 })
 </script>
 
@@ -112,6 +126,16 @@ onBeforeUnmount(() => {
               </option>
             </select>
           </div>
+
+          <!-- Swap Versions Button -->
+          <button 
+            type="button" 
+            class="btn-swap" 
+            @click="swapVersions" 
+            title="Swap Version A and Version B"
+          >
+            ⇄ Swap
+          </button>
 
           <!-- Toggle buttons -->
           <div class="mode-toggle">
@@ -141,8 +165,11 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- Close button -->
-        <button class="btn-close" @click="emit('close')" title="Close Comparison">✕</button>
+        <!-- Close button with Escape hint -->
+        <div class="close-btn-wrap">
+          <span class="esc-badge">ESC</span>
+          <button class="btn-close" @click="emit('close')" title="Close Comparison (Esc)">✕</button>
+        </div>
       </div>
 
       <!-- Comparer Workspace -->
@@ -314,16 +341,60 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
+.btn-swap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-swap:hover {
+  background: #f1f5f9;
+  color: #0152cc;
+  border-color: #93c5fd;
+}
+
+.close-btn-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.esc-badge {
+  font-size: 10px;
+  font-weight: 800;
+  color: #94a3b8;
+  background: #e2e8f0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.5px;
+}
+
 .btn-close {
   background: none;
   border: none;
   font-size: 18px;
   color: #64748b;
   cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
 .btn-close:hover {
   color: #0f172a;
+  background-color: #e2e8f0;
 }
 
 /* Body and Workspace */

@@ -177,9 +177,10 @@ function getStatusBadgeClass(status) {
 function getStatusDotColor(status) {
   const map = {
     'Planning': '#94a3b8',
-    'In Progress': '#0152cc',
+    'In Progress': '#3b82f6',
     'Review Required': '#f59e0b',
     'Urgent Attention': '#ef4444',
+    'Approved': '#8b5cf6',
     'Completed': '#10b981',
     'On Hold': '#94a3b8',
   }
@@ -187,9 +188,11 @@ function getStatusDotColor(status) {
 }
 
 function getProgressColor(percent, status) {
-  if (status === 'Completed' || percent === 100) return 'linear-gradient(90deg, #10b981 0%, #059669 100%)'
+  if (status === 'Completed' || percent >= 100) return 'linear-gradient(90deg, #10b981 0%, #059669 100%)'
+  if (status === 'Approved' || percent >= 80) return 'linear-gradient(90deg, #8b5cf6 0%, #7c3aed 100%)'
+  if (status === 'In Progress' || percent >= 50) return 'linear-gradient(90deg, #0152cc 0%, #3b82f6 100%)'
   if (status === 'Review Required' || status === 'Urgent Attention') return 'linear-gradient(90deg, #f59e0b 0%, #d97706 100%)'
-  return 'linear-gradient(90deg, #0152cc 0%, #3b82f6 100%)'
+  return 'linear-gradient(90deg, #f59e0b 0%, #d97706 100%)'
 }
 
 // User Actions

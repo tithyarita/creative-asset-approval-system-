@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth'
 import { notifyTelegramAssetUploaded } from '../../services/telegramService'
@@ -46,6 +47,8 @@ const quickAssetFile = ref(null)
 const quickAssetName = ref('')
 const quickAssetLoading = ref(false)
 const dragOverUpload = ref(false)
+const selectedTaskIdForQuick = ref('')
+const selectedTaskObjectForQuick = ref(null)
 
 // Realtime
 let realtimeSubscription = null
@@ -53,15 +56,27 @@ let realtimeSubscription = null
 // =========================================================================
 // COMPUTED & STATS
 // =========================================================================
+function formatProjectStatusLabel(status, hasFeedback = false) {
+  if (hasFeedback) return 'Feedback'
+  if (!status) return 'Pending'
+  const s = status.toLowerCase()
+  if (s === 'pending' || s === 'planning') return 'Pending'
+  if (s === 'in progress' || s === 'progressing' || s === 'in production') return 'Progressing'
+  if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'Approval'
+  if (s === 'feedback' || s === 'needs feedback' || s === 'revision') return 'Feedback'
+  if (s === 'completed' || s === 'complete' || s === 'delivered') return 'Complete'
+  return status
+}
+
 const stats = computed(() => {
   const all = projects.value || []
   return {
     all: all.length,
-    inProgress: all.filter(p => p.status === 'In Progress').length,
-    pending: all.filter(p => p.status === 'Pending' || p.status === 'Planning').length,
-    approved: all.filter(p => p.status === 'Approved').length,
-    feedback: all.filter(p => p.hasFeedback).length,
-    completed: all.filter(p => p.status === 'Completed').length,
+    pending: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Pending').length,
+    progressing: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Progressing').length,
+    approval: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Approval').length,
+    feedback: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Feedback').length,
+    complete: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Complete').length,
   }
 })
 
@@ -70,12 +85,8 @@ const filteredProjects = computed(() => {
   let list = [...projects.value]
 
   // 1. Status Tab filter
-  if (selectedStatusTab.value === 'feedback') {
-    list = list.filter(p => p.hasFeedback)
-  } else if (selectedStatusTab.value === 'Pending') {
-    list = list.filter(p => p.status === 'Pending' || p.status === 'Planning')
-  } else if (selectedStatusTab.value !== 'all') {
-    list = list.filter(p => p.status === selectedStatusTab.value)
+  if (selectedStatusTab.value !== 'all') {
+    list = list.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === selectedStatusTab.value)
   }
 
   // 2. Search Query filter
@@ -114,21 +125,22 @@ const filteredProjects = computed(() => {
   return list
 })
 
-// Kanban Columns for Project Level View
+// Kanban Columns for Project Level View: Pending, Progressing, Approval, Feedback, Complete
 const kanbanProjectColumns = computed(() => [
-  { id: 'Pending', label: 'Planning & Specs', icon: '📌', color: '#f59e0b', bg: '#fffbeb' },
-  { id: 'In Progress', label: 'In Production', icon: '⚡', color: '#0284c7', bg: '#eff6ff' },
-  { id: 'Approved', label: 'Lead Approved (Client Review)', icon: '🏆', color: '#8b5cf6', bg: '#f5f3ff' },
-  { id: 'Completed', label: 'Completed / Delivered', icon: '✅', color: '#10b981', bg: '#f0fdf4' }
+  { id: 'Pending', label: 'Pending', icon: '⏳', color: '#f59e0b', bg: '#fffbeb' },
+  { id: 'Progressing', label: 'Progressing', icon: '⚡', color: '#0284c7', bg: '#eff6ff' },
+  { id: 'Approval', label: 'Approval', icon: '🏆', color: '#8b5cf6', bg: '#f5f3ff' },
+  { id: 'Feedback', label: 'Feedback', icon: '💬', color: '#ec4899', bg: '#fdf2f8' },
+  { id: 'Complete', label: 'Complete', icon: '✅', color: '#10b981', bg: '#f0fdf4' }
 ])
 
 // Derived status for modal display
 const derivedProjectStatus = computed(() => {
   if (!viewingProject.value) return { label: 'Pending', class: 'status-pending' }
-  const status = viewingProject.value.status || 'Pending'
+  const formatted = formatProjectStatusLabel(viewingProject.value.status, viewingProject.value.hasFeedback)
   return {
-    label: status,
-    class: getStatusClass(status)
+    label: formatted,
+    class: getStatusClass(formatted)
   }
 })
 
@@ -539,10 +551,37 @@ function viewAssetDetail(asset) {
 }
 
 // Quick Deliverable Upload
-function openQuickAssetModal() {
-  quickAssetName.value = ''
+// Quick Deliverable Upload
+function openQuickAssetModal(presetTask = null) {
+  if (presetTask) {
+    selectedTaskIdForQuick.value = presetTask.task_id
+    selectedTaskObjectForQuick.value = presetTask
+    quickAssetName.value = presetTask.task_name
+  } else if (projectTasks.value && projectTasks.value.length === 1) {
+    onSelectTaskForQuick(projectTasks.value[0].task_id)
+  } else {
+    selectedTaskIdForQuick.value = ''
+    selectedTaskObjectForQuick.value = null
+    quickAssetName.value = ''
+  }
   quickAssetFile.value = null
   showQuickAssetModal.value = true
+}
+
+function onSelectTaskForQuick(taskId) {
+  selectedTaskIdForQuick.value = taskId
+  if (taskId && taskId !== '__custom__') {
+    const task = (projectTasks.value || []).find(t => t.task_id === taskId)
+    if (task) {
+      selectedTaskObjectForQuick.value = task
+      quickAssetName.value = task.task_name
+      return
+    }
+  }
+  selectedTaskObjectForQuick.value = null
+  if (taskId === '__custom__') {
+    quickAssetName.value = ''
+  }
 }
 
 function handleQuickAssetFileChange(e) {
@@ -568,6 +607,10 @@ function handleDropFile(e) {
 
 async function submitQuickAsset() {
   if (!quickAssetFile.value || !viewingProject.value) return
+  if (!quickAssetName.value.trim()) {
+    alert('Please enter or select an asset name.')
+    return
+  }
   quickAssetLoading.value = true
   try {
     const file = quickAssetFile.value
@@ -586,7 +629,7 @@ async function submitQuickAsset() {
     const { data: insertedAsset, error: insertErr } = await supabase
       .from('assets')
       .insert({
-        asset_name: quickAssetName.value || file.name,
+        asset_name: quickAssetName.value.trim() || file.name,
         project_id: projectId,
         file_name: file.name,
         file_path: publicUrl,
@@ -600,10 +643,23 @@ async function submitQuickAsset() {
       .single()
     if (insertErr) throw insertErr
 
+    // If task was linked and was 'Pending', advance to 'In Progress'
+    if (selectedTaskObjectForQuick.value && selectedTaskObjectForQuick.value.status === 'Pending') {
+      try {
+        await supabase
+          .from('project_tasks')
+          .update({ status: 'In Progress' })
+          .eq('task_id', selectedTaskObjectForQuick.value.task_id)
+        await fetchProjectTasks(projectId)
+      } catch (taskErr) {
+        console.warn('Could not auto-advance task status:', taskErr)
+      }
+    }
+
     // Dispatch Telegram notification directly to Creative Lead & Broadcast
     notifyTelegramAssetUploaded({
       assetId: insertedAsset?.asset_id,
-      assetName: quickAssetName.value || file.name,
+      assetName: quickAssetName.value.trim() || file.name,
       projectId: projectId,
       projectName: viewingProject.value?.name,
       uploaderId: authStore.user?.id,
@@ -614,6 +670,8 @@ async function submitQuickAsset() {
     showQuickAssetModal.value = false
     quickAssetFile.value = null
     quickAssetName.value = ''
+    selectedTaskIdForQuick.value = ''
+    selectedTaskObjectForQuick.value = null
     await fetchProjectAssets(projectId)
     await fetchProjects()
   } catch (err) {
@@ -636,33 +694,31 @@ function formatAssetStatusLabel(status) {
 }
 
 function getStatusClass(status) {
-  const map = {
-    'Pending': 'status-pending',
-    'Planning': 'status-pending',
-    'In Progress': 'status-progress',
-    'Approved': 'status-approved',
-    'Completed': 'status-completed',
-  }
-  return map[status] || 'status-pending'
+  const s = (status || '').toLowerCase()
+  if (s === 'pending' || s === 'planning') return 'status-pending'
+  if (s === 'in progress' || s === 'progressing' || s === 'in production') return 'status-progress'
+  if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'status-approval'
+  if (s === 'feedback' || s === 'needs feedback' || s === 'revision') return 'status-feedback'
+  if (s === 'completed' || s === 'complete' || s === 'delivered') return 'status-completed'
+  return 'status-pending'
 }
 
 function getStatusColor(status) {
-  const map = {
-    'Pending': '#f59e0b',
-    'Planning': '#f59e0b',
-    'In Progress': '#0284c7',
-    'Approved': '#8b5cf6',
-    'Completed': '#10b981',
-  }
-  return map[status] || '#64748b'
+  const s = (status || '').toLowerCase()
+  if (s === 'pending' || s === 'planning') return '#f59e0b'
+  if (s === 'in progress' || s === 'progressing') return '#0284c7'
+  if (s === 'approval' || s === 'approved') return '#8b5cf6'
+  if (s === 'feedback') return '#ec4899'
+  if (s === 'completed' || s === 'complete') return '#10b981'
+  return '#64748b'
 }
 
 function getProgressFromStatus(status) {
   const map = {
-    'Pending': 15,
-    'Planning': 15,
-    'In Progress': 60,
-    'Approved': 90,
+    'Pending': 20,
+    'Planning': 20,
+    'In Progress': 50,
+    'Approved': 80,
     'Completed': 100,
   }
   return map[status] || 0
@@ -786,6 +842,8 @@ onBeforeUnmount(() => {
 <template>
   <DashboardLayout>
     <div class="designer-projects-wrapper">
+      <!-- Breadcrumbs Navigation -->
+      <Breadcrumbs :items="[{ label: 'Designer', to: '/designer/dashboard' }, { label: 'Project Management' }]" />
       
       <!-- Modern Top Control Bar (Clean & Compact) -->
       <div class="projects-top-bar">
@@ -893,39 +951,39 @@ onBeforeUnmount(() => {
             All <span class="pill-number">{{ stats.all }}</span>
           </button>
           <button
-            class="filter-pill pill-progress"
-            :class="{ active: selectedStatusTab === 'In Progress' }"
-            @click="selectedStatusTab = 'In Progress'"
-          >
-            In Production <span class="pill-number">{{ stats.inProgress }}</span>
-          </button>
-          <button
             class="filter-pill pill-pending"
             :class="{ active: selectedStatusTab === 'Pending' }"
             @click="selectedStatusTab = 'Pending'"
           >
-            Planning <span class="pill-number">{{ stats.pending }}</span>
+            Pending <span class="pill-number">{{ stats.pending }}</span>
+          </button>
+          <button
+            class="filter-pill pill-progress"
+            :class="{ active: selectedStatusTab === 'Progressing' }"
+            @click="selectedStatusTab = 'Progressing'"
+          >
+            Progressing <span class="pill-number">{{ stats.progressing }}</span>
           </button>
           <button
             class="filter-pill pill-approved"
-            :class="{ active: selectedStatusTab === 'Approved' }"
-            @click="selectedStatusTab = 'Approved'"
+            :class="{ active: selectedStatusTab === 'Approval' }"
+            @click="selectedStatusTab = 'Approval'"
           >
-            Ready for Client <span class="pill-number">{{ stats.approved }}</span>
+            Approval <span class="pill-number">{{ stats.approval }}</span>
           </button>
           <button
             class="filter-pill pill-feedback"
-            :class="{ active: selectedStatusTab === 'feedback' }"
-            @click="selectedStatusTab = 'feedback'"
+            :class="{ active: selectedStatusTab === 'Feedback' }"
+            @click="selectedStatusTab = 'Feedback'"
           >
-            💬 Feedback <span class="pill-number">{{ stats.feedback }}</span>
+            Feedback <span class="pill-number">{{ stats.feedback }}</span>
           </button>
           <button
             class="filter-pill pill-completed"
-            :class="{ active: selectedStatusTab === 'Completed' }"
-            @click="selectedStatusTab = 'Completed'"
+            :class="{ active: selectedStatusTab === 'Complete' }"
+            @click="selectedStatusTab = 'Complete'"
           >
-            Delivered <span class="pill-number">{{ stats.completed }}</span>
+            Complete <span class="pill-number">{{ stats.complete }}</span>
           </button>
         </div>
       </div>
@@ -976,7 +1034,7 @@ onBeforeUnmount(() => {
                 💬 Feedback
               </span>
               <span class="status-badge" :class="proj.statusClass">
-                {{ proj.status }}
+                {{ formatProjectStatusLabel(proj.status, proj.hasFeedback) }}
               </span>
             </div>
           </div>
@@ -1024,13 +1082,6 @@ onBeforeUnmount(() => {
                 ☑️ {{ proj.taskStats.completed }}/{{ proj.taskStats.total }}
               </span>
             </div>
-
-            <button class="btn-open-workspace" @click.stop="openDetailModal(proj)">
-              <span>Workspace</span>
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
-                <polyline points="9 18 15 12 9 6"/>
-              </svg>
-            </button>
           </div>
         </div>
       </div>
@@ -1072,7 +1123,9 @@ onBeforeUnmount(() => {
                 </div>
               </td>
               <td>
-                <span class="status-badge" :class="proj.statusClass">{{ proj.status }}</span>
+                <span class="status-badge" :class="proj.statusClass">
+                  {{ formatProjectStatusLabel(proj.status, proj.hasFeedback) }}
+                </span>
               </td>
               <td>
                 <span class="table-lead-txt">{{ proj.manager }}</span>
@@ -1119,27 +1172,27 @@ onBeforeUnmount(() => {
               <h4>{{ col.label }}</h4>
             </div>
             <span class="col-count-pill">
-              {{ filteredProjects.filter(p => p.status === col.id).length }}
+              {{ filteredProjects.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === col.id).length }}
             </span>
           </div>
 
           <div class="kanban-col-cards">
             <div
-              v-if="filteredProjects.filter(p => p.status === col.id).length === 0"
+              v-if="filteredProjects.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === col.id).length === 0"
               class="kanban-empty-slot"
             >
               No projects in this stage
             </div>
 
             <div
-              v-for="proj in filteredProjects.filter(p => p.status === col.id)"
+              v-for="proj in filteredProjects.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === col.id)"
               :key="proj.id"
               class="kanban-card"
               @click="openDetailModal(proj)"
             >
               <div class="k-top">
                 <span class="k-client">{{ proj.client }}</span>
-                <span v-if="proj.hasFeedback" class="k-feedback-tag">💬 Feedback</span>
+                <span class="status-badge mini" :class="proj.statusClass">{{ formatProjectStatusLabel(proj.status, proj.hasFeedback) }}</span>
               </div>
               <h4 class="k-title">{{ proj.name }}</h4>
               <p v-if="proj.description" class="k-desc">{{ proj.description }}</p>
@@ -1365,6 +1418,9 @@ onBeforeUnmount(() => {
                   </div>
 
                   <div class="t-row-right">
+                    <button class="btn-task-upload-shortcut" @click="openQuickAssetModal(task)" title="Submit Deliverable for this task">
+                      <span>📤</span> Deliver
+                    </button>
                     <select
                       class="t-status-sel"
                       :value="task.status"
@@ -1414,6 +1470,9 @@ onBeforeUnmount(() => {
                         <span v-if="task.due_date" class="t-k-due">
                           📅 {{ formatDate(task.due_date) }}
                         </span>
+                        <button class="btn-task-upload-shortcut mini" @click.stop="openQuickAssetModal(task)" title="Submit Deliverable">
+                          📤
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -2012,6 +2071,16 @@ button, input, select, textarea {
 .status-badge.status-pending {
   background: #fef3c7;
   color: #b45309;
+}
+
+.status-badge.status-approval {
+  background: #f5f3ff;
+  color: #7c3aed;
+}
+
+.status-badge.status-feedback {
+  background: #fdf2f8;
+  color: #db2777;
 }
 
 .status-badge.status-completed {
@@ -3442,6 +3511,113 @@ button, input, select, textarea {
 .btn-qm-submit:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.btn-task-upload-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #2563eb;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.btn-task-upload-shortcut:hover {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
+}
+.btn-task-upload-shortcut.mini {
+  padding: 2px 6px;
+  font-size: 10px;
+  margin-left: auto;
+}
+
+.task-picker-select {
+  border: 1.5px solid #cbd5e1 !important;
+  background-color: #f8fafc;
+  font-weight: 500;
+}
+.task-picker-select:focus {
+  background-color: #ffffff;
+}
+
+.no-tasks-hint {
+  padding: 8px 12px;
+  background: #f8fafc;
+  border-radius: 6px;
+  border: 1px dashed #cbd5e1;
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+.selected-task-pill {
+  margin-top: 8px;
+  padding: 10px 14px;
+  background: #f0f7ff;
+  border: 1px solid #bae6fd;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.task-pill-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-pill-icon {
+  font-size: 14px;
+}
+
+.task-pill-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0369a1;
+  flex: 1;
+}
+
+.task-pill-status {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  background: #e2e8f0;
+  color: #475569;
+}
+.task-pill-status.pending { background: #fef3c7; color: #b45309; }
+.task-pill-status.in-progress { background: #dbeafe; color: #1d4ed8; }
+.task-pill-status.completed { background: #dcfce7; color: #15803d; }
+.task-pill-status.on-hold { background: #f1f5f9; color: #64748b; }
+
+.task-pill-desc {
+  margin: 0;
+  font-size: 11px;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.task-pill-meta {
+  font-size: 11px;
+  color: #0284c7;
+  font-weight: 500;
+}
+
+.field-help-text {
+  font-size: 11px;
+  color: #64748b;
+  font-style: italic;
+  margin-top: 4px;
 }
 
 /* =========================================================================

@@ -4,12 +4,23 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { notifyTelegramCommentAdded } from '../../services/telegramService'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
 import VersionComparer from '../../components/VersionComparer.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+
+const breadcrumbs = computed(() => {
+  if (!asset.value) return []
+  return [
+    { label: 'Approval Projects', to: '/service/approval-projects' },
+    { label: asset.value.project_name || 'Project', to: `/service/approval-projects?projectId=${asset.value.project_id}` },
+    { label: asset.value.asset_name || 'Asset' }
+  ]
+})
 
 const asset = ref(null)
 const loading = ref(true)
@@ -222,7 +233,7 @@ async function submitComment(commentText = '', annotation = null) {
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('comments')
       .insert({
         asset_id: asset.value.asset_id,
@@ -231,7 +242,18 @@ async function submitComment(commentText = '', annotation = null) {
         comment: text.trim(),
         annotation: annotation // stores { x, y } coordinates in JSON
       })
+      .select('*, users!comments_comment_by_fkey(name)')
+      .single()
     if (error) throw error
+
+    // Dispatch notification to Account Service team, Designer, and Lead
+    notifyTelegramCommentAdded({
+      assetId: asset.value.asset_id,
+      projectId: asset.value.project_id,
+      commentBy: userId,
+      commenterName: data?.users?.name || authStore.userName,
+      commentText: text.trim(),
+    }).catch(e => console.warn('notifyTelegramCommentAdded error:', e))
 
     showCommentModal.value = false
     newComment.value = ''
@@ -278,6 +300,9 @@ onMounted(() => {
       </div>
 
       <template v-else>
+        <!-- Breadcrumbs navigation -->
+        <Breadcrumbs :items="breadcrumbs" />
+
         <!-- Header -->
         <div class="detail-header">
           <button class="btn-back" @click="goBack">

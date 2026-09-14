@@ -40,7 +40,7 @@ const adminRoutes = [
   {
     path: '/admin/dashboard',
     name: 'admin-dashboard',
-    component: () => import('../views/DashboardView.vue'),
+    component: () => import('../views/admin/DashboardView.vue'),
     meta: { requiresAuth: true, role: 'Admin Group' },
   },
   {
@@ -64,7 +64,7 @@ const adminRoutes = [
   {
     path: '/admin/roles',
     name: 'admin-roles',
-    component: () => import('../views/admin/DashboardView.vue'),
+    redirect: { name: 'admin-users' },
     meta: { requiresAuth: true, role: 'Admin Group' },
   },
   {

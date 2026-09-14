@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
 import { usePersonalNotesStore } from '../../stores/personalNotes'
@@ -424,14 +425,18 @@ const filteredAssignedTasks = computed(() => {
     timeline: getTaskTimelineInfo(t)
   }))
 
-  if (taskStatusFilter.value === 'In Progress') {
-    list = list.filter(t => t.status === 'In Progress')
+  if (taskStatusFilter.value === 'Progressing' || taskStatusFilter.value === 'In Progress') {
+    list = list.filter(t => t.status === 'In Progress' || t.status === 'Progressing')
   } else if (taskStatusFilter.value === 'Pending') {
     list = list.filter(t => t.status === 'Pending' || t.status === 'Planning')
-  } else if (taskStatusFilter.value === 'Completed') {
-    list = list.filter(t => t.status === 'Completed')
+  } else if (taskStatusFilter.value === 'Approval') {
+    list = list.filter(t => ['Approved', 'Approval', 'Review Required', 'Under Review'].includes(t.status))
+  } else if (taskStatusFilter.value === 'Feedback') {
+    list = list.filter(t => ['Revision', 'Revision Requested', 'Feedback'].includes(t.status))
+  } else if (taskStatusFilter.value === 'Complete' || taskStatusFilter.value === 'Completed') {
+    list = list.filter(t => t.status === 'Completed' || t.status === 'Complete' || t.status === 'Approved')
   } else if (taskStatusFilter.value === 'Active') {
-    list = list.filter(t => t.status !== 'Completed')
+    list = list.filter(t => t.status !== 'Completed' && t.status !== 'Complete')
   } else if (taskStatusFilter.value === 'Urgent') {
     list = list.filter(t => t.status !== 'Completed' && (t.timeline.isOverdue || (t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3)))
   }
@@ -504,11 +509,25 @@ async function changeTaskStatus(task, newStatus) {
 
 // Quick Deliverable Upload modal actions
 function openTaskUploadModal(task) {
-  selectedTaskForUpload.value = task
-  taskUploadName.value = task.task_name
+  selectedTaskForUpload.value = task || null
+  taskUploadName.value = task ? task.task_name : ''
   taskUploadFile.value = null
   taskAutoMoveStatus.value = true
   showTaskUploadModal.value = true
+}
+
+function onSelectDashboardTask(taskId) {
+  if (taskId && taskId !== '__custom__') {
+    const t = (tasks.value || []).find(x => x.task_id === taskId || x.assignment_id === taskId)
+    if (t) {
+      selectedTaskForUpload.value = t
+      taskUploadName.value = t.task_name
+      return
+    }
+  }
+  if (taskId === '__custom__') {
+    taskUploadName.value = ''
+  }
 }
 
 function handleTaskUploadFileChange(e) {
@@ -742,6 +761,9 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-else>
+        <!-- Breadcrumbs Navigation -->
+        <Breadcrumbs :items="[{ label: 'Designer', to: '/designer/dashboard' }, { label: 'Dashboard' }]" />
+
         <!-- 1. Hero Card -->
         <div class="dashboard-hero-card">
           <div class="hero-left">
@@ -916,7 +938,7 @@ onBeforeUnmount(() => {
               <div class="task-toolbar-row">
                 <div class="task-filter-pills">
                   <button
-                    v-for="filter in ['All', 'Active', 'In Progress', 'Pending', 'Completed']"
+                    v-for="filter in ['All', 'Pending', 'Progressing', 'Approval', 'Feedback', 'Complete']"
                     :key="filter"
                     class="task-pill-btn"
                     :class="{ active: taskStatusFilter === filter }"
@@ -1230,7 +1252,7 @@ onBeforeUnmount(() => {
           <div class="modal-body">
             <div class="form-group">
               <label class="form-label">Deliverable Name</label>
-              <input v-model="taskUploadName" type="text" class="form-input" />
+              <input v-model="taskUploadName" type="text" class="form-input" placeholder="e.g. Hero Banner v1" required />
             </div>
             <div class="form-group">
               <label class="form-label">File</label>
@@ -1307,10 +1329,11 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  background: #eff6ff;
-  color: #2563eb;
-  padding: 4px 11px;
+  background: rgba(1, 82, 204, 0.05);
+  color: #0152cc;
+  padding: 4px 12px;
   border-radius: 999px;
+  border: 1px solid rgba(1, 82, 204, 0.15);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.4px;
@@ -1322,15 +1345,15 @@ onBeforeUnmount(() => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
-  animation: pulse 2s infinite;
+  background-color: #0152cc;
+  box-shadow: 0 0 0 rgba(1, 82, 204, 0.4);
+  animation: pulseRing 2s infinite;
 }
 
-@keyframes pulse {
-  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.4); }
-  70% { transform: scale(1); box-shadow: 0 0 0 6px rgba(37, 99, 235, 0); }
-  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.5); }
+  70% { box-shadow: 0 0 0 7px rgba(1, 82, 204, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0); }
 }
 
 .hero-greeting {

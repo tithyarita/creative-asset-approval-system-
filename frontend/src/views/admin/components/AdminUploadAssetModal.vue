@@ -22,6 +22,10 @@ const uploadAssetForm = ref({
 const uploadAssetFile = ref(null)
 const uploadAssetCoverFile = ref(null)
 const uploadProjects = ref([])
+const projectTasks = ref([])
+const tasksLoading = ref(false)
+const selectedTaskId = ref('')
+const selectedTaskObject = ref(null)
 
 function getFileTypeLabel(fileType) {
   if (!fileType) return 'File'
@@ -65,6 +69,57 @@ async function fetchProjectsForUpload() {
     uploadProjects.value = data || []
   } catch (err) {
     console.error('fetchProjectsForUpload error', err)
+  }
+}
+
+async function fetchProjectTasks(projectId) {
+  if (!projectId) {
+    projectTasks.value = []
+    selectedTaskId.value = ''
+    selectedTaskObject.value = null
+    return
+  }
+  tasksLoading.value = true
+  try {
+    const { data, error } = await supabase
+      .from('project_tasks')
+      .select('*')
+      .eq('project_id', projectId)
+      .order('created_at', { ascending: true })
+    if (error) throw error
+    projectTasks.value = data || []
+  } catch (err) {
+    console.error('fetchProjectTasks error', err)
+    projectTasks.value = []
+  } finally {
+    tasksLoading.value = false
+  }
+}
+
+function onProjectChange() {
+  uploadAssetForm.value.asset_name = ''
+  selectedTaskId.value = ''
+  selectedTaskObject.value = null
+  if (uploadAssetForm.value.project_id) {
+    fetchProjectTasks(uploadAssetForm.value.project_id)
+  } else {
+    projectTasks.value = []
+  }
+}
+
+function onSelectTask(taskId) {
+  selectedTaskId.value = taskId
+  if (taskId && taskId !== '__custom__') {
+    const task = projectTasks.value.find(t => t.task_id === taskId)
+    if (task) {
+      selectedTaskObject.value = task
+      uploadAssetForm.value.asset_name = task.task_name
+      return
+    }
+  }
+  selectedTaskObject.value = null
+  if (taskId === '__custom__') {
+    uploadAssetForm.value.asset_name = ''
   }
 }
 
@@ -151,6 +206,18 @@ async function uploadAssetFromDashboard() {
       })
     if (versionError) throw versionError
 
+    // Advance task status if pending
+    if (selectedTaskObject.value && selectedTaskObject.value.status === 'Pending') {
+      try {
+        await supabase
+          .from('project_tasks')
+          .update({ status: 'In Progress' })
+          .eq('task_id', selectedTaskObject.value.task_id)
+      } catch (taskErr) {
+        console.warn('Could not update task status:', taskErr)
+      }
+    }
+
     emit('success')
   } catch (err) {
     console.error('uploadAssetFromDashboard error', err)
@@ -177,17 +244,37 @@ onMounted(() => {
       </div>
       <form @submit.prevent="uploadAssetFromDashboard" class="modal-body-form">
         <div class="form-group">
-          <label>Asset Name <span class="req">*</span></label>
-          <input v-model="uploadAssetForm.asset_name" type="text" placeholder="e.g., Hero Banner v1" required />
-        </div>
-        <div class="form-group">
           <label>Project <span class="req">*</span></label>
-          <select v-model="uploadAssetForm.project_id" required>
+          <select v-model="uploadAssetForm.project_id" @change="onProjectChange" required>
             <option value="">-- Select Project --</option>
             <option v-for="project in uploadProjects" :key="project.project_id" :value="project.project_id">
               {{ project.project_name }}
             </option>
           </select>
+        </div>
+
+        <div v-if="uploadAssetForm.project_id" class="form-group">
+          <label>Select Project Task Name</label>
+          <select
+            v-if="!tasksLoading && projectTasks.length > 0"
+            :value="selectedTaskId"
+            @change="onSelectTask($event.target.value)"
+          >
+            <option value="">-- Choose Task Name from Project --</option>
+            <option v-for="t in projectTasks" :key="t.task_id" :value="t.task_id">
+              🎯 {{ t.task_name }} ({{ t.status }})
+            </option>
+            <option value="__custom__">✏️ Custom Asset Name (Enter manually)</option>
+          </select>
+          <div v-else-if="!tasksLoading && projectTasks.length === 0" style="padding: 8px 12px; background: #f8fafc; border-radius: 6px; font-size: 12px; color: #64748b;">
+            ℹ️ No tasks in this project. You can type a custom asset name below.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Asset Name <span class="req">*</span></label>
+          <input v-model="uploadAssetForm.asset_name" type="text" placeholder="e.g., Hero Banner v1" required />
+          <span v-if="selectedTaskObject" style="font-size: 11px; color: #64748b; font-style: italic;">Auto-filled from task name. You can refine or edit if needed.</span>
         </div>
         <div class="form-group">
           <label>File <span class="req">*</span></label>

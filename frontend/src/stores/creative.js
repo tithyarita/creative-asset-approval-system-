@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { supabase } from '../lib/supabase'
+import { notifyTelegramCommentAdded } from '../services/telegramService'
 
 export const useCreativeStore = defineStore('creative', () => {
   const projects = ref([])
@@ -76,11 +77,11 @@ export const useCreativeStore = defineStore('creative', () => {
     const map = {
       'Planning': '#6b7280',
       'Pending': '#f59e0b',
-      'In Progress': '#2563eb',
+      'In Progress': '#3b82f6',
       'Review Required': '#d97706',
       'Urgent Attention': '#dc2626',
-      'Approved': '#059669',
-      'Completed': '#16a34a',
+      'Approved': '#8b5cf6',
+      'Completed': '#10b981',
       'On Hold': '#9ca3af',
     }
     return map[status] || '#6b7280'
@@ -247,7 +248,7 @@ export const useCreativeStore = defineStore('creative', () => {
           designer: p.designer_name || '',
           status: p.status || 'Planning',
           startDate: p.start_date,
-          progress: p.status === 'Completed' ? 100 : (p.status === 'In Progress' ? 50 : 0),
+          progress: p.status === 'Completed' ? 100 : (p.status === 'Approved' ? 80 : (p.status === 'In Progress' ? 50 : 20)),
           statusClass: getStatusClass(p.status),
           barColor: getStatusColor(p.status),
           projects_files: filesArr,
@@ -647,6 +648,15 @@ export const useCreativeStore = defineStore('creative', () => {
           comment: commentText.trim(),
         })
       if (error) throw error
+      
+      // Dispatch notification to Account Service, Creative Lead, and Designer
+      notifyTelegramCommentAdded({
+        assetId,
+        projectId,
+        commentBy: userId,
+        commentText: commentText.trim(),
+      }).catch(e => console.warn('notifyTelegramCommentAdded error:', e))
+
       await fetchAssetComments(projectId, userId)
     } catch (err) {
       console.error('submitAssetComment error:', err)
@@ -675,6 +685,15 @@ export const useCreativeStore = defineStore('creative', () => {
           comment: commentText.trim(),
         })
       if (error) throw error
+
+      // Dispatch notification to Account Service and Project Lead
+      notifyTelegramCommentAdded({
+        assetId: null,
+        projectId,
+        commentBy: userId,
+        commentText: commentText.trim(),
+      }).catch(e => console.warn('notifyTelegramCommentAdded error:', e))
+
       await fetchProjectComments(projectId)
     } catch (err) {
       console.error('submitProjectComment error:', err)

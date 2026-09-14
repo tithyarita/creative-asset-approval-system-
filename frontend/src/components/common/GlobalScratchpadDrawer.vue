@@ -97,10 +97,10 @@ function goToFullBoard() {
       title="Quick Notes & Scratchpad"
     >
       <span class="btn-icon">📝</span>
-      <span class="btn-text">Scratchpad</span>
       <span v-if="notesStore.stickyNotes.length > 0" class="btn-badge">
         {{ notesStore.stickyNotes.length }}
       </span>
+      <span class="cute-tooltip">Scratchpad</span>
     </button>
 
     <!-- Slide-over Drawer Backdrop -->
@@ -278,43 +278,95 @@ function goToFullBoard() {
   position: fixed;
   bottom: 24px;
   right: 28px;
+  width: 48px;
+  height: 48px;
   background: #0f172a;
   color: white;
-  border: 1px solid rgba(255,255,255,0.15);
-  border-radius: 30px;
-  padding: 10px 18px;
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  border-radius: 50%;
+  padding: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 800;
+  justify-content: center;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28), 0 2px 6px rgba(0,0,0,0.1);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28), 0 2px 6px rgba(0, 0, 0, 0.1);
   z-index: 990;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .floating-scratchpad-btn:hover {
   background: #0152cc;
-  transform: translateY(-2px);
-  box-shadow: 0 12px 28px rgba(1, 82, 204, 0.35);
+  transform: translateY(-3px) scale(1.08);
+  box-shadow: 0 12px 28px rgba(1, 82, 204, 0.4), 0 0 16px rgba(56, 189, 248, 0.25);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.floating-scratchpad-btn:active {
+  transform: scale(0.95);
 }
 
 .floating-scratchpad-btn.active {
   background: #0152cc;
+  box-shadow: 0 8px 24px rgba(1, 82, 204, 0.35);
+  transform: rotate(12deg) scale(1.05);
 }
 
 .btn-icon {
-  font-size: 15px;
+  font-size: 22px;
+  line-height: 1;
+  transition: transform 0.25s ease;
+}
+
+.floating-scratchpad-btn:hover .btn-icon {
+  transform: scale(1.15) rotate(-8deg);
 }
 
 .btn-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
   background: #f59e0b;
-  color: #78350f;
-  font-size: 11px;
+  color: #ffffff;
+  font-size: 10px;
   font-weight: 800;
-  padding: 1px 6px;
-  border-radius: 10px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+  animation: cutePulse 2s infinite;
+}
+
+@keyframes cutePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.15); }
+}
+
+/* Cute Tooltip on Hover */
+.cute-tooltip {
+  position: absolute;
+  right: calc(100% + 10px);
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 8px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(6px);
+  transition: all 0.2s ease;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.floating-scratchpad-btn:hover .cute-tooltip {
+  opacity: 1;
+  transform: translateX(0);
 }
 
 /* Drawer Backdrop */

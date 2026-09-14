@@ -24,7 +24,7 @@ const staticPages = [
   { label: 'Go to Personal Notes', description: 'Open personal Kanban scratchpad and sticky wall', route: '/notes', icon: 'notes', roles: ['Admin', 'Creative Lead', 'Designer', 'Account Service', 'Service'] },
   { label: 'Go to User Management', description: 'Manage users, roles, and profiles', route: '/admin/users', icon: 'users', roles: ['Admin'] },
   { label: 'Go to Audit Logs', description: 'View database operations audit trail', route: '/admin/audit-logs', icon: 'audit', roles: ['Admin'] },
-  { label: 'Go to Settings', description: 'Configure workspace settings and webhooks', route: '/admin/settings', icon: 'settings', roles: ['Admin'] },
+  { label: 'Go to Settings', description: 'Configure notification alerts and workspace preferences', route: '/admin/settings', icon: 'settings', roles: ['Admin', 'Creative Lead', 'Designer'] },
 ]
 
 // Actions mapped to buttons or routes
@@ -152,6 +152,8 @@ const allResults = computed(() => {
       resolvedRoute = userRole.value === 'Creative Lead' ? '/creativelead/assets' : (userRole.value === 'Designer' ? '/designer/assets' : (userRole.value === 'Account Service' || userRole.value === 'Service' ? '/service/approval-projects' : '/admin/assets'))
     } else if (p.label === 'Go to Personal Notes') {
       resolvedRoute = userRole.value === 'Creative Lead' ? '/creativelead/notes' : (userRole.value === 'Designer' ? '/designer/notes' : (userRole.value === 'Account Service' || userRole.value === 'Service' ? '/service/notes' : '/admin/notes'))
+    } else if (p.label === 'Go to Settings') {
+      resolvedRoute = userRole.value === 'Creative Lead' ? '/creativelead/settings' : (userRole.value === 'Designer' ? '/designer/settings' : '/admin/settings')
     }
     list.push({ type: 'page', ...p, route: resolvedRoute })
   })

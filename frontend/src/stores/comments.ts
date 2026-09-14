@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { supabase } from '../lib/supabase'
+import { notifyTelegramCommentAdded } from '../services/telegramService'
 import type { CommentRow } from '../types'
 
 export const useCommentStore = defineStore('comments', () => {
@@ -115,6 +116,15 @@ export const useCommentStore = defineStore('comments', () => {
         .select()
         .single()
       if (error) throw error
+
+      // Dispatch notification to Account Service, Creative Lead, and Designer
+      notifyTelegramCommentAdded({
+        assetId: payload.asset_id,
+        projectId: payload.project_id,
+        commentBy: payload.comment_by,
+        commentText: payload.comment,
+      }).catch(e => console.warn('notifyTelegramCommentAdded error:', e))
+
       return data
     } catch (err) {
       console.error('Error inserting comment:', err)

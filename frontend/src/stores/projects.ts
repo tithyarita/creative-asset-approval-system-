@@ -45,11 +45,11 @@ export const useProjectStore = defineStore('projects', () => {
         } else if (p.status === 'Approved') {
           badge = 'ready'
           notes = 'Lead Approved - Ready for Client Review'
-          progress = 90
+          progress = 80
         } else if (p.status === 'Pending') {
           badge = 'urgent'
           notes = totalAssets > 0 ? `${approvedAssets}/${totalAssets} Assets Approved` : 'Awaiting Assignment'
-          progress = totalAssets > 0 ? Math.round((approvedAssets / totalAssets) * 100) : 10
+          progress = totalAssets > 0 ? Math.round((approvedAssets / totalAssets) * 100) : 20
         } else {
           badge = 'active'
           notes = totalAssets > 0 ? `${approvedAssets}/${totalAssets} Assets Approved` : 'In Progress'

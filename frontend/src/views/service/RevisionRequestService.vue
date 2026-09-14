@@ -1,48 +1,51 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { useProjectStore } from '../../stores/projects'
 import { useAssetStore } from '../../stores/assets'
 import { useCommentStore } from '../../stores/comments'
 import { useUserStore } from '../../stores/users'
 import { useAuthStore } from '../../stores/auth'
-import BaseModal from '../../components/common/BaseModal.vue'
-import BaseInput from '../../components/common/BaseInput.vue'
-import BaseButton from '../../components/common/BaseButton.vue'
 import { notifyTelegramRevisionRequested } from '../../services/telegramService'
 
+const router = useRouter()
 const authStore = useAuthStore()
 const projectStore = useProjectStore()
 const assetStore = useAssetStore()
 const commentStore = useCommentStore()
 const userStore = useUserStore()
 
-const stats = ref([
-  { label: 'Pending Memos', value: '0', tone: 'warning' },
-  { label: 'Awaiting Client Sign-Off', value: '0', tone: 'info' },
-  { label: 'Signed-Off', value: '0', tone: 'positive' },
-  { label: 'Past Due', value: '0', tone: 'danger' },
-])
-
+// State
+const loading = ref(true)
+const currentUserName = ref('Account Executive')
+const searchQuery = ref('')
+const priorityFilter = ref('all')
 const requests = ref([])
 const selectedRequest = ref(null)
-const searchQuery = ref('')
-const statusFilter = ref('all')
-const loading = ref(true)
 
-// Modal state for logging client feedback
+// Modal State
 const showCreateModal = ref(false)
 const submitLoading = ref(false)
 const projectsList = ref([])
 const assetsList = ref([])
+const toastMessage = ref('')
 
 const newRequestForm = ref({
   project_id: '',
   asset_id: '',
   feedback: '',
   priority: 'High',
-  due_date: '',
 })
+
+// KPI Stats
+const stats = ref([
+  { label: 'Active Memos', value: '0', info: 'Feedback Notes', tone: 'amber' },
+  { label: 'In Revision', value: '0', info: 'Designer Tasks', tone: 'rose' },
+  { label: 'Client Accounts', value: '0', info: 'Active Clients', tone: 'blue' },
+  { label: 'Signed-Off Projects', value: '0', info: 'Closed Cases', tone: 'emerald' },
+])
 
 function formatFileSize(bytes) {
   if (!bytes) return 'N/A'
@@ -51,75 +54,126 @@ function formatFileSize(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
 
+function timeAgo(dateStr) {
+  if (!dateStr) return ''
+  const d = new Date(dateStr)
+  const now = new Date()
+  const diffMs = now - d
+  const mins = Math.floor(diffMs / 60000)
+  const hours = Math.floor(diffMs / 3600000)
+  const days = Math.floor(diffMs / 86400000)
+  if (mins < 1) return 'Just now'
+  if (mins < 60) return `${mins}m ago`
+  if (hours < 24) return `${hours}h ago`
+  if (days === 1) return 'Yesterday'
+  if (days < 30) return `${days}d ago`
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+function formatDateDisplay(dateStr) {
+  if (!dateStr) return 'N/A'
+  return new Date(dateStr).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  })
+}
+
+// Navigation helpers
+function goToCabinets(projectId) {
+  if (projectId) {
+    router.push({ name: 'service-approval-projects', query: { projectId } })
+  } else {
+    router.push({ name: 'service-approval-projects' })
+  }
+}
+
+// Data Fetching
 async function fetchRevisionRequests() {
   loading.value = true
   try {
     const fetchedRequests = []
 
-    // 1. Fetch assets with status 'Revision' using store
+    // 1. Fetch user profile
+    if (authStore.user?.id) {
+      try {
+        const profile = await userStore.fetchUserProfile(authStore.user.id)
+        currentUserName.value = profile?.name || authStore.userName || authStore.user.email?.split('@')[0] || 'Account Executive'
+      } catch {
+        currentUserName.value = authStore.userName || 'Account Executive'
+      }
+    }
+
+    // 2. Fetch assets with status 'Revision'
     const assetsData = await assetStore.fetchAssetsByStatus('Revision')
 
     for (const asset of assetsData) {
-      // Fetch comments for this asset using store
       const comments = await commentStore.fetchAssetComments(asset.asset_id)
       const instructions = comments.map(c => c.comment)
       const lastComment = comments.length > 0 ? comments[comments.length - 1].comment : 'Revision requested by team'
 
-      // Construct a realistic timeline
       const timeline = [
-        { label: 'Asset Uploaded', date: new Date(asset.created_at).toLocaleString(), tone: 'positive' },
+        { label: 'Asset Uploaded', date: formatDateDisplay(asset.created_at), time: timeAgo(asset.created_at), tone: 'neutral' },
         ...comments.map(c => ({
           label: `Comment by ${c.author || 'User'}`,
-          date: new Date(c.created_at).toLocaleString(),
+          date: formatDateDisplay(c.created_at),
+          time: timeAgo(c.created_at),
           tone: 'info'
         }))
       ]
 
       fetchedRequests.push({
-        id: `#REV-${asset.asset_id.slice(0, 4).toUpperCase()}`,
+        id: `#REV-${asset.asset_id.slice(0, 5).toUpperCase()}`,
         asset_id: asset.asset_id,
         project_id: asset.project_id,
         title: asset.asset_name,
-        project: asset.projects?.project_name || 'N/A',
-        client: asset.projects?.client_name || 'N/A',
+        project: asset.projects?.project_name || 'Project',
+        client: asset.projects?.client_name || 'Client',
         status: 'Revision Requested',
         priority: 'High',
-        dueDate: new Date(asset.updated_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+        rawDate: asset.updated_at || asset.created_at,
+        dateDisplay: formatDateDisplay(asset.updated_at || asset.created_at),
+        timeAgo: timeAgo(asset.updated_at || asset.created_at),
         requestedBy: 'Client Feedback',
-        summary: lastComment,
-        instructions: instructions.length > 0 ? instructions : ['Please check comments for requested changes.'],
+        summary: lastComment.replace(/\[Client Feedback[^\]]*\]\s*/, ''),
+        instructions: instructions.length > 0 ? instructions.map(i => i.replace(/\[Client Feedback[^\]]*\]\s*/, '')) : ['Please review asset comments for detailed change instructions.'],
         timeline: timeline,
         attachments: asset.file_name ? [{ name: asset.file_name, size: formatFileSize(asset.file_size) }] : []
       })
     }
 
-    // 2. Fetch project-level client comments using store
+    // 3. Fetch project-level client comments
     const projectCommentsData = await commentStore.fetchProjectLevelFeedbackLogs()
 
     for (const comment of projectCommentsData) {
       const timeline = [
-        { label: 'Feedback Logged', date: new Date(comment.created_at).toLocaleString(), tone: 'warning' }
+        { label: 'Client Memo Logged', date: formatDateDisplay(comment.created_at), time: timeAgo(comment.created_at), tone: 'neutral' }
       ]
 
       fetchedRequests.push({
         id: `#PRJ-${comment.comment_id.toString().slice(-4).toUpperCase()}`,
         asset_id: null,
         project_id: comment.project_id,
-        title: 'General Project Revision',
-        project: comment.projects?.project_name || 'N/A',
-        client: comment.projects?.client_name || 'N/A',
+        title: 'Project-Wide Directive',
+        project: comment.projects?.project_name || 'Project',
+        client: comment.projects?.client_name || 'Client',
         status: 'Revision Requested',
         priority: 'Medium',
-        dueDate: new Date(comment.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+        rawDate: comment.created_at,
+        dateDisplay: formatDateDisplay(comment.created_at),
+        timeAgo: timeAgo(comment.created_at),
         requestedBy: comment.users?.name || 'Account Service',
-        summary: comment.comment,
-        instructions: [comment.comment],
+        summary: comment.comment.replace(/\[Client Feedback[^\]]*\]\s*/, ''),
+        instructions: [comment.comment.replace(/\[Client Feedback[^\]]*\]\s*/, '')],
         timeline: timeline,
         attachments: []
       })
     }
 
+    // Sort newest first
+    fetchedRequests.sort((a, b) => new Date(b.rawDate) - new Date(a.rawDate))
     requests.value = fetchedRequests
+
     if (fetchedRequests.length > 0) {
       const currentSelectedId = selectedRequest.value?.asset_id || selectedRequest.value?.id
       const match = fetchedRequests.find(r => (r.asset_id && r.asset_id === currentSelectedId) || r.id === currentSelectedId)
@@ -128,17 +182,19 @@ async function fetchRevisionRequests() {
       selectedRequest.value = null
     }
 
-    // 3. Fetch stats using store
-    const [openCount, pendingCount, approvedCount] = await Promise.all([
+    // 4. Update Stats
+    const [revCount, compCount] = await Promise.all([
       assetStore.fetchAssetsCountByStatus('Revision'),
-      assetStore.fetchAssetsCountByStatus('Pending'),
       assetStore.fetchAssetsCountByStatus('Approved'),
     ])
 
-    stats.value[0].value = openCount + projectCommentsData.length
-    stats.value[1].value = pendingCount
-    stats.value[2].value = approvedCount
-    stats.value[3].value = 0 // Overdue default
+    const distinctClients = new Set(fetchedRequests.map(r => r.client).filter(Boolean)).size
+
+    stats.value[0].value = fetchedRequests.length.toString()
+    stats.value[1].value = revCount.toString()
+    stats.value[2].value = distinctClients.toString()
+    stats.value[3].value = compCount.toString()
+
   } catch (err) {
     console.error('Error fetching revision requests:', err)
   } finally {
@@ -146,9 +202,10 @@ async function fetchRevisionRequests() {
   }
 }
 
+// Fetch Projects & Assets for Create Modal
 async function fetchProjectsAndAssets() {
   try {
-    projectsList.value = await projectStore.fetchAllProjects('Completed')
+    projectsList.value = await projectStore.fetchAllProjects()
   } catch (err) {
     console.error('Error fetching projects list:', err)
   }
@@ -166,7 +223,6 @@ async function handleProjectChange() {
   }
 }
 
-// Ensure selectedRequest in script updates correctly on selection change
 function selectRequest(request) {
   selectedRequest.value = request
 }
@@ -177,26 +233,13 @@ function openCreateRequestModal() {
     asset_id: '',
     feedback: '',
     priority: 'High',
-    due_date: '',
   }
   assetsList.value = []
   showCreateModal.value = true
   fetchProjectsAndAssets()
 }
 
-const currentUserName = ref('')
-
-async function fetchCurrentUserName() {
-  if (!authStore.user?.id) return
-  try {
-    const profile = await userStore.fetchUserProfile(authStore.user.id)
-    currentUserName.value = profile?.name || authStore.user.email || 'Account Service'
-  } catch (err) {
-    console.error('Error fetching current user name:', err)
-    currentUserName.value = authStore.user?.email || 'Account Service'
-  }
-}
-
+// Submit Revision Request
 async function submitRevisionRequest() {
   if (!newRequestForm.value.project_id || !newRequestForm.value.feedback.trim()) return
   submitLoading.value = true
@@ -204,14 +247,14 @@ async function submitRevisionRequest() {
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    const loggedBy = currentUserName.value || authStore.user?.email || 'Account Service'
+    const loggedBy = currentUserName.value || 'Account Service'
     const commentText = `[Client Feedback - Logged by ${loggedBy}] ${newRequestForm.value.feedback.trim()}`
 
     if (newRequestForm.value.asset_id) {
-      // 1. Update specific asset status to 'Revision'
+      // 1. Update asset status to Revision
       await assetStore.updateAssetStatus(newRequestForm.value.asset_id, 'Revision')
 
-      // 2. Insert comment using store
+      // 2. Insert comment
       await commentStore.insertComment({
         asset_id: newRequestForm.value.asset_id,
         project_id: newRequestForm.value.project_id,
@@ -219,10 +262,10 @@ async function submitRevisionRequest() {
         comment: commentText,
       })
 
-      // 3. Update project status to 'In Progress'
+      // 3. Update project status to In Progress
       await projectStore.updateProjectStatus(newRequestForm.value.project_id, 'In Progress')
 
-      // 4. Dispatch Telegram notification directly
+      // 4. Dispatch Telegram Notification
       notifyTelegramRevisionRequested({
         assetId: newRequestForm.value.asset_id,
         projectId: newRequestForm.value.project_id,
@@ -230,8 +273,9 @@ async function submitRevisionRequest() {
         requesterName: loggedBy,
         feedback: newRequestForm.value.feedback.trim(),
       }).catch(e => console.warn('Telegram revision notification error:', e))
+
     } else {
-      // 1. Insert comment containing client feedback at project level using store
+      // 1. Insert Project level comment
       await commentStore.insertComment({
         asset_id: null,
         project_id: newRequestForm.value.project_id,
@@ -239,10 +283,10 @@ async function submitRevisionRequest() {
         comment: commentText,
       })
 
-      // 2. Update project status to 'In Progress'
+      // 2. Update project status to In Progress
       await projectStore.updateProjectStatus(newRequestForm.value.project_id, 'In Progress')
 
-      // 3. Dispatch Telegram notification directly
+      // 3. Dispatch Telegram Notification
       notifyTelegramRevisionRequested({
         assetId: null,
         projectId: newRequestForm.value.project_id,
@@ -253,1040 +297,1532 @@ async function submitRevisionRequest() {
     }
 
     showCreateModal.value = false
+    showToast('✓ Client revision memo logged successfully!')
     await fetchRevisionRequests()
+
   } catch (err) {
     console.error('Error submitting revision request:', err)
-    alert('Failed to submit revision request: ' + (err.message || err))
+    alert('Failed to submit revision memo: ' + (err.message || err))
   } finally {
     submitLoading.value = false
   }
 }
 
+function showToast(msg) {
+  toastMessage.value = msg
+  setTimeout(() => {
+    toastMessage.value = ''
+  }, 4000)
+}
+
+function copyDirectives() {
+  if (!selectedRequest.value) return
+  const text = selectedRequest.value.instructions.join('\n\n')
+  navigator.clipboard.writeText(text).then(() => {
+    showToast('✓ Directives copied to clipboard!')
+  })
+}
+
+// Filtered Requests
 const filteredRequests = computed(() => {
   return (requests.value || []).filter(request => {
-    const matchesSearch = [request.id, request.title, request.project, request.client]
-      .join(' ')
-      .toLowerCase()
-      .includes(searchQuery.value.toLowerCase())
+    const query = searchQuery.value.trim().toLowerCase()
+    const matchesSearch = !query || [
+      request.id,
+      request.title,
+      request.project,
+      request.client,
+      request.summary,
+    ].some(val => val && val.toLowerCase().includes(query))
 
-    const matchesStatus = statusFilter.value === 'all' || request.status === statusFilter.value
-    return matchesSearch && matchesStatus
+    const matchesPriority = priorityFilter.value === 'all' || request.priority.toLowerCase() === priorityFilter.value.toLowerCase()
+
+    return matchesSearch && matchesPriority
   })
 })
 
 onMounted(() => {
   fetchRevisionRequests()
-  fetchCurrentUserName()
 })
 </script>
 
 <template>
   <DashboardLayout>
-    <div class="dashboard-wrapper">
-      <div v-if="loading" class="dashboard-loading-overlay">
-        <div class="spinner"></div>
-        <p>Organizing your desk...</p>
+    <div class="revision-hub-page">
+
+      <!-- Toast Feedback Banner -->
+      <transition name="toast-fade">
+        <div v-if="toastMessage" class="toast-banner">
+          <span>{{ toastMessage }}</span>
+          <button class="toast-close" @click="toastMessage = ''">✕</button>
+        </div>
+      </transition>
+
+      <!-- Loading State -->
+      <div v-if="loading" class="desk-loading-wrapper">
+        <div class="desk-spinner"></div>
+        <p class="desk-loading-text">Loading client feedback inbox & directives...</p>
       </div>
 
-      <section v-else class="revision-page">
-        <header class="revision-header">
-          <div>
-            <p class="eyebrow">Feedback Tray</p>
-            <h1>Review client revision notes and forward adjustments to your team.</h1>
+      <template v-else>
+        <!-- Breadcrumbs Navigation -->
+        <Breadcrumbs :items="[{ label: 'Account Service', to: '/service/dashboard' }, { label: 'Feedback Inbox' }]" />
+
+        <!-- ================= TOP HERO SECTION ================= -->
+        <header class="desk-hero-banner">
+          <div class="hero-content">
+            <div class="hero-badge-row">
+              <span class="live-pulse-badge">
+                <span class="pulse-dot"></span>
+                <span>Client Feedback & Revision Directives</span>
+              </span>
+              <span class="hero-date-chip">📅 {{ new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) }}</span>
+            </div>
+
+            <h1 class="hero-greeting">
+              Feedback Inbox & Directives
+            </h1>
+            <p class="hero-description">
+              Log client change requests, forward revision directives to design teams, and inspect feedback audit history.
+            </p>
           </div>
-          <BaseButton variant="primary" @click="openCreateRequestModal">Log Client Memo</BaseButton>
+
+          <!-- Quick Action Button -->
+          <div class="hero-action-buttons">
+            <button class="btn-desk-primary" @click="openCreateRequestModal">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              <span>Log Client Memo</span>
+            </button>
+
+            <button class="btn-desk-secondary" @click="goToCabinets()">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19C22 20.1 21.1 21 20 21H4C2.9 21 2 20.1 2 19V5C2 3.9 2.9 3 4 3H9L11 5H20C21.1 5 22 5.9 22 7V19Z"></path>
+              </svg>
+              <span>Filing Cabinets</span>
+            </button>
+          </div>
         </header>
 
-        <div class="stats-grid">
-          <article v-for="stat in stats" :key="stat.label" class="stat-card">
-            <div class="stat-label-row">
-              <span class="stat-label">{{ stat.label }}</span>
-              <span class="stat-badge" :class="stat.tone">{{ stat.value }}</span>
+        <!-- ================= 4 KPI SUMMARY METRICS ================= -->
+        <section class="desk-stats-grid">
+          <div 
+            v-for="item in stats" 
+            :key="item.label" 
+            class="stat-metric-card" 
+          >
+            <div class="stat-card-top">
+              <div class="stat-icon-wrap" :class="`icon-${item.tone}`">
+                <!-- Active Memos -->
+                <svg v-if="item.label === 'Active Memos'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></svg>
+                <!-- In Revision -->
+                <svg v-else-if="item.label === 'In Revision'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                <!-- Client Accounts -->
+                <svg v-else-if="item.label === 'Client Accounts'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+                <!-- Signed-Off Projects -->
+                <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+              </div>
+
+              <span class="stat-tag" :class="`tag-${item.tone}`">{{ item.info }}</span>
             </div>
-          </article>
+
+            <div class="stat-card-bottom">
+              <span class="stat-number" :class="`num-${item.tone}`">{{ item.value }}</span>
+              <span class="stat-title">{{ item.label }}</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= MAIN 2-COLUMN SPLIT WORKSPACE ================= -->
+        <div v-if="requests.length === 0" class="empty-desk-card">
+          <div class="empty-ico">📭</div>
+          <h3>Your feedback inbox is clear</h3>
+          <p>No active revision requests or client memos pending. Great job!</p>
+          <button class="btn-desk-primary btn-sm-empty" @click="openCreateRequestModal">
+            + Log Client Memo
+          </button>
         </div>
 
-        <div v-if="filteredRequests.length === 0" class="empty-state-card">
-          <h3>No active client memos found</h3>
-          <p>Great job! Your desk is clear and there are no adjustments pending.</p>
-        </div>
-        
-        <div v-else class="revision-layout">
-          <!-- Left Panel: Scrollable list of memos -->
-          <aside class="request-panel">
-            <div class="panel-header">
-              <h2>Pending Memos</h2>
-              <p>Newest client feedback notes assigned to the team.</p>
+        <div v-else class="revision-split-grid">
+
+          <!-- ================= LEFT COLUMN: MEMO MASTER LIST ================= -->
+          <div class="memos-list-panel">
+            <div class="panel-header-simple">
+              <div>
+                <span class="eyebrow-text">Active Tray</span>
+                <h3 class="panel-heading-md">Pending Memos</h3>
+              </div>
+              <span class="count-badge-neutral">{{ filteredRequests.length }}</span>
             </div>
 
-            <div class="search-panel">
-              <div class="search-input-wrapper">
-                <svg viewBox="0 0 24 24" width="16" height="16" class="search-icon"><circle cx="11" cy="11" r="8" stroke="#9ca3af" stroke-width="1.5" fill="none"/><path d="M21 21L16.65 16.65" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <!-- Search & Priority Filter -->
+            <div class="list-toolbar">
+              <div class="search-input-wrap">
+                <svg viewBox="0 0 24 24" width="13" height="13" class="search-ico">
+                  <circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="1.8" fill="none"/>
+                  <path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
                 <input
                   v-model="searchQuery"
                   type="text"
                   placeholder="Search memos, projects, clients..."
+                  class="desk-search-field"
                 />
               </div>
-              <select v-model="statusFilter" class="filter-select">
-                <option value="all">All statuses</option>
-                <option value="Revision Requested">Revision Requested</option>
+
+              <select v-model="priorityFilter" class="custom-desk-select">
+                <option value="all">All Priorities</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="urgent">Urgent</option>
+                <option value="low">Low</option>
               </select>
             </div>
 
-            <ul class="request-list">
-              <li
-                v-for="request in filteredRequests"
-                :key="request.id"
-                :class="['request-item', { active: request.id === selectedRequest?.id }]"
-                @click="selectRequest(request)"
+            <!-- List of Memos -->
+            <div class="memos-scrollable-tray">
+              <div
+                v-for="req in filteredRequests"
+                :key="req.id"
+                class="memo-item-card"
+                :class="{ active: req.id === selectedRequest?.id }"
+                @click="selectRequest(req)"
               >
-                <div class="request-item-indicator"></div>
-                <div class="request-item-content">
-                  <div class="request-item-header">
-                    <span class="request-id">{{ request.id }}</span>
-                    <span class="request-date">{{ request.dueDate }}</span>
+                <div class="memo-card-top">
+                  <span class="memo-id-chip">{{ req.id }}</span>
+                  <span class="memo-time">{{ req.timeAgo }}</span>
+                </div>
+
+                <h4 class="memo-title">{{ req.title }}</h4>
+
+                <div class="memo-project-line">
+                  <span class="proj-name">📁 {{ req.project }}</span>
+                  <span class="dot-sep">·</span>
+                  <span class="client-name">👤 {{ req.client }}</span>
+                </div>
+
+                <p class="memo-snippet">"{{ req.summary }}"</p>
+
+                <div class="memo-card-bottom">
+                  <span class="priority-pill" :class="req.priority.toLowerCase()">
+                    {{ req.priority }} Priority
+                  </span>
+                  <span class="status-pill-revision">Under Revision</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ================= RIGHT COLUMN: DETAIL & DIRECTIVES ================= -->
+          <div class="memo-detail-panel">
+            <div v-if="selectedRequest" class="detail-container">
+              <!-- Detail Header -->
+              <div class="detail-top-card">
+                <div class="detail-title-block">
+                  <div class="id-priority-row">
+                    <span class="detail-id-badge">{{ selectedRequest.id }}</span>
+                    <span class="priority-pill" :class="selectedRequest.priority.toLowerCase()">
+                      {{ selectedRequest.priority }} Priority
+                    </span>
+                    <span class="detail-date-txt">📅 {{ selectedRequest.dateDisplay }}</span>
                   </div>
-                  <h3>{{ request.title }}</h3>
-                  <p class="request-meta-text">{{ request.project }} • {{ request.client }}</p>
-                  <div class="request-item-footer">
-                    <span class="status-pill" :class="request.status.replace(/\s+/g, '-').toLowerCase()">{{ request.status }}</span>
-                    <span class="priority-badge" :class="request.priority.toLowerCase()">{{ request.priority }}</span>
-                  </div>
-                </div>
-              </li>
-            </ul>
-          </aside>
 
-          <!-- Right Panel: Unified Memo Details & Metadata Sidebar -->
-          <main class="request-detail">
-            <div v-if="selectedRequest" class="detail-split-view">
-              <!-- Left side: Memo Directives and Summary -->
-              <div class="detail-main">
-                <div class="detail-header-card">
-                  <p class="eyebrow">Selected Memo</p>
-                  <h1>{{ selectedRequest?.id }}: {{ selectedRequest?.title }}</h1>
-                  <p class="detail-subtitle">{{ selectedRequest?.project }} • <strong>{{ selectedRequest?.client }}</strong></p>
-                </div>
-
-                <div class="review-summary-section">
-                  <h3>Client Memo Summary</h3>
-                  <div class="summary-bubble">
-                    <p>{{ selectedRequest?.summary }}</p>
+                  <h2 class="detail-heading">{{ selectedRequest.title }}</h2>
+                  
+                  <div class="detail-meta-pills">
+                    <span class="meta-pill">📁 Project: <strong>{{ selectedRequest.project }}</strong></span>
+                    <span class="meta-pill">👤 Client: <strong>{{ selectedRequest.client }}</strong></span>
+                    <span class="meta-pill">✍️ Logged by: <strong>{{ selectedRequest.requestedBy }}</strong></span>
                   </div>
                 </div>
 
-                <div class="directives-section">
-                  <h3>Adjustment Directives</h3>
-                  <ol class="directives-list">
-                    <li v-for="(item, index) in (selectedRequest?.instructions || [])" :key="index">
-                      <span class="directive-num">{{ index + 1 }}</span>
-                      <p class="directive-text">{{ item }}</p>
-                    </li>
-                  </ol>
+                <div class="detail-actions-row">
+                  <button class="btn-tool-secondary" @click="copyDirectives">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                    </svg>
+                    <span>Copy Directives</span>
+                  </button>
+
+                  <button class="btn-tool-primary" @click="goToCabinets(selectedRequest.project_id)">
+                    <span>Open Project Folder →</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Main Memo Content & Directives -->
+              <div class="detail-section-block">
+                <div class="section-title-line">
+                  <span class="section-icon">📝</span>
+                  <h4 class="section-title">Client Feedback Summary</h4>
+                </div>
+                <div class="memo-summary-box">
+                  <p>{{ selectedRequest.summary }}</p>
+                </div>
+              </div>
+
+              <div class="detail-section-block">
+                <div class="section-title-line">
+                  <span class="section-icon">📋</span>
+                  <h4 class="section-title">Action Directives for Team</h4>
                 </div>
 
-                <div v-if="selectedRequest?.attachments && selectedRequest?.attachments.length > 0" class="attachments-section">
-                  <h3>Paperwork Attachments</h3>
-                  <div class="attachments-grid">
-                    <div v-for="(file, index) in selectedRequest.attachments" :key="file?.name || index" class="attachment-card-modern">
-                      <span class="file-icon-modern">📁</span>
-                      <div class="attachment-info-modern">
-                        <strong>{{ file.name }}</strong>
-                        <span>{{ file.size }}</span>
-                      </div>
-                      <button class="btn-download-modern" title="Download File">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
-                        </svg>
-                      </button>
+                <div class="directives-list-wrap">
+                  <div 
+                    v-for="(instruction, idx) in selectedRequest.instructions" 
+                    :key="idx" 
+                    class="directive-item-row"
+                  >
+                    <span class="directive-num">{{ idx + 1 }}</span>
+                    <p class="directive-txt">{{ instruction }}</p>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Attachments if any -->
+              <div v-if="selectedRequest.attachments && selectedRequest.attachments.length > 0" class="detail-section-block">
+                <div class="section-title-line">
+                  <span class="section-icon">📎</span>
+                  <h4 class="section-title">Associated Asset Files</h4>
+                </div>
+
+                <div class="attachments-grid">
+                  <div v-for="file in selectedRequest.attachments" :key="file.name" class="attachment-item-card">
+                    <span class="att-ico">📄</span>
+                    <div class="att-meta">
+                      <strong class="att-name">{{ file.name }}</strong>
+                      <span class="att-size">{{ file.size }}</span>
                     </div>
                   </div>
                 </div>
               </div>
 
-              <!-- Right side: Sidebar with metadata & Activity timeline -->
-              <div class="detail-sidebar">
-                <div class="sidebar-block info-block">
-                  <h4>Memo Info</h4>
-                  <div class="info-row">
-                    <span class="info-label">Priority</span>
-                    <span class="priority-pill" :class="selectedRequest?.priority?.toLowerCase()">{{ selectedRequest?.priority }}</span>
-                  </div>
-                  <div class="info-row">
-                    <span class="info-label">Due Date</span>
-                    <span class="due-date-text">📅 {{ selectedRequest?.dueDate }}</span>
-                  </div>
-                  <div class="info-row">
-                    <span class="info-label">Logged By</span>
-                    <span class="user-chip">{{ selectedRequest?.requestedBy }}</span>
-                  </div>
+              <!-- Activity Stepper -->
+              <div class="detail-section-block">
+                <div class="section-title-line">
+                  <span class="section-icon">⏱️</span>
+                  <h4 class="section-title">Audit Trail & Timeline</h4>
                 </div>
 
-                <div class="sidebar-block timeline-block">
-                  <h4>Memo Activity Log</h4>
-                  <div class="timeline-stepper">
-                    <div v-for="(item, index) in (selectedRequest?.timeline || [])" :key="item?.label || index" class="timeline-step">
-                      <div class="timeline-track" v-if="index < selectedRequest.timeline.length - 1"></div>
-                      <div class="step-dot" :class="item.tone"></div>
-                      <div class="step-content">
-                        <strong>{{ item.label }}</strong>
-                        <span>{{ item.date }}</span>
-                      </div>
+                <div class="activity-timeline-clean">
+                  <div 
+                    v-for="(item, index) in selectedRequest.timeline" 
+                    :key="index" 
+                    class="timeline-item-clean"
+                  >
+                    <div class="timeline-bullet-clean"></div>
+                    <div class="timeline-item-content">
+                      <strong class="item-lbl">{{ item.label }}</strong>
+                      <span class="item-time">{{ item.date }} ({{ item.time }})</span>
                     </div>
                   </div>
                 </div>
               </div>
+
             </div>
 
-            <!-- Empty State when no memo is selected -->
-            <div v-else class="empty-detail-modern">
-              <div class="empty-illustration">🗂️</div>
-              <h3>No memo selected</h3>
-              <p>Click on a client memo from the pending list on the left to view directives, checklists, and attachments.</p>
+            <!-- Empty Detail State -->
+            <div v-else class="empty-detail-state">
+              <div class="empty-ico">🗂️</div>
+              <h4>No memo selected</h4>
+              <p>Select a client revision memo from the tray on the left to review its directives and audit trail.</p>
             </div>
-          </main>
+          </div>
+
         </div>
-      </section>
-    </div>
-
-    <!-- ====== LOG CLIENT FEEDBACK MODAL ====== -->
-    <BaseModal :show="showCreateModal" title="Log Client Memo" @close="showCreateModal = false">
-      <BaseInput
-        v-model="newRequestForm.project_id"
-        label="Select Project"
-        type="select"
-        required
-        placeholder="-- Choose Project --"
-        :options="projectsList.map(p => ({ value: p.project_id, label: p.project_name }))"
-        @change="handleProjectChange"
-      />
-
-      <BaseInput
-        v-model="newRequestForm.asset_id"
-        label="Select Asset (Optional)"
-        type="select"
-        placeholder="-- General Project Level Feedback --"
-        :disabled="!newRequestForm.project_id"
-        :options="assetsList.map(a => ({ value: a.asset_id, label: a.asset_name }))"
-      />
-
-      <BaseInput
-        v-model="newRequestForm.feedback"
-        label="Client Memo / Instructions"
-        type="textarea"
-        required
-        placeholder="Write the client's notes or memo details clearly..."
-        rows="4"
-      />
-
-      <BaseInput
-        v-model="newRequestForm.priority"
-        label="Priority"
-        type="select"
-        :options="['Low', 'Medium', 'High', 'Urgent']"
-      />
-
-      <template #footer>
-        <BaseButton variant="secondary" @click="showCreateModal = false" :disabled="submitLoading">
-          Cancel
-        </BaseButton>
-        <BaseButton
-          variant="primary"
-          :loading="submitLoading"
-          :disabled="!newRequestForm.project_id || !newRequestForm.feedback.trim()"
-          @click="submitRevisionRequest"
-        >
-          File Memo
-        </BaseButton>
       </template>
-    </BaseModal>
+
+      <!-- ================= LOG CLIENT MEMO MODAL ================= -->
+      <div v-if="showCreateModal" class="modal-overlay" @click.self="showCreateModal = false">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div class="modal-title-wrap">
+              <div class="modal-memo-ico">📝</div>
+              <div>
+                <h3 class="modal-heading">Log Client Revision Memo</h3>
+                <p class="modal-sub">Record client feedback & update project workflow</p>
+              </div>
+            </div>
+            <button class="modal-close-btn" @click="showCreateModal = false">✕</button>
+          </div>
+
+          <div class="modal-body">
+            <!-- Project Picker -->
+            <div class="modal-form-group">
+              <label class="form-lbl">Select Project: <span class="req">*</span></label>
+              <select 
+                v-model="newRequestForm.project_id" 
+                class="modal-select"
+                @change="handleProjectChange"
+              >
+                <option value="" disabled>-- Choose Project --</option>
+                <option v-for="p in projectsList" :key="p.project_id" :value="p.project_id">
+                  {{ p.project_name }} ({{ p.client_name || 'Client' }})
+                </option>
+              </select>
+            </div>
+
+            <!-- Asset Picker (Optional) -->
+            <div class="modal-form-group">
+              <label class="form-lbl">Target Asset (Optional):</label>
+              <select 
+                v-model="newRequestForm.asset_id" 
+                class="modal-select"
+                :disabled="!newRequestForm.project_id"
+              >
+                <option value="">-- General Project-Level Feedback --</option>
+                <option v-for="a in assetsList" :key="a.asset_id" :value="a.asset_id">
+                  {{ a.asset_name }}
+                </option>
+              </select>
+              <span class="form-hint">Leave blank to log directives applicable to the entire project case.</span>
+            </div>
+
+            <!-- Priority -->
+            <div class="modal-form-group">
+              <label class="form-lbl">Priority Level:</label>
+              <select v-model="newRequestForm.priority" class="modal-select">
+                <option value="Low">Low</option>
+                <option value="Medium">Medium</option>
+                <option value="High">High</option>
+                <option value="Urgent">Urgent</option>
+              </select>
+            </div>
+
+            <!-- Feedback Memo -->
+            <div class="modal-form-group">
+              <label class="form-lbl">Client Feedback / Instructions: <span class="req">*</span></label>
+              <textarea 
+                v-model="newRequestForm.feedback" 
+                rows="4" 
+                class="modal-textarea"
+                placeholder="Write the client's revision directives or comments clearly..."
+              ></textarea>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button class="btn-modal-cancel" :disabled="submitLoading" @click="showCreateModal = false">
+              Cancel
+            </button>
+            <button 
+              class="btn-modal-confirm" 
+              :disabled="submitLoading || !newRequestForm.project_id || !newRequestForm.feedback.trim()"
+              @click="submitRevisionRequest"
+            >
+              <span v-if="submitLoading">Filing Memo...</span>
+              <span v-else>File Revision Memo</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+    </div>
   </DashboardLayout>
 </template>
 
 <style scoped>
-.dashboard-wrapper {
+.revision-hub-page {
+  padding: 24px 28px 48px;
+  background-color: #fafbfc;
+  min-height: 100vh;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
   color: #1e293b;
   font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
-.dashboard-loading-overlay {
+/* Toast Banner */
+.toast-banner {
+  position: fixed;
+  top: 20px;
+  right: 28px;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 12px 18px;
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 1000;
+}
+
+.toast-close {
+  background: none;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.toast-fade-enter-active, .toast-fade-leave-active {
+  transition: all 0.3s ease;
+}
+.toast-fade-enter-from, .toast-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-10px);
+}
+
+/* ================= LOADING ================= */
+.desk-loading-wrapper {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-height: 60vh;
+  min-height: 70vh;
   gap: 16px;
+}
+
+.desk-spinner {
+  width: 44px;
+  height: 44px;
+  border: 3.5px solid #e2e8f0;
+  border-top-color: #0152cc;
+  border-radius: 50%;
+  animation: deskSpin 0.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes deskSpin {
+  to { transform: rotate(360deg); }
+}
+
+.desk-loading-text {
   color: #64748b;
   font-size: 14px;
   font-weight: 600;
 }
 
-.spinner {
-  width: 40px;
-  height: 40px;
-  border: 3px solid rgba(1, 82, 204, 0.1);
-  border-radius: 50%;
-  border-top-color: #0152cc;
-  animation: spin 1s ease-in-out infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.revision-page {
-  max-width: 1440px;
-  margin: 0 auto;
-  display: grid;
-  gap: 24px;
-}
-
-.revision-header {
+/* ================= TOP HERO BANNER ================= */
+.desk-hero-banner {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 24px;
-  padding: 24px 32px;
+  gap: 20px;
+  padding: 22px 28px;
   background: #ffffff;
   border: 1px solid #eef2f6;
-  border-radius: 16px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.02);
+  border-radius: 14px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.02);
+  margin-bottom: 20px;
+  width: 100%;
+  box-sizing: border-box;
 }
 
-.revision-header h1 {
-  margin: 4px 0 0;
-  font-size: 24px;
-  color: #0f172a;
-  font-weight: 700;
-}
-
-.eyebrow {
-  margin: 0;
-  color: #64748b;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.stat-card {
-  background: #ffffff;
-  border: 1px solid #eef2f6;
-  border-radius: 16px;
-  padding: 20px 24px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.01);
-  transition: transform 0.2s, box-shadow 0.2s;
-}
-
-.stat-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.02);
-}
-
-.stat-label-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-}
-
-.stat-label {
-  color: #64748b;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.stat-badge {
-  padding: 6px 12px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.stat-badge.warning { background: #fff9e6; color: #b45309; }
-.stat-badge.info { background: #eef7ff; color: #0152cc; }
-.stat-badge.positive { background: #ecfdf5; color: #027a48; }
-.stat-badge.danger { background: #fff5f5; color: #b91c1c; }
-
-.empty-state-card {
-  background: #ffffff;
-  border: 1px solid #eef2f6;
-  border-radius: 16px;
-  padding: 60px 40px;
-  text-align: center;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.01);
-}
-
-.empty-state-card h3 {
-  font-size: 20px;
-  color: #0f172a;
-  margin: 0 0 8px;
-}
-
-.empty-state-card p {
-  color: #64748b;
-  margin: 0;
-}
-
-/* Redesigned 2-column layout */
-.revision-layout {
-  display: grid;
-  grid-template-columns: 360px 1fr;
-  gap: 24px;
-  align-items: start;
-}
-
-.request-panel {
-  background: #ffffff;
-  border: 1px solid #eef2f6;
-  border-radius: 16px;
-  padding: 20px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.01);
+.hero-content {
   display: flex;
   flex-direction: column;
-  max-height: 80vh;
+  gap: 4px;
+  min-width: 0;
 }
 
-.panel-header h2 {
-  margin: 0 0 4px;
-  font-size: 18px;
+.hero-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 2px;
+  flex-wrap: wrap;
+}
+
+.live-pulse-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(1, 82, 204, 0.15);
+  background: rgba(1, 82, 204, 0.04);
+  color: #0152cc;
+  letter-spacing: 0.02em;
+}
+
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  background: #0152cc;
+  border-radius: 50%;
+  box-shadow: 0 0 0 rgba(1, 82, 204, 0.4);
+  animation: pulseRing 2s infinite;
+}
+
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.5); }
+  70% { box-shadow: 0 0 0 7px rgba(1, 82, 204, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0); }
+}
+
+.hero-date-chip {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+  padding: 3px 8px;
+  border-radius: 20px;
+}
+
+.hero-greeting {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+}
+
+.hero-description {
+  margin: 0;
+  font-size: 12.5px;
+  color: #64748b;
+  max-width: 680px;
+  line-height: 1.4;
+}
+
+.hero-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.btn-desk-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background-color: #0152cc;
+  color: #ffffff;
+  border: none;
+  padding: 9px 15px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  font-family: inherit;
+  box-shadow: 0 2px 6px rgba(1, 82, 204, 0.15);
+  white-space: nowrap;
+}
+
+.btn-desk-primary:hover {
+  background-color: #0043aa;
+  transform: translateY(-1px);
+}
+
+.btn-desk-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background-color: #ffffff;
+  color: #334155;
+  border: 1px solid #e2e8f0;
+  padding: 9px 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.btn-desk-secondary:hover {
+  background-color: #f8fafc;
+  color: #0152cc;
+  border-color: #cbd5e1;
+}
+
+/* ================= 4 KPI STATS GRID ================= */
+.desk-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.stat-metric-card {
+  background: #ffffff;
+  border: 1px solid #eef2f6;
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.01);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.stat-metric-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.025);
+}
+
+.stat-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.stat-icon-wrap {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f8fafc;
+  color: #475569;
+  border: 1px solid #f1f5f9;
+  flex-shrink: 0;
+}
+
+.stat-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2.5px 7px;
+  border-radius: 5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: #f8fafc;
+  color: #64748b;
+  border: 1px solid #f1f5f9;
+  white-space: nowrap;
+}
+
+.stat-card-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stat-number {
+  font-size: 26px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+/* Tone Colors for Numbers */
+.num-emerald { color: #027a48; }
+.num-amber { color: #d97706; }
+.num-blue { color: #0152cc; }
+.num-purple { color: #7c3aed; }
+.num-rose { color: #e11d48; }
+
+/* Tone Icons */
+.icon-emerald { background: #ecfdf5; color: #027a48; border-color: #d1fae5; }
+.icon-amber { background: #fffbeb; color: #d97706; border-color: #fef3c7; }
+.icon-blue { background: #eff6ff; color: #0152cc; border-color: #dbeafe; }
+.icon-purple { background: #f5f3ff; color: #7c3aed; border-color: #ede9fe; }
+.icon-rose { background: #fff1f2; color: #e11d48; border-color: #ffe4e6; }
+
+/* Tone Tags */
+.tag-emerald { background: #ecfdf5; color: #027a48; border-color: #a7f3d0; }
+.tag-amber { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+.tag-blue { background: #eff6ff; color: #0152cc; border-color: #bfdbfe; }
+.tag-purple { background: #f5f3ff; color: #7c3aed; border-color: #ddd6fe; }
+.tag-rose { background: #fff1f2; color: #e11d48; border-color: #fecdd3; }
+
+.stat-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* Empty State */
+.empty-desk-card {
+  background: #ffffff;
+  border: 1px dashed #e2e8f0;
+  border-radius: 16px;
+  padding: 60px 24px;
+  text-align: center;
+}
+
+.empty-ico {
+  font-size: 36px;
+  margin-bottom: 10px;
+}
+
+.empty-desk-card h3 {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 800;
   color: #0f172a;
 }
 
-.panel-header p {
-  margin: 0;
+.empty-desk-card p {
+  margin: 0 0 18px;
+  font-size: 12.5px;
   color: #64748b;
+}
+
+.btn-sm-empty {
   font-size: 12px;
 }
 
-.search-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 16px 0;
+/* ================= 2-COLUMN SPLIT GRID ================= */
+.revision-split-grid {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
-.search-input-wrapper {
+/* ================= LEFT COLUMN: MEMOS TRAY ================= */
+.memos-list-panel {
+  background: #ffffff;
+  border: 1px solid #eef2f6;
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.01);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.panel-header-simple {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.eyebrow-text {
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 0;
+  display: block;
+}
+
+.panel-heading-md {
+  font-size: 15px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+}
+
+.count-badge-neutral {
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 12px;
+}
+
+/* Toolbar */
+.list-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.search-input-wrap {
   position: relative;
   width: 100%;
 }
 
-.search-icon {
+.search-ico {
   position: absolute;
-  left: 14px;
+  left: 10px;
   top: 50%;
   transform: translateY(-50%);
   color: #94a3b8;
 }
 
-.search-panel input {
+.desk-search-field {
   width: 100%;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  padding: 10px 14px 10px 38px;
-  font-size: 13px;
-  color: #334155;
-  outline: none;
   background: #f8fafc;
-  transition: all 0.2s;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 7px 10px 7px 30px;
+  font-size: 12px;
+  color: #1e293b;
+  outline: none;
   box-sizing: border-box;
+  font-family: inherit;
 }
 
-.search-panel input:focus {
+.desk-search-field:focus {
   border-color: #0152cc;
   background: #ffffff;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.1);
 }
 
-.filter-select {
+.custom-desk-select {
+  padding: 6px 10px;
+  border-radius: 7px;
   border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  padding: 10px 12px;
-  font-size: 13px;
-  color: #334155;
-  outline: none;
   background: #ffffff;
-  cursor: pointer;
-  width: 100%;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  outline: none;
+  font-family: inherit;
 }
 
-.request-list {
-  list-style: none;
-  margin: 0;
-  padding: 0 4px 0 0;
+/* Memos Scrollable Tray */
+.memos-scrollable-tray {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-height: calc(100vh - 340px);
   overflow-y: auto;
-  max-height: calc(80vh - 180px);
+  padding-right: 2px;
 }
 
-.request-item {
-  display: flex;
-  border-radius: 12px;
+.memo-item-card {
   background: #f8fafc;
   border: 1px solid #f1f5f9;
+  border-radius: 11px;
+  padding: 14px;
   cursor: pointer;
-  transition: all 0.2s ease;
-  overflow: hidden;
-  position: relative;
-}
-
-.request-item:hover {
-  background: #f1f5f9;
-  transform: translateY(-1px);
-}
-
-.request-item.active {
-  background: #eff6ff;
-  border-color: #bfdbfe;
-}
-
-.request-item-indicator {
-  width: 4px;
-  background: transparent;
-  flex-shrink: 0;
-}
-
-.request-item.active .request-item-indicator {
-  background: #0152cc;
-}
-
-.request-item-content {
-  padding: 14px 16px;
-  flex: 1;
+  transition: all 0.15s ease;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.request-item-header {
+.memo-item-card:hover {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  transform: translateY(-1px);
+}
+
+.memo-item-card.active {
+  background: #ffffff;
+  border-color: #0152cc;
+  box-shadow: 0 2px 10px rgba(1, 82, 204, 0.08);
+}
+
+.memo-card-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
 
-.request-id {
+.memo-id-chip {
+  font-size: 10px;
+  font-weight: 700;
   color: #0152cc;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  background: #eff6ff;
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
-.request-date {
+.memo-time {
+  font-size: 10.5px;
   color: #94a3b8;
-  font-size: 11px;
-  font-weight: 500;
 }
 
-.request-item h3 {
+.memo-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 800;
   color: #0f172a;
-  font-weight: 700;
-  line-height: 1.4;
 }
 
-.request-meta-text {
-  margin: 0;
-  color: #64748b;
-  font-size: 12px;
-}
-
-.request-item-footer {
+.memo-project-line {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.proj-name {
+  color: #1e293b;
+  font-weight: 600;
+}
+
+.dot-sep {
+  color: #cbd5e1;
+}
+
+.memo-snippet {
+  margin: 0;
+  font-size: 11.5px;
+  color: #475569;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.memo-card-bottom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 4px;
 }
 
-.status-pill {
-  padding: 4px 8px;
-  border-radius: 6px;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.status-pill.revision-requested { background: #fee2e2; color: #991b1b; }
-.status-pill.awaiting-approval { background: #e0f2fe; color: #075985; }
-.status-pill.client-approved { background: #d1fae5; color: #065f46; }
-
-.priority-badge {
-  font-size: 10px;
+.priority-pill {
+  font-size: 9.5px;
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 4px;
   text-transform: uppercase;
 }
 
-.priority-badge.high, .priority-badge.urgent { background: #fff1f2; color: #be123c; }
-.priority-badge.medium { background: #fef3c7; color: #b45309; }
-.priority-badge.low { background: #f1f5f9; color: #475569; }
-
-/* Main Workspace / Selected View */
-.request-detail {
-  background: #ffffff;
-  border: 1px solid #eef2f6;
-  border-radius: 16px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.01);
-  min-height: 500px;
-  overflow: hidden;
+.priority-pill.urgent, .priority-pill.high {
+  background: #fef2f2;
+  color: #b91c1c;
 }
 
-.detail-split-view {
-  display: grid;
-  grid-template-columns: 1fr 280px;
-  min-height: 500px;
+.priority-pill.medium {
+  background: #fffbeb;
+  color: #b45309;
 }
 
-.detail-main {
-  padding: 32px;
-  border-right: 1px solid #f1f5f9;
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
+.priority-pill.low {
+  background: #f1f5f9;
+  color: #475569;
 }
 
-.detail-header-card h1 {
-  margin: 6px 0 2px;
-  font-size: 24px;
-  color: #0f172a;
-  line-height: 1.3;
-}
-
-.detail-subtitle {
-  margin: 0;
-  color: #64748b;
-  font-size: 14px;
-}
-
-.review-summary-section h3,
-.directives-section h3,
-.attachments-section h3 {
-  margin: 0 0 12px;
-  font-size: 13px;
+.status-pill-revision {
+  font-size: 9.5px;
   font-weight: 700;
-  color: #475569;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.summary-bubble {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-left: 4px solid #f59e0b;
-  border-radius: 8px;
-  padding: 16px 20px;
-}
-
-.summary-bubble p {
-  margin: 0;
-  font-size: 14px;
-  color: #475569;
-  line-height: 1.6;
-}
-
-.directives-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.directives-list li {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-}
-
-.directive-num {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
+  padding: 2px 6px;
+  border-radius: 4px;
   background: #eff6ff;
   color: #0152cc;
-  font-size: 12px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
 }
 
-.directive-text {
-  margin: 0;
-  font-size: 14px;
-  color: #334155;
-  line-height: 1.6;
-}
-
-.attachments-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 12px;
-}
-
-.attachment-card-modern {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
+/* ================= RIGHT COLUMN: DETAIL PANEL ================= */
+.memo-detail-panel {
   background: #ffffff;
-  transition: all 0.2s;
+  border: 1px solid #eef2f6;
+  border-radius: 14px;
+  padding: 24px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.01);
+  min-height: 500px;
 }
 
-.attachment-card-modern:hover {
-  border-color: #0152cc;
-  box-shadow: 0 4px 12px rgba(1, 82, 204, 0.05);
-}
-
-.file-icon-modern {
-  font-size: 20px;
-}
-
-.attachment-info-modern {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.attachment-info-modern strong {
-  font-size: 12px;
-  color: #334155;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.attachment-info-modern span {
-  font-size: 11px;
-  color: #94a3b8;
-}
-
-.btn-download-modern {
-  background: transparent;
-  border: none;
-  color: #64748b;
-  cursor: pointer;
-  padding: 6px;
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s;
-}
-
-.btn-download-modern:hover {
-  background: #f1f5f9;
-  color: #0152cc;
-}
-
-/* Sidebar Inside Details */
-.detail-sidebar {
-  background: #f8fafc;
-  padding: 32px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 32px;
-}
-
-.sidebar-block h4 {
-  margin: 0 0 16px;
-  font-size: 12px;
-  font-weight: 700;
-  color: #475569;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.info-block {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.info-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.info-label {
-  font-size: 12px;
-  color: #64748b;
-}
-
-.priority-pill {
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.priority-pill.high, .priority-pill.urgent { background: #fee2e2; color: #be123c; }
-.priority-pill.medium { background: #fef3c7; color: #b45309; }
-.priority-pill.low { background: #f1f5f9; color: #475569; }
-
-.due-date-text {
-  font-size: 12px;
-  color: #334155;
-  font-weight: 600;
-}
-
-.user-chip {
-  font-size: 12px;
-  color: #334155;
-  font-weight: 600;
-  background: #e2e8f0;
-  padding: 2px 8px;
-  border-radius: 4px;
-}
-
-/* Vertical Timeline Track Line */
-.timeline-stepper {
+.detail-container {
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
 
-.timeline-step {
+.detail-top-card {
   display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
   gap: 16px;
-  position: relative;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #f1f5f9;
+  flex-wrap: wrap;
 }
 
-.timeline-track {
-  position: absolute;
-  left: 5px;
-  top: 14px;
-  bottom: -22px;
-  width: 2px;
-  border-left: 2px dashed #cbd5e1;
-}
-
-.step-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #94a3b8;
-  margin-top: 4px;
-  z-index: 1;
-  flex-shrink: 0;
-}
-
-.step-dot.info { background: #0152cc; }
-.step-dot.warning { background: #f59e0b; }
-.step-dot.positive { background: #10b981; }
-.step-dot.neutral { background: #64748b; }
-
-.step-content {
+.detail-title-block {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+  min-width: 0;
 }
 
-.step-content strong {
-  font-size: 12.5px;
-  color: #334155;
-}
-
-.step-content span {
-  font-size: 11px;
-  color: #94a3b8;
-}
-
-/* Empty detail view style */
-.empty-detail-modern {
+.id-priority-row {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 60px;
-  text-align: center;
-  min-height: 480px;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.empty-illustration {
-  font-size: 48px;
-  margin-bottom: 16px;
+.detail-id-badge {
+  font-size: 11px;
+  font-weight: 800;
+  color: #0152cc;
+  background: #eff6ff;
+  padding: 2px 8px;
+  border-radius: 5px;
 }
 
-.empty-detail-modern h3 {
-  font-size: 18px;
-  color: #334155;
-  margin: 0 0 8px;
-}
-
-.empty-detail-modern p {
-  max-width: 320px;
-  font-size: 13px;
+.detail-date-txt {
+  font-size: 11.5px;
   color: #64748b;
+  font-weight: 600;
+}
+
+.detail-heading {
   margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.detail-meta-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.meta-pill {
+  font-size: 11.5px;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.detail-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.btn-tool-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+}
+
+.btn-tool-secondary:hover {
+  background: #f8fafc;
+  color: #0152cc;
+}
+
+.btn-tool-primary {
+  display: inline-flex;
+  align-items: center;
+  background: #0152cc;
+  color: #ffffff;
+  border: none;
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+}
+
+.btn-tool-primary:hover {
+  background: #0043aa;
+}
+
+/* Sections */
+.detail-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.section-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.section-icon {
+  font-size: 14px;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.memo-summary-box {
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+  border-left: 3.5px solid #0152cc;
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.memo-summary-box p {
+  margin: 0;
+  font-size: 13px;
+  color: #334155;
   line-height: 1.5;
 }
 
-/* Modal styles */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.4);
-  backdrop-filter: blur(4px);
+/* Directives */
+.directives-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.directive-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+
+.directive-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #e2e8f0;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 800;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.directive-txt {
+  margin: 0;
+  font-size: 12.5px;
+  color: #334155;
+  line-height: 1.45;
+}
+
+/* Attachments */
+.attachments-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.attachment-item-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.att-ico {
+  font-size: 18px;
+}
+
+.att-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.att-name {
+  font-size: 12px;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.att-size {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+/* Clean Timeline */
+.activity-timeline-clean {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-left: 6px;
+  border-left: 2px solid #eef2f6;
+  margin-left: 8px;
+}
+
+.timeline-item-clean {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  position: relative;
+}
+
+.timeline-bullet-clean {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64748b;
+  margin-left: -11px;
+  margin-top: 4px;
+}
+
+.timeline-item-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.item-lbl {
+  font-size: 12px;
+  color: #1e293b;
+}
+
+.item-time {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+/* Empty detail */
+.empty-detail-state {
+  padding: 80px 20px;
+  text-align: center;
+  color: #64748b;
+}
+
+.empty-detail-state h4 {
+  margin: 8px 0 4px;
+  font-size: 16px;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.empty-detail-state p {
+  margin: 0;
+  font-size: 12.5px;
+  max-width: 360px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* ================= MODAL STYLING ================= */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999;
+  padding: 16px;
 }
 
 .modal-card {
-  background: white;
-  border-radius: 14px;
-  width: 480px;
-  max-width: 90vw;
-  max-height: 85vh;
-  overflow-y: auto;
-  box-shadow: 0 25px 50px rgba(0,0,0,0.15);
-  animation: slideUp 0.25s ease;
-}
-
-@keyframes slideUp {
-  from { opacity: 0; transform: translateY(20px); }
-  to { opacity: 1; transform: translateY(0); }
+  background: #ffffff;
+  border-radius: 16px;
+  width: 100%;
+  max-width: 500px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .modal-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  padding: 20px 24px;
+  align-items: flex-start;
+  padding: 20px 24px 16px;
   border-bottom: 1px solid #f1f5f9;
 }
 
-.modal-header h2 {
-  font-size: 16px;
-  font-weight: 700;
-  color: #0f172a;
-  margin: 0;
+.modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
-.modal-close {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  border: none;
-  background: #f3f4f6;
-  color: #6b7280;
-  cursor: pointer;
-  font-size: 14px;
+.modal-memo-ico {
+  width: 36px;
+  height: 36px;
+  background: #eff6ff;
+  color: #0152cc;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
+  font-size: 16px;
 }
 
-.modal-close:hover { background: #e5e7eb; }
+.modal-heading {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+}
 
-.modal-body { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.modal-sub {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: #64748b;
+}
 
-.form-group { display: flex; flex-direction: column; gap: 6px; }
+.modal-close-btn {
+  background: none;
+  border: none;
+  font-size: 14px;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 4px;
+}
 
-.form-group label { font-size: 12px; font-weight: 600; color: #475569; }
+.modal-body {
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
 
-.form-group select, .form-group input {
-  padding: 10px 12px;
+.modal-form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.form-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.req {
+  color: #ef4444;
+}
+
+.modal-select {
+  width: 100%;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
-  font-size: 13px;
-  color: #0f172a;
-  background: white;
-  outline: none;
+  padding: 8px 12px;
+  font-size: 12.5px;
   font-family: inherit;
+  outline: none;
+  background: #ffffff;
+  box-sizing: border-box;
 }
 
-.required { color: #ef4444; }
+.modal-select:focus {
+  border-color: #0152cc;
+}
 
-.comment-textarea {
+.modal-textarea {
+  width: 100%;
   border: 1px solid #e2e8f0;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 10px 12px;
-  font-size: 13px;
-  outline: none;
+  font-size: 12.5px;
   font-family: inherit;
   resize: vertical;
-  min-height: 80px;
+  outline: none;
+  box-sizing: border-box;
 }
 
-.comment-textarea:focus { border-color: #0152cc; }
+.modal-textarea:focus {
+  border-color: #0152cc;
+}
 
-.modal-actions {
+.form-hint {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.modal-footer {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 10px;
+  padding: 16px 24px 20px;
+  border-top: 1px solid #f1f5f9;
 }
 
-.btn-primary, .btn-secondary {
-  cursor: pointer;
-  border: none;
+.btn-modal-cancel {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  padding: 8px 14px;
   border-radius: 8px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #64748b;
+  cursor: pointer;
   font-family: inherit;
 }
 
-.btn-primary {
+.btn-modal-confirm {
   background: #0152cc;
-  color: white;
-  padding: 10px 18px;
-  font-size: 13px;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #ffffff;
+  cursor: pointer;
+  font-family: inherit;
+  box-shadow: 0 2px 6px rgba(1, 82, 204, 0.2);
 }
 
-.btn-primary:hover { background: #0043aa; }
-.btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
-
-.btn-secondary {
-  background: white;
-  border: 1px solid #e2e8f0;
-  color: #475569;
-  padding: 10px 18px;
-  font-size: 13px;
+.btn-modal-confirm:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
-.btn-secondary:hover { background: #f8fafc; }
+.btn-modal-confirm:hover:not(:disabled) {
+  background: #0043aa;
+}
 
-@media (max-width: 1200px) {
-  .revision-layout {
+/* ================= RESPONSIVE BREAKPOINTS ================= */
+@media (max-width: 1100px) {
+  .revision-split-grid {
     grid-template-columns: 1fr;
   }
-  .detail-split-view {
-    grid-template-columns: 1fr;
-  }
-  .detail-main {
-    border-right: none;
-    border-bottom: 1px solid #f1f5f9;
+  .desk-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 768px) {
-  .revision-header {
-    flex-direction: column;
-    padding: 22px;
+  .revision-hub-page {
+    padding: 16px;
   }
+  .desk-hero-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 16px;
+  }
+  .desk-stats-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+}
 
-  .search-panel {
+@media (max-width: 480px) {
+  .desk-stats-grid {
     grid-template-columns: 1fr;
   }
 }

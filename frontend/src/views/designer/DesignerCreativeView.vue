@@ -1,15 +1,14 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import DesignerSidebarNav from '../../components/DesignerSidebarNav.vue'
-import TopNav from '../../components/TopNav.vue'
+import DashboardLayout from '../../components/DashboardLayout.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
 import { notifyTelegramAssetUploaded } from '../../services/telegramService'
 
 const route = useRoute()
 const router = useRouter()
-
 const authStore = useAuthStore()
 
 const assets = ref([])
@@ -17,6 +16,7 @@ const projects = ref([])
 const loading = ref(false)
 const selectedProjectId = ref('')
 const searchQuery = ref('')
+const sortOption = ref('newest') // 'newest' | 'oldest' | 'name' | 'size' | 'status'
 const isGridView = ref(true)
 const currentUserId = ref(null)
 
@@ -29,6 +29,12 @@ const uploadForm = ref({
 })
 const uploadFile = ref(null)
 const uploadCoverFile = ref(null)
+const assignedTasksForUpload = ref([])
+const allAssignedTasks = ref([])
+const tasksForUploadLoading = ref(false)
+const selectedTaskIdForUpload = ref('')
+const selectedTaskObject = ref(null)
+const isCustomAssetNameMode = ref(false)
 
 // Drag-and-drop states
 const isDraggingMain = ref(false)
@@ -76,109 +82,106 @@ const versionAsset = ref(null)
 const versionUploadLoading = ref(false)
 const versionFile = ref(null)
 
-// Detail / History modal
-const showDetailModal = ref(false)
-const viewingAsset = ref(null)
-const assetVersions = ref([])
-const versionsLoading = ref(false)
-
-// Comment modal
-const showCommentModal = ref(false)
-const commentingAsset = ref(null)
-const newComment = ref('')
-const commentLoading = ref(false)
-const assetComments = ref([])
-const commentsLoading = ref(false)
-
 // Delete confirmation
 const showDeleteConfirm = ref(false)
 const deletingAsset = ref(null)
 const deleteLoading = ref(false)
 
-// Status Filter Tabs
+// Standardized Status Filter Tabs: All, Pending, Progressing, Approval, Feedback, Complete
 const statusFilterTab = ref('All')
 
+function formatAssetStatusLabel(status) {
+  if (!status) return 'Pending'
+  const s = status.toLowerCase()
+  if (s === 'pending' || s === 'draft') return 'Pending'
+  if (s === 'in progress' || s === 'progressing') return 'Progressing'
+  if (s === 'approved' || s === 'approval' || s === 'review required' || s === 'under review') return 'Approval'
+  if (s === 'revision' || s === 'revision requested' || s === 'needs revision' || s === 'feedback') return 'Feedback'
+  if (s === 'completed' || s === 'complete') return 'Complete'
+  return status
+}
+
+function getStatusClass(status) {
+  const s = (status || '').toLowerCase()
+  if (s === 'pending' || s === 'draft') return 'status-pending'
+  if (s === 'in progress' || s === 'progressing') return 'status-progress'
+  if (s === 'approved' || s === 'approval' || s === 'review required' || s === 'under review') return 'status-approval'
+  if (s === 'revision' || s === 'revision requested' || s === 'needs revision' || s === 'feedback') return 'status-feedback'
+  if (s === 'completed' || s === 'complete') return 'status-completed'
+  return 'status-pending'
+}
+
 const filteredAssets = computed(() => {
-  let result = assets.value
+  let result = [...assets.value]
+
+  // 1. Filter by selected project
   if (selectedProjectId.value) {
     result = result.filter(a => a.project_id === selectedProjectId.value)
   }
 
-  // Filter by workflow status tab
-  if (statusFilterTab.value === 'Needs Revision') {
-    result = result.filter(a => a.status === 'Revision' || a.status === 'Revision Requested')
-  } else if (statusFilterTab.value === 'Under Review') {
-    result = result.filter(a => ['Pending', 'Review Required', 'In Progress'].includes(a.status))
-  } else if (statusFilterTab.value === 'Approved') {
-    result = result.filter(a => a.status === 'Approved')
-  } else if (statusFilterTab.value === 'Draft') {
-    result = result.filter(a => a.status === 'Draft')
+  // 2. Filter by standardized workflow status tab
+  if (statusFilterTab.value === 'Pending') {
+    result = result.filter(a => ['Pending', 'Draft'].includes(a.status))
+  } else if (statusFilterTab.value === 'Progressing') {
+    result = result.filter(a => ['In Progress', 'Progressing'].includes(a.status))
+  } else if (statusFilterTab.value === 'Approval') {
+    result = result.filter(a => ['Approved', 'Approval', 'Review Required', 'Under Review'].includes(a.status))
+  } else if (statusFilterTab.value === 'Feedback') {
+    result = result.filter(a => ['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(a.status))
+  } else if (statusFilterTab.value === 'Complete') {
+    result = result.filter(a => ['Completed', 'Complete'].includes(a.status))
   }
 
+  // 3. Filter by search query
   if (searchQuery.value.trim()) {
-    const q = searchQuery.value.toLowerCase()
+    const q = searchQuery.value.toLowerCase().trim()
     result = result.filter(a =>
-      a.asset_name.toLowerCase().includes(q) ||
-      a.file_name.toLowerCase().includes(q) ||
-      a.status.toLowerCase().includes(q) ||
+      (a.asset_name && a.asset_name.toLowerCase().includes(q)) ||
+      (a.file_name && a.file_name.toLowerCase().includes(q)) ||
+      (a.status && a.status.toLowerCase().includes(q)) ||
       (a.project_name && a.project_name.toLowerCase().includes(q))
     )
   }
+
+  // 4. Sorting
+  result.sort((a, b) => {
+    if (sortOption.value === 'newest') {
+      return new Date(b.created_at || 0) - new Date(a.created_at || 0)
+    }
+    if (sortOption.value === 'oldest') {
+      return new Date(a.created_at || 0) - new Date(b.created_at || 0)
+    }
+    if (sortOption.value === 'name') {
+      return (a.asset_name || '').localeCompare(b.asset_name || '')
+    }
+    if (sortOption.value === 'size') {
+      return (b.file_size || 0) - (a.file_size || 0)
+    }
+    if (sortOption.value === 'status') {
+      return (a.status || '').localeCompare(b.status || '')
+    }
+    return 0
+  })
+
   return result
 })
 
-const assetSummaryCards = computed(() => {
-  const totalAssets = assets.value.length
-  const approvedAssets = assets.value.filter(asset => asset.status === 'Approved').length
-  const pendingAssets = assets.value.filter(asset => ['Pending', 'Draft', 'Revision'].includes(asset.status)).length
-
-  return [
-    {
-      title: 'Total Assets',
-      value: totalAssets.toLocaleString(),
-      helper: 'All creative files in the workspace',
-      tone: 'blue',
-      icon: 'assets',
-    },
-    {
-      title: 'Total Approvals',
-      value: approvedAssets.toLocaleString(),
-      helper: 'Assets marked as approved',
-      tone: 'green',
-      icon: 'approved',
-    },
-    {
-      title: 'Total Pending',
-      value: pendingAssets.toLocaleString(),
-      helper: 'Assets waiting for review',
-      tone: 'amber',
-      icon: 'pending',
-    },
-  ]
+const totalApprovedCount = computed(() => {
+  return assets.value.filter(a => ['Approved', 'Approval', 'Completed', 'Complete'].includes(a.status)).length
 })
 
-function getStatusClass(status) {
-  const map = {
-    'Approved': 'approved',
-    'Pending': 'pending',
-    'Revision': 'revision',
-    'Draft': 'pending',
-  }
-  return map[status] || 'pending'
-}
+const totalProgressingCount = computed(() => {
+  return assets.value.filter(a => ['In Progress', 'Progressing', 'Under Review', 'Review Required', 'Pending', 'Draft'].includes(a.status)).length
+})
+
+const totalFeedbackCount = computed(() => {
+  return assets.value.filter(a => ['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(a.status)).length
+})
 
 function formatDate(dateStr) {
   if (!dateStr) return 'N/A'
   return new Date(dateStr).toLocaleDateString('en-US', {
     month: 'short', day: 'numeric', year: 'numeric'
-  })
-}
-
-function formatDateTime(dateStr) {
-  if (!dateStr) return 'N/A'
-  return new Date(dateStr).toLocaleString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric',
-    hour: '2-digit', minute: '2-digit'
   })
 }
 
@@ -196,7 +199,23 @@ function getFileIcon(fileType) {
   if (fileType.startsWith('audio/')) return '🎵'
   if (fileType.includes('pdf')) return '📕'
   if (fileType.includes('zip') || fileType.includes('rar')) return '📦'
+  if (fileType.includes('photoshop') || fileType.includes('psd')) return '🎨'
+  if (fileType.includes('illustrator') || fileType.includes('ai')) return '✒️'
+  if (fileType.includes('figma')) return '📐'
   return '📄'
+}
+
+function getFileTypeLabel(fileType) {
+  if (!fileType) return 'FILE'
+  if (fileType.includes('photoshop') || fileType.includes('psd')) return 'PSD'
+  if (fileType.includes('illustrator') || fileType.includes('ai')) return 'AI'
+  if (fileType.includes('pdf')) return 'PDF'
+  if (fileType.includes('svg')) return 'SVG'
+  if (fileType.includes('png')) return 'PNG'
+  if (fileType.includes('jpeg') || fileType.includes('jpg')) return 'JPG'
+  if (fileType.includes('mp4') || fileType.includes('video')) return 'MP4'
+  if (fileType.includes('zip') || fileType.includes('rar')) return 'ZIP'
+  return fileType.split('/').pop()?.toUpperCase() || 'FILE'
 }
 
 function isImage(fileType) {
@@ -205,9 +224,7 @@ function isImage(fileType) {
 
 function getPublicUrl(storagePath) {
   if (!storagePath) return ''
-  // If it's already a full URL, return as-is
   if (storagePath.startsWith('http://') || storagePath.startsWith('https://')) return storagePath
-  // Convert storage path to public URL
   const { data } = supabase.storage.from('assets').getPublicUrl(storagePath)
   return data?.publicUrl || storagePath
 }
@@ -222,26 +239,39 @@ async function fetchProjects() {
     const userId = authStore.user?.id
     if (!userId) return
 
-    const { data: assignedTasks, error: assignError } = await supabase
+    const { data: assignedTasks } = await supabase
       .from('task_assignments')
       .select('project_tasks!task_assignments_task_id_fkey(project_id)')
       .eq('designer_id', userId)
-    if (assignError) throw assignError
 
-    const projectIds = [...new Set((assignedTasks || [])
-      .map(a => a.project_tasks?.project_id)
-      .filter(Boolean))]
+    const idSet = new Set((assignedTasks || []).map(a => a.project_tasks?.project_id).filter(Boolean))
 
-    if (projectIds.length === 0) {
-      projects.value = []
-      return
-    }
+    const { data: uploadedAssets } = await supabase
+      .from('assets')
+      .select('project_id')
+      .eq('uploaded_by', userId)
+    ;(uploadedAssets || []).forEach(a => {
+      if (a.project_id) idSet.add(a.project_id)
+    })
 
-    const { data, error } = await supabase
+    const { data: directProjects } = await supabase
+      .from('projects')
+      .select('project_id')
+      .eq('designer_id', userId)
+    ;(directProjects || []).forEach(p => {
+      if (p.project_id) idSet.add(p.project_id)
+    })
+
+    let query = supabase
       .from('projects')
       .select('project_id, project_name, client_name')
-      .in('project_id', projectIds)
       .order('project_name', { ascending: true })
+
+    if (idSet.size > 0) {
+      query = query.in('project_id', [...idSet])
+    }
+
+    const { data, error } = await query
     if (error) throw error
     projects.value = data || []
   } catch (err) {
@@ -271,7 +301,7 @@ async function fetchAssets() {
       asset_id: a.asset_id,
       asset_name: a.asset_name,
       project_id: a.project_id,
-      project_name: a.projects?.project_name || 'Unknown Project',
+      project_name: a.projects?.project_name || 'Project',
       uploaded_by: a.uploaded_by,
       file_name: a.file_name,
       file_path: a.file_path,
@@ -279,7 +309,7 @@ async function fetchAssets() {
       file_size: a.file_size,
       current_version: a.current_version || 1,
       status: a.status || 'Pending',
-      author: a.users?.name || 'Unknown',
+      author: a.users?.name || 'Designer',
       approved_by: a.approved_by || null,
       approved_by_name: a.approvedBy?.name || null,
       date: formatDate(a.created_at),
@@ -299,6 +329,9 @@ function handleUploadFileChange(e) {
   const f = e.target.files && e.target.files[0]
   if (!f) return
   uploadFile.value = f
+  if (!uploadForm.value.asset_name) {
+    uploadForm.value.asset_name = f.name.replace(/\.[^/.]+$/, '')
+  }
 }
 
 function handleUploadCoverChange(e) {
@@ -307,21 +340,110 @@ function handleUploadCoverChange(e) {
   uploadCoverFile.value = f
 }
 
+async function fetchAssignedTasksForUpload(projectId = null) {
+  tasksForUploadLoading.value = true
+  try {
+    const userId = authStore.user?.id
+    if (!userId) return
+
+    const { data: assignments, error: assignErr } = await supabase
+      .from('task_assignments')
+      .select(`
+        task_id,
+        project_tasks!inner(
+          task_id,
+          project_id,
+          task_name,
+          description,
+          status,
+          due_date,
+          start_date,
+          projects!inner(project_id, project_name)
+        )
+      `)
+      .eq('designer_id', userId)
+
+    if (assignErr) throw assignErr
+
+    let tasks = (assignments || [])
+      .map(a => ({
+        ...a.project_tasks,
+        projectName: a.project_tasks?.projects?.project_name || 'Project'
+      }))
+      .filter(t => t && t.task_name)
+
+    allAssignedTasks.value = tasks
+
+    if (projectId) {
+      assignedTasksForUpload.value = tasks.filter(t => t.project_id === projectId)
+    } else {
+      assignedTasksForUpload.value = tasks
+    }
+  } catch (err) {
+    console.error('fetchAssignedTasksForUpload error:', err)
+    allAssignedTasks.value = []
+    assignedTasksForUpload.value = []
+  } finally {
+    tasksForUploadLoading.value = false
+  }
+}
+
+function onProjectChangeForUpload() {
+  if (uploadForm.value.project_id) {
+    assignedTasksForUpload.value = allAssignedTasks.value.filter(t => t.project_id === uploadForm.value.project_id)
+  } else {
+    assignedTasksForUpload.value = allAssignedTasks.value
+  }
+  if (selectedTaskObject.value && uploadForm.value.project_id && selectedTaskObject.value.project_id !== uploadForm.value.project_id) {
+    selectedTaskIdForUpload.value = ''
+    selectedTaskObject.value = null
+    uploadForm.value.asset_name = ''
+  }
+}
+
+function onSelectTaskForAssetName(taskId) {
+  selectedTaskIdForUpload.value = taskId
+  if (taskId && taskId !== '__custom__') {
+    const task = allAssignedTasks.value.find(t => t.task_id === taskId)
+    if (task) {
+      selectedTaskObject.value = task
+      uploadForm.value.asset_name = task.task_name
+      if (!uploadForm.value.project_id && task.project_id) {
+        uploadForm.value.project_id = task.project_id
+        onProjectChangeForUpload()
+      }
+      return
+    }
+  }
+  selectedTaskObject.value = null
+  if (taskId === '__custom__') {
+    isCustomAssetNameMode.value = true
+    uploadForm.value.asset_name = ''
+  } else {
+    uploadForm.value.asset_name = ''
+  }
+}
+
 function openUploadModal() {
-  uploadForm.value = { asset_name: '', project_id: '' }
+  const defaultProjectId = selectedProjectId.value || ''
+  uploadForm.value = { asset_name: '', project_id: defaultProjectId }
   uploadFile.value = null
   uploadCoverFile.value = null
+  selectedTaskIdForUpload.value = ''
+  selectedTaskObject.value = null
+  isCustomAssetNameMode.value = false
   showUploadModal.value = true
+
+  fetchAssignedTasksForUpload(defaultProjectId)
 }
 
 async function uploadAsset() {
   if (!uploadForm.value.asset_name.trim() || !uploadFile.value || !uploadForm.value.project_id) {
-    alert('Please fill in all required fields (Asset Name, Project, and file).')
+    alert('Please fill in all required fields (Asset Name, Project, and Artwork File).')
     return
   }
   uploadLoading.value = true
   try {
-    // Check for duplicate asset name within the same project
     const { data: existingAsset, error: checkError } = await supabase
       .from('assets')
       .select('asset_id')
@@ -330,17 +452,15 @@ async function uploadAsset() {
       .maybeSingle()
     if (checkError && checkError.code !== 'PGRST116') throw checkError
     if (existingAsset) {
-      alert('An asset with this name already exists in the selected project. Please use a different name.')
+      alert('An asset with this name already exists in the selected project. Please use a unique name.')
       uploadLoading.value = false
       return
     }
 
     const file = uploadFile.value
-    const ext = file.name.split('.').pop()
     const timestamp = Date.now()
     const storagePath = `assets/files/${timestamp}-${file.name}`
 
-    // Upload file to Supabase Storage
     const { data: storageData, error: storageError } = await supabase.storage
       .from('assets')
       .upload(storagePath, file, {
@@ -351,7 +471,6 @@ async function uploadAsset() {
 
     const filePath = storageData.path
 
-    // Upload cover image if selected
     let coverPath = null
     if (uploadCoverFile.value) {
       const coverStoragePath = `assets/covers/${Date.now()}-${uploadCoverFile.value.name}`
@@ -366,11 +485,9 @@ async function uploadAsset() {
       }
     }
 
-    // Get current user ID
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    // Insert into assets table
     const { data: assetData, error: assetError } = await supabase
       .from('assets')
       .insert({
@@ -389,7 +506,6 @@ async function uploadAsset() {
       .single()
     if (assetError) throw assetError
 
-    // Insert into asset_versions table (version 1)
     const { error: versionError } = await supabase
       .from('asset_versions')
       .insert({
@@ -403,19 +519,34 @@ async function uploadAsset() {
       })
     if (versionError) throw versionError
 
-    // Dispatch Telegram notification directly to Creative Lead & Broadcast
+    if (selectedTaskObject.value && selectedTaskObject.value.status === 'Pending') {
+      try {
+        await supabase
+          .from('project_tasks')
+          .update({ status: 'In Progress' })
+          .eq('task_id', selectedTaskObject.value.task_id)
+      } catch (taskErr) {
+        console.warn('Could not auto-advance task status:', taskErr)
+      }
+    }
+
+    const targetProject = projects.value.find(p => p.project_id === uploadForm.value.project_id)
     notifyTelegramAssetUploaded({
       assetId: assetData.asset_id,
       assetName: uploadForm.value.asset_name.trim(),
       projectId: uploadForm.value.project_id,
+      projectName: targetProject?.project_name || 'Project',
       uploaderId: userId,
       uploaderName: authStore.userName || authStore.user?.email,
       version: 1,
     }).catch(e => console.warn('Telegram notification error:', e))
 
-    await syncProjectStatus(uploadForm.value.project_id)
-
     showUploadModal.value = false
+    uploadForm.value = { asset_name: '', project_id: '' }
+    uploadFile.value = null
+    uploadCoverFile.value = null
+    selectedTaskIdForUpload.value = ''
+    selectedTaskObject.value = null
     await fetchAssets()
   } catch (err) {
     console.error('uploadAsset error', err)
@@ -425,7 +556,7 @@ async function uploadAsset() {
   }
 }
 
-// === VERSION UPLOAD ===
+// === VERSION MODAL ===
 function openVersionModal(asset) {
   versionAsset.value = asset
   versionFile.value = null
@@ -446,10 +577,11 @@ async function uploadNewVersion() {
   versionUploadLoading.value = true
   try {
     const file = versionFile.value
+    const asset = versionAsset.value
+    const newVersionNumber = (asset.current_version || 1) + 1
     const timestamp = Date.now()
     const storagePath = `assets/files/${timestamp}-${file.name}`
 
-    // Upload file to Supabase Storage
     const { data: storageData, error: storageError } = await supabase.storage
       .from('assets')
       .upload(storagePath, file, {
@@ -460,29 +592,11 @@ async function uploadNewVersion() {
 
     const filePath = storageData.path
     const userId = authStore.user?.id
-    if (!userId) throw new Error('User not authenticated')
 
-    const newVersionNumber = (versionAsset.value.current_version || 1) + 1
-
-    // Update the assets table with new file info, incremented version, and reset status to Pending for review
-    const { error: updateError } = await supabase
-      .from('assets')
-      .update({
-        file_name: file.name,
-        file_path: filePath,
-        file_type: file.type || 'application/octet-stream',
-        file_size: file.size,
-        current_version: newVersionNumber,
-        status: 'Pending',
-      })
-      .eq('asset_id', versionAsset.value.asset_id)
-    if (updateError) throw updateError
-
-    // Insert version record into asset_versions
     const { error: versionError } = await supabase
       .from('asset_versions')
       .insert({
-        asset_id: versionAsset.value.asset_id,
+        asset_id: asset.asset_id,
         version_number: newVersionNumber,
         uploaded_by: userId,
         file_name: file.name,
@@ -492,19 +606,32 @@ async function uploadNewVersion() {
       })
     if (versionError) throw versionError
 
-    // Dispatch Telegram notification directly to Creative Lead & Broadcast
+    const { error: assetUpdateError } = await supabase
+      .from('assets')
+      .update({
+        current_version: newVersionNumber,
+        file_name: file.name,
+        file_path: filePath,
+        file_type: file.type || 'application/octet-stream',
+        file_size: file.size,
+        status: 'Pending',
+      })
+      .eq('asset_id', asset.asset_id)
+    if (assetUpdateError) throw assetUpdateError
+
     notifyTelegramAssetUploaded({
-      assetId: versionAsset.value.asset_id,
-      assetName: versionAsset.value.asset_name,
-      projectId: versionAsset.value.project_id,
+      assetId: asset.asset_id,
+      assetName: asset.asset_name,
+      projectId: asset.project_id,
+      projectName: asset.project_name,
       uploaderId: userId,
       uploaderName: authStore.userName || authStore.user?.email,
       version: newVersionNumber,
     }).catch(e => console.warn('Telegram notification error:', e))
 
-    await syncProjectStatus(versionAsset.value.project_id)
-
     showVersionModal.value = false
+    versionAsset.value = null
+    versionFile.value = null
     await fetchAssets()
   } catch (err) {
     console.error('uploadNewVersion error', err)
@@ -514,145 +641,26 @@ async function uploadNewVersion() {
   }
 }
 
-// === DETAIL / VERSION HISTORY ===
-async function openDetailModal(asset) {
-  viewingAsset.value = asset
-  showDetailModal.value = true
-  versionsLoading.value = true
-  assetVersions.value = []
-  assetComments.value = []
-  try {
-    const { data, error } = await supabase
-      .from('asset_versions')
-      .select('*, users!asset_versions_uploaded_by_fkey(name)')
-      .eq('asset_id', asset.asset_id)
-      .order('version_number', { ascending: false })
-    if (error) throw error
-    assetVersions.value = (data || []).map(v => ({
-      ...v,
-      author: v.users?.name || 'Unknown',
-    }))
-  } catch (err) {
-    console.error('fetchVersions error', err)
-  } finally {
-    versionsLoading.value = false
-  }
-  // Fetch comments
-  await fetchComments(asset.asset_id)
-}
-
-function closeDetailModal() {
-  showDetailModal.value = false
-  viewingAsset.value = null
-  assetVersions.value = []
-  assetComments.value = []
-}
-
-// === COMMENTS ===
-async function fetchComments(assetId) {
-  commentsLoading.value = true
-  try {
-    const { data, error } = await supabase
-      .from('comments')
-      .select('*, users!comments_comment_by_fkey(name)')
-      .eq('asset_id', assetId)
-      .order('created_at', { ascending: true })
-    if (error) throw error
-    assetComments.value = (data || []).map(c => ({
-      ...c,
-      author: c.users?.name || 'Unknown',
-    }))
-  } catch (err) {
-    console.error('fetchComments error', err)
-  } finally {
-    commentsLoading.value = false
-  }
-}
-
-function openCommentModal(asset) {
-  commentingAsset.value = asset
-  newComment.value = ''
-  showCommentModal.value = true
-}
-
-async function submitComment() {
-  if (!newComment.value.trim() || !commentingAsset.value) {
-    alert('Please enter a comment.')
-    return
-  }
-  commentLoading.value = true
-  try {
-    const userId = authStore.user?.id
-    if (!userId) throw new Error('User not authenticated')
-
-    const currentAssetId = commentingAsset.value.asset_id
-
-    const { data, error } = await supabase
-      .from('comments')
-      .insert({
-        asset_id: currentAssetId,
-        project_id: commentingAsset.value.project_id,
-        comment_by: userId,
-        comment: newComment.value.trim(),
-      })
-      .select('*, users!comments_comment_by_fkey(name)')
-      .single()
-    if (error) throw error
-
-    showCommentModal.value = false
-    commentingAsset.value = null
-    newComment.value = ''
-
-    // Refresh comments in real-time if detail modal is open for the same asset
-    if (viewingAsset.value && viewingAsset.value.asset_id === currentAssetId) {
-      await fetchComments(currentAssetId)
-    }
-  } catch (err) {
-    console.error('submitComment error', err)
-    alert('Failed to submit comment: ' + (err.message || err))
-  } finally {
-    commentLoading.value = false
-  }
-}
-
-async function deleteComment(commentId) {
-  try {
-    const { error } = await supabase
-      .from('comments')
-      .delete()
-      .eq('comment_id', commentId)
-    if (error) throw error
-    assetComments.value = assetComments.value.filter(c => c.comment_id !== commentId)
-  } catch (err) {
-    console.error('deleteComment error', err)
-    alert('Failed to delete comment: ' + (err.message || err))
-  }
-}
-
 // === DELETE ASSET ===
 function confirmDelete(asset) {
   deletingAsset.value = asset
   showDeleteConfirm.value = true
 }
 
+function cancelDelete() {
+  showDeleteConfirm.value = false
+  deletingAsset.value = null
+}
+
 async function deleteAsset() {
   if (!deletingAsset.value) return
   deleteLoading.value = true
   try {
-    // Delete version records first
-    const { error: versionError } = await supabase
-      .from('asset_versions')
-      .delete()
-      .eq('asset_id', deletingAsset.value.asset_id)
-    if (versionError) throw versionError
-
-    // Delete the asset record
-    const { error: assetError } = await supabase
+    const { error } = await supabase
       .from('assets')
       .delete()
       .eq('asset_id', deletingAsset.value.asset_id)
-    if (assetError) throw assetError
-
+    if (error) throw error
     showDeleteConfirm.value = false
     deletingAsset.value = null
     await fetchAssets()
@@ -664,125 +672,23 @@ async function deleteAsset() {
   }
 }
 
-function cancelDelete() {
-  showDeleteConfirm.value = false
-  deletingAsset.value = null
-}
+let assetsSubscription = null
 
-function formatAssetStatusLabel(status) {
-  const map = {
-    'Pending': 'Waiting for Feedback',
-    'Draft': 'Waiting for Feedback',
-    'Revision': 'Needs Revision',
-    'Approved': 'Approved',
-  }
-  return map[status] || status || 'Waiting for Feedback'
-}
+onMounted(async () => {
+  currentUserId.value = authStore.user?.id
+  await fetchProjects()
+  await fetchAssets()
 
-// Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
-  if (!assets || assets.length === 0) return 'Planning'
-  
-  const statuses = assets.map(a => a.status)
-  const allApproved = statuses.every(s => s === 'Approved')
-  const anyRevision = statuses.some(s => s === 'Revision')
-  const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
-  
-  if (existingStatus === 'Completed') return 'Completed'
-  if (allApproved) return 'Approved'
-  if (anyRevision) return 'In Progress'
-  if (anyPending) return 'In Progress'
-  return 'Planning'
-}
-
-// Sync project status in the database based on all assets in the project
-async function syncProjectStatus(projectId) {
-  if (!projectId) return
-  try {
-    const { data: assets, error } = await supabase
-      .from('assets')
-      .select('status')
-      .eq('project_id', projectId)
-    if (error) throw error
-    
-    const { data: curProj } = await supabase
-      .from('projects')
-      .select('status, completed_date')
-      .eq('project_id', projectId)
-      .single()
-
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
-    const updatePayload = { status: derivedStatus }
-    if (derivedStatus === 'Completed' && !curProj?.completed_date) {
-      updatePayload.completed_date = new Date().toISOString()
-    }
-    
-    await supabase
-      .from('projects')
-      .update(updatePayload)
-      .eq('project_id', projectId)
-  } catch (err) {
-    console.error('syncProjectStatus error', err)
-  }
-}
-
-// === STATUS UPDATE ===
-async function updateStatus(asset, newStatus) {
-  try {
-    const userId = authStore.user?.id
-    const updateData = { status: newStatus }
-    // If approving, track who approved
-    if (newStatus === 'Approved' && userId) {
-      updateData.approved_by = userId
-    }
-    const { error } = await supabase
-      .from('assets')
-      .update(updateData)
-      .eq('asset_id', asset.asset_id)
-    if (error) throw error
-    
-    // Sync project status based on all assets
-    await syncProjectStatus(asset.project_id)
-    
-    await fetchAssets()
-  } catch (err) {
-    console.error('updateStatus error', err)
-    alert('Failed to update status: ' + (err.message || err))
-  }
-}
-
-// Auto-open detail modal when navigating with assetId query parameter
-watch(() => route.query.assetId, (newAssetId) => {
-  if (newAssetId && assets.value.length > 0) {
-    const asset = assets.value.find(a => a.asset_id === newAssetId)
-    if (asset) {
-      openDetailModal(asset)
-    }
-  }
-})
-
-onMounted(() => {
-  fetchProjects()
-  fetchAssets()
-  
-  // Real-time subscription for assets changes
-  const assetsSubscription = supabase
-    .channel('assets-changes')
-    .on('postgres_changes',
-      { event: '*', schema: 'public', table: 'assets' },
-      () => {
-        fetchAssets()
-      }
-    )
-    .on('postgres_changes',
-      { event: '*', schema: 'public', table: 'projects' },
-      () => {
-        fetchProjects()
-      }
-    )
+  assetsSubscription = supabase
+    .channel('designer_creative_assets_changes')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      fetchAssets()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchProjects()
+    })
     .subscribe()
-  
-  // Cleanup subscription on unmount
+
   onBeforeUnmount(() => {
     supabase.removeChannel(assetsSubscription)
   })
@@ -790,1683 +696,1900 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="dashboard-layout">
-    <DesignerSidebarNav />
-    <main class="dashboard-main">
-      <TopNav />
-      <div class="dashboard-content">
-        <div class="creative-assets-workspace">
-      <!-- ====== CLEAN HEADER ====== -->
-      <div class="page-header">
-        <div class="page-header-top">
-          <div>
-            <h1 class="page-title">Creative Assets</h1>
-            <p class="page-subtitle">Manage, review, and organize all your creative files in one place.</p>
-          </div>
-        </div>
+  <DashboardLayout>
+    <div class="designer-assets-wrapper">
+      <!-- Breadcrumbs Navigation -->
+      <Breadcrumbs :items="[{ label: 'Designer', to: '/designer/dashboard' }, { label: 'Creative Assets' }]" />
 
-        <div class="page-toolbar">
-          <div class="toolbar-left">
-            <div class="search-box">
-              <svg class="search-box-icon" viewBox="0 0 24 24" width="16" height="16">
-                <circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="1.5" fill="none"/>
-                <path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              </svg>
-              <input v-model="searchQuery" type="text" placeholder="Search assets by name, file, project, or status..." class="search-box-input" />
+      <!-- ====== 1. TOP CONTROL BAR ====== -->
+          <div class="projects-top-bar">
+            <div class="top-title-group">
+              <div class="title-badge-row">
+                <h1 class="page-title">Creative Assets</h1>
+                <span class="projects-counter-badge">{{ assets.length }} total</span>
+              </div>
+              <p class="page-subtitle">Manage, review, and organize all your creative files in one place.</p>
+            </div>
+
+            <div class="top-actions-cluster">
+              <button class="btn-refresh" @click="fetchAssets" :disabled="loading" :class="{ 'is-spinning': loading }" title="Refresh assets">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M23 4v6h-6M1 20v-6h6"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+                <span>Refresh</span>
+              </button>
+
+              <div class="view-switch-box">
+                <button class="view-btn" :class="{ active: isGridView }" @click="isGridView = true" title="Grid view">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="7" height="7"/>
+                    <rect x="14" y="3" width="7" height="7"/>
+                    <rect x="14" y="14" width="7" height="7"/>
+                    <rect x="3" y="14" width="7" height="7"/>
+                  </svg>
+                </button>
+                <button class="view-btn" :class="{ active: !isGridView }" @click="isGridView = false" title="List view">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="8" y1="6" x2="21" y2="6"/>
+                    <line x1="8" y1="12" x2="21" y2="12"/>
+                    <line x1="8" y1="18" x2="21" y2="18"/>
+                    <line x1="3" y1="6" x2="3.01" y2="6"/>
+                    <line x1="3" y1="12" x2="3.01" y2="12"/>
+                    <line x1="3" y1="18" x2="3.01" y2="18"/>
+                  </svg>
+                </button>
+              </div>
+
+              <button class="btn-upload-primary" @click="openUploadModal">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
+                </svg>
+                <span>+ Upload Asset</span>
+              </button>
             </div>
           </div>
-          <div class="toolbar-right">
-            <div class="filter-group">
-              <div class="filter-select-wrap">
-                <svg class="filter-select-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 3H2L10 13.46V19L14 21V13.46L22 3Z"/>
+
+          <!-- ====== 2. METRICS STATS BANNER ====== -->
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-icon-box blue">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M4 7.5L12 3L20 7.5V16.5L12 21L4 16.5V7.5Z"/>
+                  <path d="M12 21V12"/>
+                  <path d="M20 7.5L12 12L4 7.5"/>
                 </svg>
-                <select v-model="selectedProjectId" @change="fetchAssets">
-                  <option value="">All Projects</option>
+              </div>
+              <div class="metric-info">
+                <span class="metric-label">Total Assets</span>
+                <div class="metric-num-row">
+                  <span class="metric-num">{{ assets.length }}</span>
+                  <span class="metric-sub">Creative files</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="metric-card">
+              <div class="metric-icon-box green">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                  <polyline points="22 4 12 14.01 9 11.01"/>
+                </svg>
+              </div>
+              <div class="metric-info">
+                <span class="metric-label">Approvals</span>
+                <div class="metric-num-row">
+                  <span class="metric-num">{{ totalApprovedCount }}</span>
+                  <span class="metric-sub">Client approved</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="metric-card" :class="{ alert: totalFeedbackCount > 0 }">
+              <div class="metric-icon-box" :class="totalFeedbackCount > 0 ? 'red' : 'amber'">
+                <svg v-if="totalFeedbackCount > 0" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                </svg>
+                <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10"/>
+                  <polyline points="12 6 12 12 16 14"/>
+                </svg>
+              </div>
+              <div class="metric-info">
+                <span class="metric-label">{{ totalFeedbackCount > 0 ? 'Needs Revision' : 'In Pipeline' }}</span>
+                <div class="metric-num-row">
+                  <span class="metric-num">{{ totalFeedbackCount > 0 ? totalFeedbackCount : totalProgressingCount }}</span>
+                  <span class="metric-sub">{{ totalFeedbackCount > 0 ? 'Action required' : 'Under review' }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ====== 3. INTEGRATED FILTER BAR ====== -->
+          <div class="projects-filter-bar">
+            <div class="search-wrap">
+              <svg class="search-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input
+                v-model="searchQuery"
+                type="text"
+                placeholder="Search assets by name, file, project..."
+                class="search-input"
+              />
+              <button v-if="searchQuery" class="clear-search-btn" @click="searchQuery = ''">✕</button>
+            </div>
+
+            <div class="filter-controls-right">
+              <div class="select-project-wrap">
+                <select v-model="selectedProjectId" @change="fetchAssets" class="select-dropdown">
+                  <option value="">📁 All Projects ({{ projects.length }})</option>
                   <option v-for="p in projects" :key="p.project_id" :value="p.project_id">
                     {{ p.project_name }}
                   </option>
                 </select>
               </div>
+
+              <div class="sort-wrap">
+                <select v-model="sortOption" class="select-dropdown">
+                  <option value="newest">Newest First</option>
+                  <option value="oldest">Oldest First</option>
+                  <option value="name">Name (A-Z)</option>
+                  <option value="size">File Size</option>
+                  <option value="status">Status</option>
+                </select>
+              </div>
             </div>
-            <div class="view-toggle">
-              <button class="toggle-btn" :class="{ active: isGridView }" @click="isGridView = true" title="Grid view">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+
+            <div class="filter-pills-row">
+              <button
+                v-for="tab in [
+                  { id: 'All', label: 'All', count: assets.length },
+                  { id: 'Pending', label: 'Pending', count: assets.filter(a => ['Pending', 'Draft'].includes(a.status)).length },
+                  { id: 'Progressing', label: 'Progressing', count: assets.filter(a => ['In Progress', 'Progressing'].includes(a.status)).length },
+                  { id: 'Approval', label: 'Approval', count: assets.filter(a => ['Approved', 'Approval', 'Review Required', 'Under Review'].includes(a.status)).length },
+                  { id: 'Feedback', label: 'Feedback', count: assets.filter(a => ['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(a.status)).length },
+                  { id: 'Complete', label: 'Complete', count: assets.filter(a => ['Completed', 'Complete'].includes(a.status)).length }
+                ]"
+                :key="tab.id"
+                class="filter-pill"
+                :class="[
+                  'pill-' + tab.id.toLowerCase(),
+                  { active: statusFilterTab === tab.id }
+                ]"
+                @click="statusFilterTab = tab.id"
+              >
+                <span>{{ tab.label }}</span>
+                <span class="pill-number">{{ tab.count }}</span>
               </button>
-              <button class="toggle-btn" :class="{ active: !isGridView }" @click="isGridView = false" title="List view">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-              </button>
             </div>
-            <button class="btn-upload" @click="openUploadModal">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-              Upload
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Summary Cards -->
-      <div class="summary-row">
-        <div v-for="card in assetSummaryCards" :key="card.title" class="summary-card" :class="card.tone">
-          <div class="summary-card-top">
-            <div class="summary-icon-wrap">
-              <svg v-if="card.icon === 'assets'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M4 7.5L12 3L20 7.5V16.5L12 21L4 16.5V7.5Z"/>
-                <path d="M12 21V12"/>
-                <path d="M20 7.5L12 12L4 7.5"/>
-              </svg>
-              <svg v-else-if="card.icon === 'approved'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3">
-                <path d="M20 6L9 17L4 12" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 8V12" stroke-linecap="round"/>
-                <path d="M12 16H12.01" stroke-linecap="round"/>
-                <path d="M10.29 3.86L1.82 18A2 2 0 0 0 3.54 21H20.46A2 2 0 0 0 22.18 18L13.71 3.86A2 2 0 0 0 10.29 3.86Z"/>
-              </svg>
-            </div>
-            <span class="summary-pill">{{ card.title }}</span>
-          </div>
-          <div class="summary-value">{{ card.value }}</div>
-          <p class="summary-helper">{{ card.helper }}</p>
-        </div>
-      </div>
-
-      <!-- Workflow Filter Tabs -->
-      <div class="workflow-tabs-container">
-        <div class="workflow-tabs-pills">
-          <button
-            v-for="tab in [
-              { id: 'All', label: 'All Assets', count: assets.length },
-              { id: 'Needs Revision', label: '⚠️ Needs Revision', count: assets.filter(a => a.status === 'Revision' || a.status === 'Revision Requested').length },
-              { id: 'Under Review', label: '⏳ Under Review', count: assets.filter(a => ['Pending', 'Review Required', 'In Progress'].includes(a.status)).length },
-              { id: 'Approved', label: '✅ Approved', count: assets.filter(a => a.status === 'Approved').length },
-              { id: 'Draft', label: '📝 Drafts', count: assets.filter(a => a.status === 'Draft').length }
-            ]"
-            :key="tab.id"
-            class="workflow-tab-btn"
-            :class="{ active: statusFilterTab === tab.id, alert: tab.id === 'Needs Revision' && tab.count > 0 }"
-            @click="statusFilterTab = tab.id"
-          >
-            <span>{{ tab.label }}</span>
-            <span class="tab-badge-num">{{ tab.count }}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Loading -->
-      <div v-if="loading" class="loading-state">
-        <p>Loading assets...</p>
-      </div>
-
-      <!-- Empty state -->
-      <div v-else-if="filteredAssets.length === 0" class="empty-state">
-        <div class="empty-icon">📂</div>
-        <h3>No assets found</h3>
-        <p v-if="selectedProjectId">Try selecting a different project or upload a new asset.</p>
-        <p v-else>Upload your first creative asset to get started.</p>
-        <button class="btn-upload" @click="openUploadModal">Upload Asset</button>
-      </div>
-
-      <!-- Assets Grid -->
-      <div v-else :class="['assets-display-structure', isGridView ? 'grid-format' : 'list-format']">
-        <div v-for="asset in filteredAssets" :key="asset.asset_id" class="asset-item-card" :class="{ 'needs-revision-card': asset.status === 'Revision' || asset.status === 'Revision Requested' }">
-          
-          <div class="preview-thumbnail-wrapper" @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })">
-            <img v-if="asset.cover_url" :src="getPublicUrl(asset.cover_url)" :alt="asset.asset_name + ' cover'" class="thumbnail-img" />
-            <img v-else-if="isImage(asset.file_type)" :src="getPublicUrl(asset.file_path)" :alt="asset.asset_name" class="thumbnail-img" />
-            <div v-else class="file-type-preview">
-              <span class="file-type-icon-large">{{ getFileIcon(asset.file_type) }}</span>
-              <span class="file-type-label">{{ asset.file_type?.split('/').pop()?.toUpperCase() || 'FILE' }}</span>
-            </div>
-            <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
-              <span class="dot"></span>{{ formatAssetStatusLabel(asset.status) }}
-            </span>
           </div>
 
-          <!-- Revision Quick Action Banner -->
-          <div v-if="asset.status === 'Revision' || asset.status === 'Revision Requested'" class="revision-action-bar">
-            <span class="rev-urgent-tag">⚠️ Revision Required</span>
-            <button class="btn-quick-revision" @click.stop="openVersionModal(asset)" title="Upload fixed version for Lead review">
-              + Upload v{{ (asset.current_version || 1) + 1 }}
+          <!-- ====== 4. MAIN CONTENT AREA ====== -->
+          <!-- Loading State -->
+          <div v-if="loading" class="loading-state-card">
+            <div class="spinner-circle"></div>
+            <p>Loading creative assets...</p>
+          </div>
+
+          <!-- Empty State -->
+          <div v-else-if="filteredAssets.length === 0" class="empty-state-card">
+            <div class="empty-icon-text">📂</div>
+            <h3>No assets found</h3>
+            <p v-if="searchQuery">
+              No results match "<strong>{{ searchQuery }}</strong>". Try adjusting your search query or status filter.
+            </p>
+            <p v-else-if="selectedProjectId">
+              No creative assets in this project yet.
+            </p>
+            <p v-else>
+              Upload your first creative asset to get started.
+            </p>
+            <button class="btn-empty-upload" @click="openUploadModal">
+              + Upload Asset
             </button>
           </div>
 
-          <div class="asset-meta-details">
-            <div class="title-version-row">
-              <h3 class="asset-title-text" :title="asset.asset_name">{{ asset.asset_name }}</h3>
-              <span class="version-tag">v{{ asset.current_version }}</span>
-            </div>
-
-            <div class="attribution-row">
-              <div class="attr-block">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                <span>{{ asset.author }}</span>
-              </div>
-              <div class="attr-block">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19C22 20.1 21.1 21 20 21H4C2.9 21 2 20.1 2 19V5C2 3.9 2.9 3 4 3H9L11 5H20C21.1 5 22 5.9 22 7V19Z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-                <span>{{ asset.project_name }}</span>
-              </div>
-              <div class="attr-block">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-                <span>{{ asset.date }}</span>
-              </div>
-            </div>
-
-            <div class="asset-footer-metrics">
-              <div class="footer-actions">
-                <button class="btn-history-link" @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })">View History</button>
-                <button class="btn-version-link" @click="openVersionModal(asset)" title="Upload new version">+ New Version</button>
-              </div>
-              <span class="file-size-indicator">{{ formatFileSize(asset.file_size) }}</span>
-            </div>
-
-            <!-- Quick actions row -->
-            <div class="quick-actions-row">
-              <button class="icon-btn-sm view-file-btn" title="Open file" @click="openFileInNewTab(asset.file_path)">
-                <svg viewBox="0 0 24 24" width="14" height="14"><path d="M1 12S4 4 12 4S23 12 23 12S20 20 12 20S1 12 1 12Z" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
-              </button>
-              <button class="icon-btn-sm delete-btn-sm" title="Delete" @click="confirmDelete(asset)">
-                <svg viewBox="0 0 24 24" width="14" height="14"><path d="M3 6H21" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M19 6V20C19 21 18 22 17 22H7C6 22 5 21 5 20V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 6V4C8 3 9 2 10 2H14C15 2 16 3 16 4V6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-              </button>
-            </div>
-          </div>
-
-        </div>
-      </div>
-
-      <!-- ====== UPLOAD MODAL ====== -->
-      <div v-if="showUploadModal" class="modal-overlay" @click.self="showUploadModal = false">
-        <div class="modal-card">
-          <div class="modal-header">
-            <h2>Upload New Asset</h2>
-            <button class="modal-close" @click="showUploadModal = false">✕</button>
-          </div>
-          <form @submit.prevent="uploadAsset" class="modal-body-form">
-            <div class="form-group">
-              <label>Asset Name <span class="req">*</span></label>
-              <input v-model="uploadForm.asset_name" type="text" placeholder="e.g., Hero Banner v1" required />
-            </div>
-            <div class="form-group">
-              <label>Project <span class="req">*</span></label>
-              <select v-model="uploadForm.project_id" required>
-                <option value="">-- Select Project --</option>
-                <option v-for="p in projects" :key="p.project_id" :value="p.project_id">
-                  {{ p.project_name }}
-                </option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>File <span class="req">*</span></label>
-              <div 
-                class="file-upload-wrapper"
-                :class="{ 'dragging': isDraggingMain }"
-                @dragover.prevent="handleDragOverMain"
-                @dragenter.prevent="isDraggingMain = true"
-                @dragleave.prevent="handleDragLeaveMain"
-                @drop.prevent="handleDropMain"
+          <!-- VIEW 1: GRID VIEW -->
+          <div v-else-if="isGridView" class="projects-grid">
+            <div
+              v-for="asset in filteredAssets"
+              :key="asset.asset_id"
+              class="asset-item-card"
+              :class="{ 'card-feedback-border': ['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(asset.status) }"
+            >
+              <!-- Card Preview -->
+              <div
+                class="card-media-box"
+                @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })"
               >
-                <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg" @change="handleUploadFileChange" class="file-input" id="assetUploadFile" />
-                <label for="assetUploadFile" class="file-upload-label">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
-                  {{ uploadFile ? uploadFile.name : 'Choose file' }}
-                </label>
-              </div>
-              <div v-if="uploadFile" class="file-info">
-                <span>{{ getFileIcon(uploadFile.type) }} {{ uploadFile.name }}</span>
-                <span class="file-size">{{ formatFileSize(uploadFile.size) }}</span>
-              </div>
-            </div>
-            <div class="form-group">
-              <label>Cover Image (optional)</label>
-              <div class="file-upload-wrapper">
-                <input type="file" accept="image/*" @change="handleUploadCoverChange" class="file-input" id="assetCoverUpload" />
-                <label for="assetCoverUpload" class="file-upload-label">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
-                  {{ uploadCoverFile ? uploadCoverFile.name : 'Choose cover image' }}
-                </label>
-              </div>
-              <div v-if="uploadCoverFile" class="file-info">
-                <span>🖼️ {{ uploadCoverFile.name }}</span>
-                <span class="file-size">{{ formatFileSize(uploadCoverFile.size) }}</span>
-              </div>
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="btn-cancel" @click="showUploadModal = false">Cancel</button>
-              <button type="submit" class="btn-primary" :disabled="uploadLoading">
-                {{ uploadLoading ? 'Uploading...' : 'Upload Asset' }}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-
-      <!-- ====== VERSION UPLOAD MODAL ====== -->
-      <div v-if="showVersionModal && versionAsset" class="modal-overlay sub-modal" @click.self="showVersionModal = false">
-        <div class="modal-card">
-          <div class="modal-header">
-            <h2>Upload New Version</h2>
-            <button class="modal-close" @click="showVersionModal = false">✕</button>
-          </div>
-          <form @submit.prevent="uploadNewVersion" class="modal-body-form">
-            <div class="version-info-box">
-              <p><strong>Asset:</strong> {{ versionAsset.asset_name }}</p>
-              <p><strong>Current Version:</strong> v{{ versionAsset.current_version }}</p>
-              <p><strong>New Version:</strong> v{{ (versionAsset.current_version || 1) + 1 }}</p>
-            </div>
-            <div class="form-group">
-              <label>New File <span class="req">*</span></label>
-              <div 
-                class="file-upload-wrapper"
-                :class="{ 'dragging': isDraggingVersion }"
-                @dragover.prevent="handleDragOverVersion"
-                @dragenter.prevent="isDraggingVersion = true"
-                @dragleave.prevent="handleDragLeaveVersion"
-                @drop.prevent="handleDropVersion"
-              >
-                <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg" @change="handleVersionFileChange" class="file-input" id="versionFileUpload" />
-                <label for="versionFileUpload" class="file-upload-label">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
-                  {{ versionFile ? versionFile.name : 'Choose file' }}
-                </label>
-              </div>
-              <div v-if="versionFile" class="file-info">
-                <span>{{ getFileIcon(versionFile.type) }} {{ versionFile.name }}</span>
-                <span class="file-size">{{ formatFileSize(versionFile.size) }}</span>
-              </div>
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="btn-cancel" @click="showVersionModal = false">Cancel</button>
-              <button type="submit" class="btn-primary" :disabled="versionUploadLoading">
-                {{ versionUploadLoading ? 'Uploading...' : 'Upload Version' }}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-
-      <!-- ====== COMMENT MODAL ====== -->
-      <div v-if="showCommentModal && commentingAsset" class="modal-overlay sub-modal" @click.self="showCommentModal = false">
-        <div class="modal-card comment-card">
-          <div class="modal-header">
-            <h2>Add Comment</h2>
-            <button class="modal-close" @click="showCommentModal = false">✕</button>
-          </div>
-          <div class="modal-body-form">
-            <div class="form-group">
-              <label>Asset</label>
-              <div class="comment-asset-info">{{ commentingAsset.asset_name }}</div>
-            </div>
-            <div class="form-group">
-              <label>Your Comment <span class="req">*</span></label>
-              <textarea v-model="newComment" rows="4" placeholder="Enter your comment or feedback..." class="comment-textarea"></textarea>
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="btn-cancel" @click="showCommentModal = false">Cancel</button>
-              <button type="button" class="btn-primary" :disabled="commentLoading || !newComment.trim()" @click="submitComment">
-                {{ commentLoading ? 'Submitting...' : 'Submit Comment' }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ====== DETAIL / VERSION HISTORY MODAL ====== -->
-      <div v-if="showDetailModal && viewingAsset" class="modal-overlay" @click.self="closeDetailModal">
-        <div class="modal-card detail-card">
-          <div class="modal-header">
-            <h2>{{ viewingAsset.asset_name }}</h2>
-            <button class="modal-close" @click="closeDetailModal">✕</button>
-          </div>
-          <div class="detail-body">
-            <!-- Current file preview -->
-            <div class="detail-file-preview">
-              <span class="detail-label">Current File (v{{ viewingAsset.current_version }})</span>
-              <div v-if="isImage(viewingAsset.file_type)" class="file-preview-image">
-                <img :src="getPublicUrl(viewingAsset.file_path)" :alt="viewingAsset.asset_name" @click="openFileInNewTab(viewingAsset.file_path)" style="cursor:pointer" />
-              </div>
-              <div v-else class="file-preview-doc">
-                <span class="file-icon-large">{{ getFileIcon(viewingAsset.file_type) }}</span>
-                <div class="file-info-text">
-                  <a :href="getPublicUrl(viewingAsset.file_path)" target="_blank" class="file-link">{{ viewingAsset.file_name }}</a>
-                  <span class="file-meta">{{ formatFileSize(viewingAsset.file_size) }} · {{ viewingAsset.file_type }}</span>
+                <img
+                  v-if="asset.cover_url"
+                  :src="getPublicUrl(asset.cover_url)"
+                  :alt="asset.asset_name + ' cover'"
+                  class="thumb-img"
+                  loading="lazy"
+                />
+                <img
+                  v-else-if="isImage(asset.file_type)"
+                  :src="getPublicUrl(asset.file_path)"
+                  :alt="asset.asset_name"
+                  class="thumb-img"
+                  loading="lazy"
+                />
+                <div v-else class="thumb-doc-box">
+                  <span class="doc-icon">{{ getFileIcon(asset.file_type) }}</span>
+                  <span class="doc-type-label">{{ getFileTypeLabel(asset.file_type) }}</span>
                 </div>
-              </div>
-            </div>
 
-            <!-- Details grid -->
-            <div class="detail-grid">
-              <div class="detail-item">
-                <span class="detail-label">Status</span>
-                <span class="detail-value">
-                  <span class="status-badge-indicator" :class="getStatusClass(viewingAsset.status)">
-                    <span class="dot"></span>{{ viewingAsset.status }}
-                  </span>
+                <div class="card-media-overlay">
+                  <span class="btn-view-overlay">View Details</span>
+                </div>
+
+                <span class="status-badge" :class="getStatusClass(asset.status)">
+                  {{ formatAssetStatusLabel(asset.status) }}
+                </span>
+
+                <span class="file-format-chip">
+                  {{ getFileTypeLabel(asset.file_type) }}
                 </span>
               </div>
-              <div class="detail-item">
-                <span class="detail-label">Project</span>
-                <span class="detail-value">{{ viewingAsset.project_name || 'N/A' }}</span>
-              </div>
-              <div class="detail-item">
-                <span class="detail-label">Uploaded By</span>
-                <span class="detail-value">{{ viewingAsset.author }}</span>
-              </div>
-              <div class="detail-item">
-                <span class="detail-label">Created</span>
-                <span class="detail-value">{{ viewingAsset.date }}</span>
-              </div>
-              <div v-if="viewingAsset.approved_by_name" class="detail-item">
-                <span class="detail-label">Approved By</span>
-                <span class="detail-value approved-by-value">✅ {{ viewingAsset.approved_by_name }}</span>
-              </div>
-              <div v-if="viewingAsset.approved_by" class="detail-item">
-                <span class="detail-label">Approved Date</span>
-                <span class="detail-value">{{ formatDate(viewingAsset.raw?.updated_at) }}</span>
-              </div>
-            </div>
 
-            <!-- Quick actions -->
-            <div class="detail-quick-actions">
-              <button class="btn-secondary" @click="openFileInNewTab(viewingAsset.file_path)">Open File</button>
-              <button class="btn-secondary" @click="openVersionModal(viewingAsset)">New Version</button>
-              <button class="btn-secondary" @click="openCommentModal(viewingAsset)">Add Comment</button>
-              <button v-if="viewingAsset.status !== 'Approved'" class="btn-primary-sm" @click="updateStatus(viewingAsset, 'Approved')">Approve</button>
-              <button class="btn-danger" @click="confirmDelete(viewingAsset)">Delete</button>
-            </div>
+              <!-- Urgent Revision Bar -->
+              <div
+                v-if="['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(asset.status)"
+                class="card-revision-stripe"
+              >
+                <span class="rev-stripe-text">⚠️ Revision Required</span>
+                <button
+                  class="btn-stripe-action"
+                  @click.stop="openVersionModal(asset)"
+                  title="Upload fixed version for Lead review"
+                >
+                  + Upload v{{ (asset.current_version || 1) + 1 }}
+                </button>
+              </div>
 
-            <!-- Comments Section -->
-            <div class="detail-comments-section">
-              <span class="detail-label">Comments</span>
-              <div v-if="commentsLoading" class="comments-loading">Loading comments...</div>
-              <div v-else-if="assetComments.length === 0" class="comments-empty">No comments yet.</div>
-              <div v-else class="comments-list">
-                <div v-for="c in assetComments" :key="c.comment_id" class="comment-item">
-                  <div class="comment-header">
-                    <span class="comment-author">{{ c.author }}</span>
-                    <span class="comment-date">{{ formatDateTime(c.created_at) }}</span>
-                    <button v-if="authStore.user?.id === c.comment_by" class="comment-delete-btn" @click="deleteComment(c.comment_id)" title="Delete comment">✕</button>
-                  </div>
-                  <div class="comment-text">{{ c.comment }}</div>
+              <!-- Card Content Body -->
+              <div class="card-content-body">
+                <div class="card-title-row">
+                  <h3 class="proj-title" :title="asset.asset_name">{{ asset.asset_name }}</h3>
+                  <span class="version-tag">v{{ asset.current_version }}</span>
                 </div>
-              </div>
-              <button class="btn-add-comment" @click="openCommentModal(viewingAsset)">+ Add Comment</button>
-            </div>
 
-            <!-- Version History -->
-            <div class="version-history-section">
-              <span class="detail-label">Version History</span>
-              
-              <!-- Approval info -->
-              <div v-if="viewingAsset.approved_by_name" class="approval-info-card">
-                <span class="approval-info-icon">✅</span>
-                <div class="approval-info-text">
-                  <span class="approval-info-label">Approved by <strong>{{ viewingAsset.approved_by_name }}</strong></span>
-                  <span v-if="viewingAsset.raw?.updated_at" class="approval-info-date">{{ formatDateTime(viewingAsset.raw.updated_at) }}</span>
+                <div class="card-info-row">
+                  <span class="proj-tag-badge">📁 {{ asset.project_name }}</span>
+                  <span class="meta-date">{{ asset.date }}</span>
+                </div>
+
+                <div class="card-details-row">
+                  <span>📦 {{ formatFileSize(asset.file_size) }}</span>
+                  <span>👤 {{ asset.author }}</span>
                 </div>
               </div>
 
-              <div v-if="versionsLoading" class="versions-loading">Loading versions...</div>
-              <div v-else-if="assetVersions.length === 0" class="versions-empty">No version history available.</div>
-              <div v-else class="version-list">
-                <div v-for="ver in assetVersions" :key="ver.version_id" class="version-item">
-                  <div class="version-number-badge">v{{ ver.version_number }}</div>
-                  <div class="version-details">
-                    <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">{{ ver.file_name }}</a>
-                    <div class="version-meta-row">
-                      <span>{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
-                      <span class="version-separator">·</span>
-                      <span>{{ ver.author }}</span>
-                      <span class="version-separator">·</span>
-                      <span>{{ formatDate(ver.created_at) }}</span>
+              <!-- Card Footer -->
+              <div class="card-footer-row">
+                <div class="card-footer-left">
+                  <button
+                    class="btn-action-outline"
+                    @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })"
+                  >
+                    Details
+                  </button>
+                  <button
+                    class="btn-action-solid"
+                    @click="openVersionModal(asset)"
+                    title="Upload new version"
+                  >
+                    + Version
+                  </button>
+                </div>
+
+                <div class="card-footer-right">
+                  <button
+                    class="btn-icon-link"
+                    title="Open file in new tab"
+                    @click="openFileInNewTab(asset.file_path)"
+                  >
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                      <polyline points="15 3 21 3 21 9"/>
+                      <line x1="10" y1="14" x2="21" y2="3"/>
+                    </svg>
+                  </button>
+                  <button
+                    class="btn-icon-link del-link"
+                    title="Delete Asset"
+                    @click="confirmDelete(asset)"
+                  >
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                      <polyline points="3 6 5 6 21 6"/>
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+          <!-- VIEW 2: LIST TABLE VIEW -->
+          <div v-else class="assets-table-card">
+            <table class="assets-table">
+              <thead>
+                <tr>
+                  <th>Deliverable & Project</th>
+                  <th>Status</th>
+                  <th>Version</th>
+                  <th>Date</th>
+                  <th>Size</th>
+                  <th class="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="asset in filteredAssets"
+                  :key="asset.asset_id"
+                  class="table-row-item"
+                  @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })"
+                >
+                  <td class="col-title-thumb">
+                    <div class="tbl-media-wrap">
+                      <img
+                        v-if="asset.cover_url"
+                        :src="getPublicUrl(asset.cover_url)"
+                        class="tbl-thumb"
+                      />
+                      <img
+                        v-else-if="isImage(asset.file_type)"
+                        :src="getPublicUrl(asset.file_path)"
+                        class="tbl-thumb"
+                      />
+                      <div v-else class="tbl-doc-icon">
+                        {{ getFileIcon(asset.file_type) }}
+                      </div>
+                      <div class="tbl-title-meta">
+                        <span class="tbl-asset-name">{{ asset.asset_name }}</span>
+                        <span class="tbl-project-name">📁 {{ asset.project_name }}</span>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+                  </td>
+                  <td>
+                    <span class="status-badge" :class="getStatusClass(asset.status)">
+                      {{ formatAssetStatusLabel(asset.status) }}
+                    </span>
+                  </td>
+                  <td>
+                    <span class="version-tag">v{{ asset.current_version }}</span>
+                  </td>
+                  <td>
+                    <span class="tbl-date">{{ asset.date }}</span>
+                  </td>
+                  <td>
+                    <span class="tbl-size">{{ formatFileSize(asset.file_size) }}</span>
+                  </td>
+                  <td class="text-right" @click.stop>
+                    <div class="tbl-actions">
+                      <button
+                        class="btn-action-solid"
+                        @click="openVersionModal(asset)"
+                        title="Upload New Version"
+                      >
+                        + Version
+                      </button>
+                      <button
+                        class="btn-icon-link"
+                        @click="openFileInNewTab(asset.file_path)"
+                        title="Open file"
+                      >
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                          <polyline points="15 3 21 3 21 9"/>
+                          <line x1="10" y1="14" x2="21" y2="3"/>
+                        </svg>
+                      </button>
+                      <button
+                        class="btn-icon-link del-link"
+                        @click="confirmDelete(asset)"
+                        title="Delete"
+                      >
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                          <polyline points="3 6 5 6 21 6"/>
+                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+                        </svg>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-        </div>
-      </div>
 
-      <!-- ====== DELETE CONFIRM MODAL ====== -->
-      <div v-if="showDeleteConfirm && deletingAsset" class="modal-overlay sub-modal" @click.self="cancelDelete">
-        <div class="modal-card confirm-card">
-          <div class="modal-header">
-            <h2>Delete Asset</h2>
-            <button class="modal-close" @click="cancelDelete">✕</button>
+        </div>
+
+    <!-- ====== UPLOAD MODAL ====== -->
+    <div v-if="showUploadModal" class="modal-overlay" @click.self="showUploadModal = false">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2>Upload New Asset</h2>
+          <button class="btn-modal-close" @click="showUploadModal = false">✕</button>
+        </div>
+
+        <form @submit.prevent="uploadAsset" class="modal-form-body">
+          <div class="form-group">
+            <label>Project <span class="req">*</span></label>
+            <select v-model="uploadForm.project_id" @change="onProjectChangeForUpload" class="form-input" required>
+              <option value="">-- Select Target Project --</option>
+              <option v-for="p in projects" :key="p.project_id" :value="p.project_id">
+                📁 {{ p.project_name }}
+              </option>
+            </select>
           </div>
-          <div class="confirm-body">
-            <div class="confirm-icon">⚠️</div>
-            <p>Are you sure you want to delete <strong>{{ deletingAsset.asset_name }}</strong>?</p>
-            <p class="confirm-subtext">This will permanently delete the asset and all its versions. This action cannot be undone.</p>
-            <div class="modal-actions">
-              <button class="btn-cancel" @click="cancelDelete">Cancel</button>
-              <button class="btn-danger-confirm" :disabled="deleteLoading" @click="deleteAsset">
-                {{ deleteLoading ? 'Deleting...' : 'Delete Permanently' }}
+
+          <div class="form-group">
+            <div class="label-row">
+              <label>Asset / Task Name <span class="req">*</span></label>
+              <button
+                v-if="assignedTasksForUpload.length > 0"
+                type="button"
+                class="btn-mode-toggle"
+                @click="isCustomAssetNameMode = !isCustomAssetNameMode; if (isCustomAssetNameMode) { selectedTaskIdForUpload = ''; selectedTaskObject = null; }"
+              >
+                {{ isCustomAssetNameMode ? '🎯 Select from Assigned Tasks' : '✏️ Type Custom Name' }}
               </button>
             </div>
+
+            <select
+              v-if="!isCustomAssetNameMode && assignedTasksForUpload.length > 0"
+              :value="selectedTaskIdForUpload"
+              @change="onSelectTaskForAssetName($event.target.value)"
+              class="form-input"
+              required
+            >
+              <option value="">-- Select Asset Name from Assigned Tasks --</option>
+              <option
+                v-for="t in assignedTasksForUpload"
+                :key="t.task_id"
+                :value="t.task_id"
+              >
+                🎯 {{ t.task_name }} {{ !uploadForm.project_id && t.projectName ? '(' + t.projectName + ')' : '' }} ({{ t.status }})
+              </option>
+              <option value="__custom__">✏️ Custom Asset Name (Enter manually)...</option>
+            </select>
+
+            <input
+              v-else
+              v-model="uploadForm.asset_name"
+              type="text"
+              placeholder="e.g., Hero Banner v1, Social Story Card"
+              class="form-input"
+              required
+            />
+
+            <div v-if="selectedTaskObject" class="task-preview-box">
+              <div class="task-preview-top">
+                <span class="preview-title">{{ selectedTaskObject.task_name }}</span>
+                <span class="status-badge status-progress">{{ selectedTaskObject.status }}</span>
+              </div>
+              <p v-if="selectedTaskObject.description" class="preview-desc">{{ selectedTaskObject.description }}</p>
+              <div v-if="selectedTaskObject.due_date" class="preview-deadline">
+                <span>📅 Deadline: {{ formatDate(selectedTaskObject.due_date) }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Artwork / Deliverable File <span class="req">*</span></label>
+            <div
+              class="upload-dropzone"
+              :class="{ dragging: isDraggingMain }"
+              @dragover.prevent="handleDragOverMain"
+              @dragenter.prevent="isDraggingMain = true"
+              @dragleave.prevent="handleDragLeaveMain"
+              @drop.prevent="handleDropMain"
+            >
+              <input
+                type="file"
+                accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg"
+                @change="handleUploadFileChange"
+                class="hidden-file-input"
+                id="mainAssetUpload"
+              />
+              <label for="mainAssetUpload" class="dropzone-label">
+                <div class="dropzone-icon">📤</div>
+                <div class="dropzone-text">
+                  <span class="drop-main-txt">{{ uploadFile ? uploadFile.name : 'Click to select or drag & drop artwork file' }}</span>
+                  <span class="drop-sub-txt">Supports PSD, AI, FIGMA, PNG, JPG, MP4, PDF, ZIP up to 500MB</span>
+                </div>
+              </label>
+            </div>
+
+            <div v-if="uploadFile" class="file-chosen-strip">
+              <span>📎 {{ uploadFile.name }}</span>
+              <span>{{ formatFileSize(uploadFile.size) }}</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Cover Thumbnail Image <span class="opt">(Optional)</span></label>
+            <div class="cover-input-wrap">
+              <input
+                type="file"
+                accept="image/*"
+                @change="handleUploadCoverChange"
+                class="hidden-file-input"
+                id="coverAssetUpload"
+              />
+              <label for="coverAssetUpload" class="btn-cover-pick">
+                <span>📷 {{ uploadCoverFile ? uploadCoverFile.name : 'Choose Cover Image' }}</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="btn-modal-cancel" @click="showUploadModal = false">Cancel</button>
+            <button type="submit" class="btn-modal-submit" :disabled="uploadLoading">
+              {{ uploadLoading ? 'Uploading...' : 'Upload Asset' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ====== VERSION UPLOAD MODAL ====== -->
+    <div v-if="showVersionModal && versionAsset" class="modal-overlay" @click.self="showVersionModal = false">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2>Upload New Version</h2>
+          <button class="btn-modal-close" @click="showVersionModal = false">✕</button>
+        </div>
+
+        <form @submit.prevent="uploadNewVersion" class="modal-form-body">
+          <div class="version-stepper-box">
+            <div class="step-col">
+              <span class="step-label">Current Version</span>
+              <span class="step-val old">v{{ versionAsset.current_version }}</span>
+            </div>
+            <div class="step-arrow">➔</div>
+            <div class="step-col">
+              <span class="step-label">New Version</span>
+              <span class="step-val new">v{{ (versionAsset.current_version || 1) + 1 }}</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Updated Artwork File <span class="req">*</span></label>
+            <div
+              class="upload-dropzone"
+              :class="{ dragging: isDraggingVersion }"
+              @dragover.prevent="handleDragOverVersion"
+              @dragenter.prevent="isDraggingVersion = true"
+              @dragleave.prevent="handleDragLeaveVersion"
+              @drop.prevent="handleDropVersion"
+            >
+              <input
+                type="file"
+                accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg"
+                @change="handleVersionFileChange"
+                class="hidden-file-input"
+                id="versionFileUploadInput"
+              />
+              <label for="versionFileUploadInput" class="dropzone-label">
+                <div class="dropzone-icon">📤</div>
+                <div class="dropzone-text">
+                  <span class="drop-main-txt">{{ versionFile ? versionFile.name : 'Select updated artwork file' }}</span>
+                  <span class="drop-sub-txt">All comments and audit history will be preserved</span>
+                </div>
+              </label>
+            </div>
+
+            <div v-if="versionFile" class="file-chosen-strip">
+              <span>📎 {{ versionFile.name }}</span>
+              <span>{{ formatFileSize(versionFile.size) }}</span>
+            </div>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="btn-modal-cancel" @click="showVersionModal = false">Cancel</button>
+            <button type="submit" class="btn-modal-submit" :disabled="versionUploadLoading">
+              {{ versionUploadLoading ? 'Uploading...' : 'Submit v' + ((versionAsset.current_version || 1) + 1) }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ====== DELETE CONFIRMATION MODAL ====== -->
+    <div v-if="showDeleteConfirm && deletingAsset" class="modal-overlay" @click.self="cancelDelete">
+      <div class="modal-card modal-card-sm">
+        <div class="modal-header">
+          <h2>Delete Asset</h2>
+          <button class="btn-modal-close" @click="cancelDelete">✕</button>
+        </div>
+        <div class="delete-dialog-content">
+          <div class="dialog-icon-danger">⚠️</div>
+          <h4>Permanently delete this asset?</h4>
+          <p>
+            Are you sure you want to delete <strong>{{ deletingAsset.asset_name }}</strong>? This will permanently remove the file and all previous versions.
+          </p>
+          <div class="modal-actions">
+            <button class="btn-modal-cancel" @click="cancelDelete">Cancel</button>
+            <button class="btn-modal-danger" :disabled="deleteLoading" @click="deleteAsset">
+              {{ deleteLoading ? 'Deleting...' : 'Delete Permanently' }}
+            </button>
           </div>
         </div>
       </div>
-
-      <!-- Floating action button -->
-      <div class="floating-action-trigger" @click="openUploadModal" title="Upload Asset">
-        <span>+</span>
-      </div>
-
-        </div>
-      </div>
-    </main>
-  </div>
+    </div>
+  </DashboardLayout>
 </template>
 
 <style scoped>
-.dashboard-layout { display: flex; min-height: 100vh; background: #f9fafb; }
-.dashboard-main { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
-.dashboard-content { padding: 0; }
+/* =========================================================================
+   PAGE CONTAINER & TYPOGRAPHY (CONSISTENT WITH OTHER PAGES)
+   ========================================================================= */
 
-.creative-assets-workspace {
-  padding: 32px 40px 64px;
+.designer-assets-wrapper {
+  padding: 24px 32px 64px 32px;
   background-color: #f8fafc;
   min-height: 100vh;
-  position: relative;
-}
-
-/* ============================================================ */
-/* PAGE HEADER — Clean & Minimal                                */
-/* ============================================================ */
-.page-header {
-  margin-bottom: 24px;
-}
-
-.page-header-top {
-  margin-bottom: 20px;
-}
-
-.page-title {
-  font-size: 26px;
-  font-weight: 800;
+  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color: #0f172a;
-  margin: 0 0 4px;
-  letter-spacing: -0.03em;
-  line-height: 1.2;
-  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-}
-
-.page-subtitle {
-  font-size: 14px;
-  color: #64748b;
-  margin: 0;
-  line-height: 1.5;
-}
-
-.page-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.toolbar-left {
-  flex: 1;
-  min-width: 0;
-  max-width: 420px;
-}
-
-.search-box {
-  position: relative;
-  width: 100%;
-}
-
-.search-box-icon {
-  position: absolute;
-  left: 14px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: #94a3b8;
-  pointer-events: none;
-}
-
-.search-box-input {
-  width: 100%;
-  padding: 10px 14px 10px 42px;
-  border-radius: 10px;
-  border: 1px solid #e2e8f0;
-  background: #ffffff;
-  font-size: 13px;
-  font-family: inherit;
-  color: #0f172a;
-  outline: none;
   box-sizing: border-box;
-  transition: all 0.2s ease;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
-.search-box-input::placeholder {
-  color: #94a3b8;
+button, input, select, textarea {
+  font-family: inherit;
 }
 
-.search-box-input:focus {
-  border-color: #0152cc;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
+/* =========================================================================
+   1. TOP CONTROL BAR
+   ========================================================================= */
+.projects-top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 18px;
 }
 
-.toolbar-right {
+.top-title-group {
+  max-width: 600px;
+}
+
+.title-badge-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  margin-bottom: 4px;
 }
 
-.filter-group {
+.page-title {
+  font-size: 24px;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.projects-counter-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  border-radius: 999px;
+}
+
+.page-subtitle {
+  font-size: 13px;
+  color: #64748b;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.top-actions-cluster {
   display: flex;
   align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-.filter-select-wrap {
-  position: relative;
-}
-
-.filter-select-icon {
-  position: absolute;
-  left: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: #94a3b8;
-  pointer-events: none;
-}
-
-.filter-select-wrap select {
-  padding: 9px 32px 9px 36px;
-  border-radius: 10px;
-  border: 1px solid #e2e8f0;
+.btn-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
   background: #ffffff;
-  font-size: 13px;
-  font-family: inherit;
-  color: #334155;
-  cursor: pointer;
-  outline: none;
-  min-width: 160px;
-  appearance: none;
-  -webkit-appearance: none;
-  transition: all 0.2s ease;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-}
-
-.filter-select-wrap select:focus {
-  border-color: #0152cc;
-  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.08);
-}
-
-.view-toggle {
-  display: flex;
-  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
   border-radius: 8px;
-  padding: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  transition: all 0.15s ease;
+}
+
+.btn-refresh:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.btn-refresh.is-spinning svg {
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  100% { transform: rotate(360deg); }
+}
+
+.view-switch-box {
+  display: flex;
+  background: #e2e8f0;
+  padding: 2px;
+  border-radius: 8px;
   gap: 2px;
 }
 
-.toggle-btn {
+.view-btn {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   border: none;
-  padding: 6px 9px;
-  border-radius: 6px;
-  color: #94a3b8;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  transition: all 0.2s ease;
-}
-
-.toggle-btn.active {
-  background: #ffffff;
-  color: #0152cc;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-
-.toggle-btn:hover:not(.active) {
   color: #64748b;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
 }
 
-.btn-upload {
+.view-btn:hover {
+  color: #0f172a;
+}
+
+.view-btn.active {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.btn-upload-primary {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 8px 16px;
   background: #0152cc;
-  color: #ffffff;
   border: none;
-  padding: 10px 20px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 600;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #ffffff;
   cursor: pointer;
-  font-family: inherit;
-  transition: all 0.2s ease;
-  white-space: nowrap;
-  box-shadow: 0 1px 3px rgba(1, 82, 204, 0.2);
+  box-shadow: 0 2px 6px rgba(1, 82, 204, 0.25);
+  transition: all 0.15s ease;
 }
 
-.btn-upload:hover {
-  background: #0043b0;
+.btn-upload-primary:hover {
+  background: #0143a3;
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(1, 82, 204, 0.25);
 }
 
-/* Summary Cards */
-.summary-row {
+/* =========================================================================
+   2. METRICS STATS BANNER
+   ========================================================================= */
+.metrics-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(3, 1fr);
   gap: 16px;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
 }
 
-.summary-card {
-  position: relative;
-  overflow: hidden;
+.metric-card {
   background: #ffffff;
-  border: 1px solid #eef2f6;
   border-radius: 14px;
-  padding: 20px 22px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-  transition: box-shadow 0.2s ease;
-}
-
-.summary-card:hover {
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
-}
-
-.summary-card::after {
-  content: '';
-  position: absolute;
-  inset: auto -24px -24px auto;
-  width: 88px;
-  height: 88px;
-  border-radius: 999px;
-  background: radial-gradient(circle, rgba(1, 82, 204, 0.1) 0%, rgba(1, 82, 204, 0) 68%);
-  pointer-events: none;
-}
-
-.summary-card.green::after {
-  background: radial-gradient(circle, rgba(16, 185, 129, 0.12) 0%, rgba(16, 185, 129, 0) 68%);
-}
-
-.summary-card.amber::after {
-  background: radial-gradient(circle, rgba(245, 158, 11, 0.12) 0%, rgba(245, 158, 11, 0) 68%);
-}
-
-.summary-card-top {
+  padding: 16px 18px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
+  gap: 14px;
+  cursor: pointer;
+  transition: all 0.18s ease;
 }
 
-.summary-icon-wrap {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+.metric-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.05);
+  border-color: #cbd5e1;
+}
+
+.metric-card.alert {
+  border-color: #fecdd3;
+  background: #fff8f8;
+}
+
+.metric-icon-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.summary-card.blue .summary-icon-wrap {
-  color: #0152cc;
+.metric-icon-box.blue {
   background: #eff6ff;
+  color: #2563eb;
 }
 
-.summary-card.green .summary-icon-wrap {
-  color: #10b981;
-  background: #ecfdf5;
+.metric-icon-box.green {
+  background: #f0fdf4;
+  color: #16a34a;
 }
 
-.summary-card.amber .summary-icon-wrap {
-  color: #f59e0b;
+.metric-icon-box.amber {
   background: #fffbeb;
+  color: #d97706;
 }
 
-.summary-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #f8fafc;
-  color: #64748b;
-  font-size: 11px;
+.metric-icon-box.red {
+  background: #fff1f2;
+  color: #e11d48;
+}
+
+.metric-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.metric-label {
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: 0.02em;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.metric-num-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.metric-num {
+  font-size: 24px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1;
+}
+
+.metric-sub {
+  font-size: 11.5px;
+  color: #94a3b8;
   white-space: nowrap;
 }
 
-.summary-value {
-  font-size: 28px;
-  line-height: 1;
-  font-weight: 800;
+/* =========================================================================
+   3. INTEGRATED FILTER BAR
+   ========================================================================= */
+.projects-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 8px 12px;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+}
+
+.search-wrap {
+  position: relative;
+  min-width: 240px;
+  flex: 1;
+  max-width: 360px;
+}
+
+.search-svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 28px 0 32px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  font-size: 12.5px;
   color: #0f172a;
-  letter-spacing: -0.03em;
-  margin-bottom: 6px;
+  outline: none;
+  transition: all 0.15s ease;
+  box-sizing: border-box;
 }
 
-.summary-helper {
-  margin: 0;
-  font-size: 13px;
+.search-input:focus {
+  background: #ffffff;
+  border-color: #0152cc;
+  box-shadow: 0 0 0 2px rgba(1, 82, 204, 0.12);
+}
+
+.clear-search-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
   color: #94a3b8;
+  cursor: pointer;
+  font-size: 11px;
 }
 
-@media (max-width: 1100px) {
-  .summary-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.filter-controls-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-@media (max-width: 720px) {
-  .summary-row {
-    grid-template-columns: 1fr;
-  }
-}
-
-/* ============================================================ */
-/* Asset Cards (unchanged logic, refined spacing)                */
-/* ============================================================ */
-.loading-state {
-  text-align: center;
-  padding: 60px;
-  color: #64748b;
-}
-
-.empty-state {
-  text-align: center;
-  padding: 80px 20px;
-  color: #64748b;
-}
-.empty-icon {
-  font-size: 48px;
-  margin-bottom: 16px;
-}
-.empty-state h3 {
-  font-size: 18px;
+.select-dropdown {
+  height: 34px;
+  padding: 0 24px 0 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
   color: #334155;
-  margin: 0 0 8px;
-}
-.empty-state p {
-  font-size: 14px;
-  margin: 0 0 20px;
-  color: #94a3b8;
+  outline: none;
+  cursor: pointer;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
 }
 
-/* Assets Grid */
-.assets-display-structure.grid-format {
+.select-dropdown:focus {
+  border-color: #0152cc;
+  background-color: #ffffff;
+}
+
+.filter-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  background: #f1f5f9;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.filter-pill:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.filter-pill.active {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+.filter-pill.pill-feedback.active {
+  background: #ec4899;
+}
+
+.filter-pill.pill-complete.active {
+  background: #10b981;
+}
+
+.pill-number {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  background: rgba(255, 255, 255, 0.25);
+  border-radius: 4px;
+}
+
+.filter-pill:not(.active) .pill-number {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+/* =========================================================================
+   4. GRID VIEW CARDS
+   ========================================================================= */
+.projects-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 20px;
-}
-
-@media (max-width: 1280px) {
-  .assets-display-structure.grid-format { grid-template-columns: repeat(3, 1fr); }
-}
-@media (max-width: 900px) {
-  .assets-display-structure.grid-format { grid-template-columns: repeat(2, 1fr); }
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
 }
 
 .asset-item-card {
   background: #ffffff;
-  border: 1px solid #edf0f4;
-  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  transition: box-shadow 0.2s ease, transform 0.2s ease;
+  transition: all 0.18s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
 }
 
 .asset-item-card:hover {
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
   transform: translateY(-2px);
+  border-color: #cbd5e1;
+  box-shadow: 0 8px 18px -4px rgba(15, 23, 42, 0.06);
 }
 
-.preview-thumbnail-wrapper {
+.asset-item-card.card-feedback-border {
+  border-color: #fecdd3;
+}
+
+.card-media-box {
   position: relative;
   width: 100%;
-  height: 150px;
-  background-color: #f8fafc;
-  cursor: pointer;
+  aspect-ratio: 16 / 10;
+  background: #f1f5f9;
   overflow: hidden;
+  cursor: pointer;
 }
 
-.thumbnail-img {
+.thumb-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: transform 0.2s ease;
 }
 
-.file-type-preview {
+.asset-item-card:hover .thumb-img {
+  transform: scale(1.02);
+}
+
+.thumb-doc-box {
   width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: #f1f5f9;
-}
-
-.file-type-icon-large {
-  font-size: 36px;
-  line-height: 1;
-}
-
-.file-type-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: #94a3b8;
-  margin-top: 6px;
-}
-
-.status-badge-indicator {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 20px;
-  display: flex;
-  align-items: center;
   gap: 6px;
+  background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
 }
 
-.status-badge-indicator.approved { background-color: #f0fdf4; color: #166534; }
-.status-badge-indicator.pending { background-color: #fffbeb; color: #92400e; }
-.status-badge-indicator.revision { background-color: #fef2f2; color: #991b1b; }
-
-.status-badge-indicator .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
-}
-.status-badge-indicator.approved .dot { background-color: #10b981; }
-.status-badge-indicator.pending .dot { background-color: #f59e0b; }
-.status-badge-indicator.revision .dot { background-color: #ef4444; }
-
-.approved-by-badge {
-  position: absolute;
-  bottom: 8px;
-  left: 8px;
-  font-size: 10px;
-  font-weight: 600;
-  color: #166534;
-  background: rgba(240, 253, 244, 0.9);
-  padding: 2px 8px;
-  border-radius: 10px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: calc(100% - 16px);
+.doc-icon {
+  font-size: 28px;
 }
 
-.asset-meta-details {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  flex-grow: 1;
-}
-
-.title-version-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.asset-title-text {
-  font-size: 14px;
-  font-weight: 700;
-  color: #0f172a;
-  margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 1;
-  min-width: 0;
-  margin-right: 8px;
-}
-
-.version-tag {
-  font-size: 11px;
-  font-weight: 600;
-  color: #94a3b8;
-  justify-content: flex-start;
+.doc-type-label {
+  font-size: 9.5px;
+  font-weight: 800;
   padding: 2px 6px;
   border-radius: 4px;
-  white-space: nowrap;
+  background: #ffffff;
+  color: #475569;
+  border: 1px solid #cbd5e1;
 }
 
-.attribution-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid #f8fafc;
-  padding-bottom: 10px;
-}
-
-.attr-block {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #64748b;
-}
-
-.asset-footer-metrics {
-  margin-top: auto;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.footer-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.btn-history-link {
-  background: transparent;
-  border: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: #0152cc;
-  cursor: pointer;
-  padding: 0;
-}
-
-.btn-version-link {
-  background: transparent;
-  border: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: #10b981;
-  cursor: pointer;
-  padding: 0;
-}
-
-.file-size-indicator {
-  font-size: 11px;
-  color: #94a3b8;
-  font-weight: 500;
-}
-
-.quick-actions-row {
-  display: flex;
-  gap: 4px;
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid #f1f5f9;
-}
-
-.icon-btn-sm {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  border: none;
+.card-media-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.35);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  background: transparent;
-  color: #9ca3af;
-  transition: all 0.15s;
+  opacity: 0;
+  transition: opacity 0.18s ease;
 }
-.icon-btn-sm:hover { background: #f1f5f9; }
-.view-file-btn:hover { background: #f0fdf4; color: #22c55e; }
-.approve-btn:hover { background: #f0fdf4; color: #10b981; }
-.revise-btn:hover { background: #fef9c3; color: #854d0e; }
-.comment-btn-sm:hover { background: #eff6ff; color: #0152cc; }
-.delete-btn-sm:hover { background: #fef2f2; color: #ef4444; }
 
-/* Modal styles */
+.asset-item-card:hover .card-media-overlay {
+  opacity: 1;
+}
+
+.btn-view-overlay {
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 999px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+}
+
+/* Status Badges */
+.status-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  text-transform: capitalize;
+}
+
+.status-badge.status-progress {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.status-badge.status-pending {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.status-badge.status-approval {
+  background: #f5f3ff;
+  color: #7c3aed;
+}
+
+.status-badge.status-feedback {
+  background: #fdf2f8;
+  color: #db2777;
+}
+
+.status-badge.status-completed {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.file-format-chip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.65);
+  color: #ffffff;
+}
+
+/* Revision Banner */
+.card-revision-stripe {
+  background: #fff1f2;
+  border-top: 1px solid #fecdd3;
+  border-bottom: 1px solid #fecdd3;
+  padding: 6px 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.rev-stripe-text {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #be123c;
+}
+
+.btn-stripe-action {
+  background: #e11d48;
+  color: #ffffff;
+  border: none;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-stripe-action:hover {
+  background: #be123c;
+}
+
+/* Content Body */
+.card-content-body {
+  padding: 14px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+
+.card-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.proj-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.version-tag {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.card-info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.proj-tag-badge {
+  color: #0284c7;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-date {
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.card-details-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+/* Card Footer */
+.card-footer-row {
+  padding: 10px 14px;
+  border-top: 1px solid #f1f5f9;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #ffffff;
+}
+
+.card-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-action-outline {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-action-outline:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.btn-action-solid {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1d4ed8;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-action-solid:hover {
+  background: #dbeafe;
+}
+
+.card-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-icon-link {
+  background: transparent;
+  border: 1px solid transparent;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-icon-link:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: #e2e8f0;
+}
+
+.btn-icon-link.del-link:hover {
+  background: #fee2e2;
+  color: #ef4444;
+  border-color: #fecaca;
+}
+
+/* =========================================================================
+   5. LIST VIEW TABLE
+   ========================================================================= */
+.assets-table-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+}
+
+.assets-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.assets-table th {
+  background: #f8fafc;
+  padding: 11px 16px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.table-row-item {
+  border-bottom: 1px solid #f1f5f9;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.table-row-item:hover {
+  background: #f8fafc;
+}
+
+.assets-table td {
+  padding: 11px 16px;
+  font-size: 12.5px;
+  color: #334155;
+  vertical-align: middle;
+}
+
+.col-title-thumb {
+  min-width: 220px;
+}
+
+.tbl-media-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tbl-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid #e2e8f0;
+}
+
+.tbl-doc-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+
+.tbl-title-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tbl-asset-name {
+  font-weight: 700;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.tbl-project-name {
+  font-size: 11px;
+  color: #0284c7;
+  font-weight: 600;
+}
+
+.tbl-date, .tbl-size {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.tbl-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+
+.text-right {
+  text-align: right;
+}
+
+/* =========================================================================
+   6. STATE BOXES
+   ========================================================================= */
+.loading-state-card,
+.empty-state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  text-align: center;
+}
+
+.spinner-circle {
+  width: 28px;
+  height: 28px;
+  border: 3px solid #e2e8f0;
+  border-top-color: #0152cc;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  margin-bottom: 8px;
+}
+
+.empty-icon-text {
+  font-size: 38px;
+  margin-bottom: 4px;
+}
+
+.empty-state-card h3 {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0;
+}
+
+.empty-state-card p {
+  font-size: 12.5px;
+  color: #64748b;
+  max-width: 400px;
+  margin: 4px 0 0;
+}
+
+.btn-empty-upload {
+  margin-top: 12px;
+  padding: 7px 16px;
+  background: #0152cc;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* =========================================================================
+   7. MODALS
+   ========================================================================= */
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(15, 23, 42, 0.45);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 1000;
+  padding: 16px;
 }
-/* Sub-modals (version, comment, delete) need higher z-index to appear above detail modal */
-.modal-overlay.sub-modal {
-  z-index: 1100;
-}
+
 .modal-card {
-  background: white;
+  background: #ffffff;
   border-radius: 14px;
   width: 520px;
-  max-width: 90vw;
-  max-height: 85vh;
+  max-width: 95vw;
+  max-height: 90vh;
   overflow-y: auto;
-  box-shadow: 0 25px 50px rgba(0,0,0,0.15);
-  animation: slideUp 0.25s ease;
+  box-shadow: 0 20px 40px -10px rgba(0, 0, 0, 0.2);
+  display: flex;
+  flex-direction: column;
 }
-@keyframes slideUp {
-  from { opacity: 0; transform: translateY(20px); }
-  to { opacity: 1; transform: translateY(0); }
+
+.modal-card-sm {
+  width: 460px;
 }
-.detail-card { width: 620px; }
-.confirm-card { width: 440px; }
-.comment-card { width: 480px; }
 
 .modal-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid #f1f5f9;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 20px 24px;
-  border-bottom: 1px solid #f1f5f9;
 }
-.modal-header h2 { font-size: 16px; font-weight: 700; color: #0f172a; margin: 0; }
-.modal-close {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+
+.modal-header h2 {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+}
+
+.btn-modal-close {
+  background: #f1f5f9;
   border: none;
-  background: #f3f4f6;
-  color: #6b7280;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: #64748b;
+  font-size: 11px;
   cursor: pointer;
-  font-size: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.modal-close:hover { background: #e5e7eb; }
 
-.modal-body-form {
-  padding: 24px;
+.modal-form-body {
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-.form-group label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-}
-.req { color: #ef4444; }
-
-.form-group input, .form-group select, .form-group textarea {
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 8px 12px;
-  font-size: 13px;
-  outline: none;
-  font-family: inherit;
-  width: 100%;
-  box-sizing: border-box;
-}
-.form-group input:focus, .form-group select:focus, .form-group textarea:focus {
-  border-color: #0152cc;
+  gap: 5px;
 }
 
-.comment-textarea {
-  resize: vertical;
-  min-height: 80px;
-}
-
-.comment-asset-info {
-  font-size: 13px;
-  color: #334155;
-  padding: 6px 0;
-  font-weight: 500;
-}
-
-/* File Upload */
-.file-upload-wrapper { position: relative; }
-.file-upload-wrapper.dragging .file-upload-label {
-  border-color: #22c55e;
-  background: #f0fdf4;
-  color: #16a34a;
-  transform: scale(1.02);
-}
-.file-input { position: absolute; opacity: 0; width: 0; height: 0; }
-.file-upload-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border: 1px dashed #cbd5e1;
-  border-radius: 6px;
-  background: #f8fafc;
-  font-size: 12px;
-  color: #64748b;
-  cursor: pointer;
-  transition: all 0.15s;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.file-upload-label:hover {
-  border-color: #0152cc;
-  background: #eff6ff;
-  color: #0152cc;
-}
-.file-info {
+.label-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 6px 10px;
-  background: #f8fafc;
-  border-radius: 4px;
-  font-size: 12px;
-  color: #475569;
-}
-.file-size {
-  color: #94a3b8;
-  font-size: 11px;
 }
 
-.version-info-box {
+.form-group label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.req {
+  color: #ef4444;
+}
+
+.opt {
+  font-size: 10.5px;
+  color: #94a3b8;
+  text-transform: none;
+  font-weight: normal;
+}
+
+.btn-mode-toggle {
+  background: transparent;
+  border: none;
+  color: #0152cc;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  padding: 0;
+}
+
+.form-input {
+  padding: 8px 12px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: #0f172a;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.form-input:focus {
+  border-color: #0152cc;
+  box-shadow: 0 0 0 2px rgba(1, 82, 204, 0.12);
+}
+
+.task-preview-box {
+  margin-top: 4px;
+  padding: 8px 12px;
+  background: #f0f7ff;
+  border: 1px solid #bae6fd;
+  border-radius: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.task-preview-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.preview-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0369a1;
+}
+
+.preview-desc {
+  font-size: 11px;
+  color: #475569;
+  margin: 1px 0 0;
+}
+
+.preview-deadline {
+  font-size: 10.5px;
+  color: #0284c7;
+  font-weight: 600;
+}
+
+.upload-dropzone {
+  border: 2px dashed #cbd5e1;
   background: #f8fafc;
   border-radius: 8px;
-  padding: 12px 16px;
+  padding: 16px;
+  transition: all 0.18s ease;
+  cursor: pointer;
 }
-.version-info-box p {
-  margin: 4px 0;
-  font-size: 13px;
+
+.upload-dropzone:hover,
+.upload-dropzone.dragging {
+  border-color: #0152cc;
+  background: #eff6ff;
+}
+
+.hidden-file-input {
+  display: none;
+}
+
+.dropzone-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.dropzone-icon {
+  font-size: 24px;
+}
+
+.dropzone-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.drop-main-txt {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.drop-sub-txt {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.file-chosen-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #f1f5f9;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+  margin-top: 4px;
+}
+
+.cover-input-wrap {
+  display: flex;
+}
+
+.btn-cover-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
   color: #475569;
+  cursor: pointer;
 }
 
 .modal-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-top: 4px;
+  gap: 8px;
+  margin-top: 6px;
 }
-.btn-cancel {
-  padding: 8px 16px;
-  border-radius: 6px;
-  border: 1px solid #e2e8f0;
-  background: white;
-  font-size: 12px;
-  font-weight: 600;
-  color: #64748b;
-  cursor: pointer;
-}
-.btn-primary {
-  padding: 8px 16px;
-  border-radius: 6px;
-  border: none;
-  background: #0152cc;
-  font-size: 12px;
-  font-weight: 600;
-  color: white;
-  cursor: pointer;
-}
-.btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
-.btn-primary-sm {
-  padding: 6px 12px;
-  border-radius: 6px;
-  border: none;
-  background: #10b981;
-  font-size: 12px;
-  font-weight: 600;
-  color: white;
-  cursor: pointer;
-}
-.btn-secondary {
-  padding: 8px 16px;
-  border-radius: 6px;
-  border: 1px solid #e2e8f0;
-  background: white;
-  font-size: 12px;
-  font-weight: 600;
+
+.btn-modal-cancel {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
   color: #475569;
-  cursor: pointer;
-}
-.btn-danger {
-  padding: 6px 12px;
-  border-radius: 6px;
-  border: 1px solid #fecaca;
-  background: #fef2f2;
-  font-size: 12px;
-  font-weight: 600;
-  color: #dc2626;
-  cursor: pointer;
-}
-.btn-danger:hover {
-  background: #fee2e2;
-}
-.btn-danger-confirm {
-  padding: 8px 16px;
-  border-radius: 6px;
-  border: none;
-  background: #ef4444;
-  font-size: 12px;
-  font-weight: 600;
-  color: white;
-  cursor: pointer;
-}
-.btn-danger-confirm:disabled { opacity: 0.6; cursor: not-allowed; }
-
-/* Detail Modal */
-.detail-body { padding: 24px; }
-
-.detail-file-preview {
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.detail-file-preview .detail-label {
-  margin-bottom: 8px;
-  display: block;
-}
-
-.file-preview-image img {
-  width: 100%;
-  max-height: 300px;
-  object-fit: cover;
-  border-radius: 8px;
-}
-.file-preview-doc {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 16px;
-  background: #f8fafc;
-  border-radius: 8px;
-}
-.file-icon-large {
-  font-size: 28px;
-}
-.file-info-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
-}
-.file-link {
-  font-size: 14px;
-  color: #0152cc;
-  font-weight: 600;
-  text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.file-link:hover { text-decoration: underline; }
-.file-meta {
-  font-size: 12px;
-  color: #94a3b8;
-}
-
-.detail-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.detail-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.detail-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: #9ca3af;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-.detail-value {
-  font-size: 14px;
-  color: #334155;
-  margin: 0;
-}
-.approved-by-value {
-  color: #166534;
-  font-weight: 600;
-}
-
-.detail-quick-actions {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-  flex-wrap: wrap;
-}
-
-/* Comments Section */
-.detail-comments-section {
-  margin-bottom: 20px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #f1f5f9;
-}
-.detail-comments-section .detail-label {
-  margin-bottom: 12px;
-  display: block;
-}
-
-.comments-loading, .comments-empty {
-  font-size: 13px;
-  color: #94a3b8;
-  padding: 16px;
-  text-align: center;
-}
-
-.comments-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.comment-item {
-  padding: 12px;
-  background: #f8fafc;
-  border-radius: 8px;
-  border-left: 3px solid #0152cc;
-}
-.comment-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.comment-author {
+  padding: 7px 14px;
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 700;
-  color: #334155;
+  cursor: pointer;
 }
-.comment-date {
-  font-size: 11px;
-  color: #94a3b8;
-}
-.comment-delete-btn {
-  margin-left: auto;
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
+
+.btn-modal-submit {
+  background: #0152cc;
   border: none;
-  background: transparent;
-  color: #9ca3af;
-  cursor: pointer;
-  font-size: 11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.comment-delete-btn:hover {
-  background: #fef2f2;
-  color: #ef4444;
-}
-.comment-text {
-  font-size: 13px;
-  color: #475569;
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
-.btn-add-comment {
-  background: transparent;
-  border: 1px dashed #cbd5e1;
-  border-radius: 6px;
-  padding: 8px 16px;
+  color: #ffffff;
+  padding: 7px 16px;
+  border-radius: 7px;
   font-size: 12px;
-  font-weight: 600;
-  color: #0152cc;
+  font-weight: 700;
   cursor: pointer;
-  width: 100%;
-  transition: all 0.15s;
-}
-.btn-add-comment:hover {
-  border-color: #0152cc;
-  background: #eff6ff;
 }
 
-/* Version History */
-.version-history-section {
-  margin-top: 0;
-}
-.version-history-section .detail-label {
-  margin-bottom: 12px;
-  display: block;
+.btn-modal-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
-.approval-info-card {
+.version-stepper-box {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
+  justify-content: space-around;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
   border-radius: 8px;
-  margin-bottom: 12px;
+  padding: 10px;
 }
-.approval-info-icon {
-  font-size: 18px;
-}
-.approval-info-text {
+
+.step-col {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 2px;
 }
-.approval-info-label {
-  font-size: 13px;
-  color: #166534;
-}
-.approval-info-date {
-  font-size: 11px;
-  color: #6b7280;
-}
 
-.versions-loading, .versions-empty {
-  font-size: 13px;
+.step-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
   color: #94a3b8;
-  padding: 20px;
-  text-align: center;
 }
 
-.version-list {
+.step-val.old {
+  font-size: 15px;
+  font-weight: 800;
+  color: #64748b;
+}
+
+.step-val.new {
+  font-size: 15px;
+  font-weight: 800;
+  color: #0152cc;
+}
+
+.step-arrow {
+  color: #cbd5e1;
+  font-size: 15px;
+}
+
+.delete-dialog-content {
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-.version-item {
-  display: flex;
-  gap: 12px;
-  padding: 12px;
-  background: #f8fafc;
-  border-radius: 8px;
-  align-items: flex-start;
-}
-.version-number-badge {
-  background: #0152cc;
-  color: white;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 4px 8px;
-  border-radius: 4px;
-  white-space: nowrap;
-  min-width: fit-content;
-}
-.version-details {
-  flex: 1;
-  min-width: 0;
-}
-.version-file-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: #0152cc;
-  text-decoration: none;
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.version-file-name:hover { text-decoration: underline; }
-.version-meta-row {
-  display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: #94a3b8;
-  margin-top: 4px;
-  flex-wrap: wrap;
-}
-.version-separator {
-  color: #d1d5db;
-}
-
-/* Confirm modal */
-.confirm-body {
-  padding: 24px;
   text-align: center;
-}
-.confirm-icon {
-  font-size: 40px;
-  margin-bottom: 12px;
-}
-.confirm-body p {
-  font-size: 14px;
-  color: #475569;
-  margin: 0 0 8px;
-}
-.confirm-subtext {
-  font-size: 13px !important;
-  color: #94a3b8 !important;
-  margin-bottom: 20px !important;
-}
-.confirm-body .modal-actions {
-  justify-content: center;
-}
-
-/* Floating action button */
-.floating-action-trigger {
-  position: fixed;
-  bottom: 32px;
-  right: 40px;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background-color: #0152cc;
-  color: #ffffff;
-  font-size: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 4px 12px rgba(1, 82, 204, 0.3);
-  z-index: 90;
-}
-
-/* Workflow Filter Tabs */
-.workflow-tabs-container {
-  margin-bottom: 20px;
-}
-
-.workflow-tabs-pills {
-  display: flex;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
-.workflow-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 16px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 30px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #475569;
-  cursor: pointer;
-  transition: all 0.15s ease;
+.dialog-icon-danger {
+  font-size: 32px;
 }
 
-.workflow-tab-btn:hover {
-  background: #f8fafc;
-  color: #0f172a;
-}
-
-.workflow-tab-btn.active {
-  background: #0152cc;
-  border-color: #0152cc;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(1, 82, 204, 0.25);
-}
-
-.workflow-tab-btn.alert {
-  border-color: #fca5a5;
-  background: #fff1f2;
-  color: #e11d48;
-}
-
-.workflow-tab-btn.alert.active {
-  background: #e11d48;
-  border-color: #e11d48;
-  color: #ffffff;
-}
-
-.tab-badge-num {
-  font-size: 11px;
-  font-weight: 700;
-  background: rgba(0, 0, 0, 0.08);
-  padding: 2px 7px;
-  border-radius: 12px;
-}
-
-.workflow-tab-btn.active .tab-badge-num {
-  background: rgba(255, 255, 255, 0.25);
-  color: #ffffff;
-}
-
-/* Revision Action Bar */
-.needs-revision-card {
-  border: 2px solid #fda4af !important;
-  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.08) !important;
-}
-
-.revision-action-bar {
-  background: #fff1f2;
-  border-bottom: 1px solid #fecdd3;
-  padding: 8px 12px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.rev-urgent-tag {
-  font-size: 11px;
+.delete-dialog-content h4 {
+  font-size: 15px;
   font-weight: 800;
-  color: #be123c;
-  text-transform: uppercase;
+  color: #0f172a;
+  margin: 0;
 }
 
-.btn-quick-revision {
-  padding: 4px 10px;
-  font-size: 11px;
-  font-weight: 700;
-  border-radius: 6px;
+.delete-dialog-content p {
+  font-size: 12px;
+  color: #64748b;
+  margin: 0;
+}
+
+.btn-modal-danger {
+  background: #ef4444;
   border: none;
-  background: #e11d48;
   color: #ffffff;
+  padding: 7px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
   cursor: pointer;
-  transition: all 0.15s ease;
 }
 
-.btn-quick-revision:hover {
-  background: #be123c;
-  transform: translateY(-1px);
+@media (max-width: 1024px) {
+  .designer-assets-wrapper {
+    padding: 16px 16px 40px;
+  }
+  .metrics-grid {
+    grid-template-columns: 1fr;
+  }
+  .projects-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .search-wrap {
+    max-width: 100%;
+  }
 }
 </style>

@@ -1,10 +1,44 @@
 <script setup>
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { supabase } from '../lib/supabase'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+
+const revisionCount = ref(0)
+let assetChannel = null
+
+async function fetchCounts() {
+  if (!authStore.user?.id) return
+  try {
+    const { count } = await supabase
+      .from('assets')
+      .select('asset_id', { count: 'exact', head: true })
+      .eq('uploaded_by', authStore.user.id)
+      .eq('status', 'Revision')
+
+    revisionCount.value = count || 0
+  } catch (err) {
+    console.warn('Designer badge error', err)
+  }
+}
+
+onMounted(() => {
+  fetchCounts()
+  assetChannel = supabase
+    .channel('designer-sidebar-assets-badge')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      fetchCounts()
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (assetChannel) supabase.removeChannel(assetChannel)
+})
 
 const mainNavItems = [
   {
@@ -77,6 +111,7 @@ async function handleLogout() {
       >
         <span class="nav-icon" v-html="getIconSvg(item.icon)"></span>
         <span class="nav-label">{{ item.label }}</span>
+        <span v-if="item.label === 'Creative Assets' && revisionCount > 0" class="nav-badge revision-badge" title="Revision requested">{{ revisionCount }}</span>
       </router-link>
     </nav>
 
@@ -217,5 +252,22 @@ async function handleLogout() {
 
 .logout-btn:hover {
   background-color: #fff1f1;
+}
+
+.nav-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background-color: #0152cc;
+  color: #ffffff;
+  min-width: 18px;
+  text-align: center;
+  line-height: 1.2;
+}
+
+.revision-badge {
+  background-color: #e14343;
 }
 </style>

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 
 // State
@@ -455,6 +456,9 @@ onBeforeUnmount(() => {
 <template>
   <DashboardLayout>
     <div class="designers-page">
+
+      <!-- Breadcrumbs Navigation -->
+      <Breadcrumbs :items="[{ label: 'Creative Lead', to: '/creativelead/dashboard' }, { label: 'Designer Management' }]" />
 
       <!-- Header Section -->
       <div class="page-top-header">
@@ -1038,20 +1042,29 @@ onBeforeUnmount(() => {
 .role-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: #eff6ff;
+  gap: 7px;
+  background: rgba(1, 82, 204, 0.05);
   color: #0152cc;
   font-size: 11px;
   font-weight: 700;
-  padding: 3px 10px;
-  border-radius: 20px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(1, 82, 204, 0.15);
   width: fit-content;
 }
 .role-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   background: #0152cc;
   border-radius: 50%;
+  box-shadow: 0 0 0 rgba(1, 82, 204, 0.4);
+  animation: pulseRing 2s infinite;
+}
+
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.5); }
+  70% { box-shadow: 0 0 0 7px rgba(1, 82, 204, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0); }
 }
 .main-title {
   font-size: 24px;

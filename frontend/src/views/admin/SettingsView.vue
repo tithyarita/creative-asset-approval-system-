@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import {
   getTelegramConfig,
   saveTelegramConfig,
@@ -381,19 +382,37 @@ onMounted(() => {
 <template>
   <DashboardLayout>
     <div class="settings-page">
-      <!-- ═══ Header ═══ -->
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">Settings</h1>
-          <p class="page-subtitle">Configure your workspace preferences, security, and integrations.</p>
+      <!-- Breadcrumbs navigation -->
+      <Breadcrumbs
+        :items="[
+          { label: 'Admin', to: '/admin/dashboard' },
+          { label: 'System Settings' },
+        ]"
+      />
+
+      <!-- 1. Executive Hero Header Card -->
+      <div class="hero-header-card">
+        <div class="hero-text-wrap">
+          <div class="hero-badge">
+            <span class="pulse-dot"></span>
+            System Configuration & Environment Controls
+          </div>
+          <div class="hero-title-row">
+            <h1 class="hero-main-title">System Settings</h1>
+            <span class="assets-count-chip">5 Configuration Suites</span>
+          </div>
+          <p class="hero-subtitle">
+            Configure workspace parameters, security policies, notification schedules, cloud storage quotas, and Telegram Bot dispatch services.
+          </p>
         </div>
-        <div class="header-actions">
+
+        <div class="hero-actions">
           <button class="btn btn-outline" @click="resetDefaults">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <path d="M23 4v6h-6M1 20v-6h6"/>
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
             </svg>
-            Reset to Defaults
+            <span>Reset to Defaults</span>
           </button>
           <button class="btn btn-primary" @click="saveSettings" :disabled="saving">
             <svg v-if="!saving" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -402,7 +421,7 @@ onMounted(() => {
             <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" class="spin">
               <circle cx="12" cy="12" r="10" stroke-dasharray="32" stroke-dashoffset="32"/>
             </svg>
-            {{ saving ? 'Saving...' : 'Save Changes' }}
+            <span>{{ saving ? 'Saving...' : 'Save Changes' }}</span>
           </button>
         </div>
       </div>
@@ -1009,38 +1028,97 @@ onMounted(() => {
    ═══════════════════════════════════════════════ */
 
 .settings-page {
-  max-width: 1040px;
+  max-width: 1280px;
   padding: 32px 40px;
   font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  color: #1e293b;
-  background-color: #fafbfc;
+  color: #0f172a;
+  background-color: #f8fafc;
   min-height: 100vh;
 }
 
-/* ── Header ──────────────────────────────────── */
-.page-header {
+/* ── 1. Executive Hero Header Card ─────────────────────────── */
+.hero-header-card {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  background: #ffffff;
+  border: 1px solid #eef2f6;
+  border-radius: 16px;
+  padding: 24px 28px;
   margin-bottom: 28px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
+  gap: 20px;
+  flex-wrap: wrap;
 }
 
-.page-title {
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  background: #eff6ff;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #0152cc;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 8px;
+}
+
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0152cc;
+  box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.7);
+  animation: pulseRing 1.8s infinite;
+}
+
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0.6); }
+  70% { box-shadow: 0 0 0 8px rgba(1, 82, 204, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(1, 82, 204, 0); }
+}
+
+.hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hero-main-title {
   font-size: 24px;
   font-weight: 700;
   color: #0f172a;
   margin: 0;
+  letter-spacing: -0.3px;
 }
 
-.page-subtitle {
+.assets-count-chip {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0152cc;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  padding: 3px 10px;
+  border-radius: 9999px;
+}
+
+.hero-subtitle {
   font-size: 13px;
   color: #64748b;
-  margin: 4px 0 0;
+  margin: 6px 0 0;
+  max-width: 680px;
+  line-height: 1.5;
 }
 
-.header-actions {
+.hero-actions {
   display: flex;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 /* ── Buttons ─────────────────────────────────── */
@@ -1071,6 +1149,7 @@ onMounted(() => {
 .btn-primary:hover:not(:disabled) {
   background: #0043aa;
   box-shadow: 0 4px 12px rgba(1, 82, 204, 0.15);
+  transform: translateY(-1px);
 }
 
 .btn-outline {
@@ -1082,6 +1161,8 @@ onMounted(() => {
 .btn-outline:hover:not(:disabled) {
   background: #f8fafc;
   border-color: #cbd5e1;
+  color: #0f172a;
+  transform: translateY(-1px);
 }
 
 /* ── Save Toast ──────────────────────────────── */
@@ -1095,7 +1176,7 @@ onMounted(() => {
   padding: 14px 20px;
   background: #065f46;
   color: white;
-  border-radius: 10px;
+  border-radius: 12px;
   font-size: 13px;
   font-weight: 700;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
@@ -1127,7 +1208,7 @@ onMounted(() => {
 /* ── Settings Layout Container ─────────────────── */
 .settings-container {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 250px 1fr;
   gap: 32px;
   margin-top: 24px;
 }
@@ -1142,7 +1223,7 @@ onMounted(() => {
 .settings-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .tab-btn {
@@ -1150,9 +1231,9 @@ onMounted(() => {
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: #ffffff;
   color: #64748b;
   font-size: 13.5px;
   font-weight: 600;
@@ -1161,16 +1242,22 @@ onMounted(() => {
   font-family: inherit;
   text-align: left;
   width: 100%;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
 }
 
 .tab-btn:hover {
-  background-color: #f1f5f9;
+  background-color: #f8fafc;
   color: #0f172a;
+  border-color: #e2e8f0;
+  transform: translateX(2px);
 }
 
 .tab-btn.active {
   background-color: #eff6ff;
   color: #0152cc;
+  font-weight: 700;
+  border-color: #bfdbfe;
+  box-shadow: 0 4px 12px rgba(1, 82, 204, 0.08);
 }
 
 .tab-icon {

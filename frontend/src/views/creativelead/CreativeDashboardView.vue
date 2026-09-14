@@ -88,10 +88,10 @@ function getStatusColor(status) {
   const map = {
     'Planning': '#64748b',
     'Pending': '#f59e0b',
-    'In Progress': '#0152cc',
+    'In Progress': '#3b82f6',
     'Review Required': '#d97706',
     'Urgent Attention': '#dc2626',
-    'Approved': '#059669',
+    'Approved': '#8b5cf6',
     'Completed': '#10b981',
     'On Hold': '#94a3b8',
   }
@@ -809,6 +809,11 @@ onBeforeUnmount(() => {
   font-size: 13px;
   color: #64748b;
   margin: 0;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 .btn-primary {
   display: inline-flex;

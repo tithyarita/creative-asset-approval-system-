@@ -1,10 +1,54 @@
 <script setup>
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { supabase } from '../lib/supabase'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+
+const pendingCount = ref(0)
+let assetChannel = null
+
+async function fetchCounts() {
+  if (!authStore.user?.id) return
+  try {
+    const { data: projs } = await supabase
+      .from('projects')
+      .select('project_id')
+      .eq('creative_lead_id', authStore.user.id)
+
+    if (projs && projs.length > 0) {
+      const pIds = projs.map(p => p.project_id)
+      const { count } = await supabase
+        .from('assets')
+        .select('asset_id', { count: 'exact', head: true })
+        .in('project_id', pIds)
+        .in('status', ['Pending', 'Draft'])
+
+      pendingCount.value = count || 0
+    } else {
+      pendingCount.value = 0
+    }
+  } catch (err) {
+    console.warn('CreativeLead badge error', err)
+  }
+}
+
+onMounted(() => {
+  fetchCounts()
+  assetChannel = supabase
+    .channel('lead-sidebar-assets-badge')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      fetchCounts()
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (assetChannel) supabase.removeChannel(assetChannel)
+})
 
 const mainNavItems = [
   {
@@ -14,7 +58,7 @@ const mainNavItems = [
   },
   {
     label: 'Designer Management',
-    icon: 'projects',
+    icon: 'users',
     route: '/creativelead/designers',
   },
   {
@@ -82,6 +126,7 @@ async function handleLogout() {
       >
         <span class="nav-icon" v-html="getIconSvg(item.icon)"></span>
         <span class="nav-label">{{ item.label }}</span>
+        <span v-if="item.label === 'Creative Assets' && pendingCount > 0" class="nav-badge" title="Pending reviews">{{ pendingCount }}</span>
       </router-link>
     </nav>
 
@@ -222,5 +267,18 @@ async function handleLogout() {
 
 .logout-btn:hover {
   background-color: #fff1f1;
+}
+
+.nav-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background-color: #0152cc;
+  color: #ffffff;
+  min-width: 18px;
+  text-align: center;
+  line-height: 1.2;
 }
 </style>

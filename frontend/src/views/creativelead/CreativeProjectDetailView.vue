@@ -5,6 +5,7 @@ import DashboardLayout from '../../components/DashboardLayout.vue'
 import ProjectGantt from '../../components/ProjectGantt.vue'
 import CreativeTaskModal from './components/CreativeTaskModal.vue'
 import CreativeProjectFormModal from './components/CreativeProjectFormModal.vue'
+import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
 import { useCreativeStore } from '../../stores/creative'
@@ -18,6 +19,11 @@ const creativeStore = useCreativeStore()
 const projectId = computed(() => route.params.projectId)
 const project = ref(null)
 const loading = ref(true)
+
+const breadcrumbs = computed(() => [
+  { label: 'Project Management', to: '/creativelead/projects' },
+  { label: project.value?.name || project.value?.project_name || 'Project Details' }
+])
 const taskViewMode = ref('list')
 const taskSearch = ref('')
 const taskStatusFilter = ref('All')
@@ -133,11 +139,11 @@ function getStatusColor(status) {
   const map = {
     'Planning': '#6b7280',
     'Pending': '#f59e0b',
-    'In Progress': '#2563eb',
+    'In Progress': '#3b82f6',
     'Review Required': '#d97706',
     'Urgent Attention': '#dc2626',
-    'Approved': '#10b981',
-    'Completed': '#16a34a',
+    'Approved': '#8b5cf6',
+    'Completed': '#10b981',
     'On Hold': '#9ca3af',
   }
   return map[status] || '#6b7280'
@@ -267,7 +273,7 @@ async function fetchProjectData() {
       designer: pData.designer_name || '',
       status: pData.status || 'Planning',
       startDate: pData.start_date,
-      progress: pData.status === 'Completed' ? 100 : (pData.status === 'In Progress' ? 50 : 0),
+      progress: pData.status === 'Completed' ? 100 : (pData.status === 'Approved' ? 80 : (pData.status === 'In Progress' ? 50 : 20)),
       statusClass: getStatusClass(pData.status),
       barColor: getStatusColor(pData.status),
       projects_files: filesArr,
@@ -539,17 +545,7 @@ watch(() => route.params.projectId, (newId) => {
       <template v-else-if="project">
         <!-- Top Navigation / Breadcrumb Header -->
         <div class="page-top-nav">
-          <div class="nav-breadcrumbs">
-            <button class="back-link-btn" @click="goBack" title="Back to Project Management">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="19" y1="12" x2="5" y2="12"></line>
-                <polyline points="12 19 5 12 12 5"></polyline>
-              </svg>
-              <span>Projects</span>
-            </button>
-            <span class="crumb-separator">/</span>
-            <span class="current-crumb">{{ project.name }}</span>
-          </div>
+          <Breadcrumbs :items="breadcrumbs" />
 
           <div class="header-action-buttons">
             <button class="btn-secondary-action" @click="openProjectDiscussionModal" title="Open Discussion Pop-up">
