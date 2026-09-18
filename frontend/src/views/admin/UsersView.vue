@@ -3,6 +3,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
+import { createClient } from '@supabase/supabase-js'
 import { useAdminStore } from '../../stores/admin'
 
 const adminStore = useAdminStore()
@@ -502,13 +503,27 @@ async function createUser() {
       avatarUrl = await uploadAvatar(avatarFile.value, 'user-avatars')
     }
 
-    const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
-      email: form.value.email,
+    // Create user via isolated non-persisting client so Admin session is not overwritten or signed out
+    const tempAuthClient = createClient(
+      import.meta.env.VITE_SUPABASE_URL,
+      import.meta.env.VITE_SUPABASE_ANON_KEY,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      }
+    )
+
+    const { data: signUpData, error: signUpError } = await tempAuthClient.auth.signUp({
+      email: form.value.email.trim(),
       password: form.value.password,
       options: {
         data: {
-          display_name: form.value.name,
-          phone: form.value.phone_number,
+          display_name: form.value.name.trim(),
+          phone: form.value.phone_number.trim(),
+          role: form.value.role,
         },
       },
     })

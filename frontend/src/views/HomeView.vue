@@ -13,7 +13,7 @@ import { RouterLink } from 'vue-router'
           Collaborate with your team in real-time.
         </p>
         <div class="hero-actions">
-          <router-link to="/register" class="btn-primary">Get Started Free</router-link>
+          <router-link to="/login" class="btn-primary">Sign In to Workspace</router-link>
           <router-link to="/about" class="btn-secondary">Learn More</router-link>
         </div>
         <div class="hero-stats">

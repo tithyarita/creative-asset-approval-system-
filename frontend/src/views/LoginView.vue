@@ -91,7 +91,7 @@
           </div>
 
           <p class="register-link">
-            Don't have an account? <router-link to="/register">Create one</router-link>
+            Accounts are provisioned by your system administrator.
           </p>
         </div>
       </div>

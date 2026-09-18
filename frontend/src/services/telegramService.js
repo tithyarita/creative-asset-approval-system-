@@ -199,21 +199,30 @@ export async function linkTelegramChatIdToUser(userId, chatId) {
   }
 }
 
+let isTelegramChatIdColumnAvailable = true
+
 /**
  * Fetch a user's Telegram Chat ID from Supabase
  */
 export async function getUserTelegramChatId(userId) {
-  if (!userId) return null
+  if (!userId || !isTelegramChatIdColumnAvailable) return null
   try {
     const { data, error } = await supabase
       .from('users')
       .select('telegram_chat_id')
       .eq('user_id', userId)
-      .single()
+      .maybeSingle()
 
-    if (error) return null
+    if (error) {
+      if (error.code === '42703' || error.message?.includes('telegram_chat_id') || error.code === 'PGRST204') {
+        isTelegramChatIdColumnAvailable = false
+        console.info('Telegram chat ID column not found in public.users table; skipping Telegram user chat lookup.')
+      }
+      return null
+    }
     return data?.telegram_chat_id || null
   } catch (err) {
+    isTelegramChatIdColumnAvailable = false
     return null
   }
 }
@@ -564,10 +573,12 @@ function escapeHtml(unsafe) {
  */
 let cachedSystemSettings = null
 let lastSettingsFetch = 0
+let isSystemSettingsAvailable = true
 
 export async function getSystemTelegramSettings() {
+  if (!isSystemSettingsAvailable) return null
   const now = Date.now()
-  if (cachedSystemSettings && now - lastSettingsFetch < 30000) {
+  if (cachedSystemSettings && now - lastSettingsFetch < 60000) {
     return cachedSystemSettings
   }
   try {
@@ -577,13 +588,22 @@ export async function getSystemTelegramSettings() {
       .eq('key', 'telegram_integration')
       .maybeSingle()
 
-    if (!error && data?.value) {
+    if (error) {
+      if (error.code === '42P01' || error.message?.includes('system_settings') || error.code === 'PGRST204') {
+        isSystemSettingsAvailable = false
+        console.info('Table public.system_settings not found; using local telegram config.')
+      }
+      lastSettingsFetch = now
+      return null
+    }
+
+    if (data?.value) {
       cachedSystemSettings = data.value
       lastSettingsFetch = now
       return data.value
     }
   } catch (err) {
-    console.warn('Could not fetch system_settings for telegram:', err)
+    isSystemSettingsAvailable = false
   }
   return null
 }
@@ -613,7 +633,7 @@ export async function dispatchTelegramNotification(notification) {
     const targetChatIds = new Set()
 
     // 1. Try recipient user's personal telegram_chat_id first
-    if (notification.user_id) {
+    if (notification.user_id && isTelegramChatIdColumnAvailable) {
       const userChatId = await getUserTelegramChatId(notification.user_id)
       if (userChatId && String(userChatId).trim()) {
         targetChatIds.add(String(userChatId).trim())
@@ -621,7 +641,7 @@ export async function dispatchTelegramNotification(notification) {
     }
 
     // 2. If it's an asset upload or comment, ensure the project's Creative Lead receives it
-    if (notification.project_id && (eventType === 'asset_uploaded' || eventType === 'comment_added' || eventType === 'revision_requested')) {
+    if (isTelegramChatIdColumnAvailable && notification.project_id && (eventType === 'asset_uploaded' || eventType === 'comment_added' || eventType === 'revision_requested')) {
       try {
         const { data: proj } = await supabase
           .from('projects')
@@ -635,18 +655,22 @@ export async function dispatchTelegramNotification(notification) {
           }
         }
       } catch (e) {
-        console.warn('Error fetching project lead for telegram:', e)
+        // quiet fallback
       }
     }
 
     // 3. For project completed, comments, and revisions, ensure all Account Service team members receive it
-    if (eventType === 'project_completed' || eventType === 'comment_added' || eventType === 'revision_requested') {
+    if (isTelegramChatIdColumnAvailable && (eventType === 'project_completed' || eventType === 'comment_added' || eventType === 'revision_requested')) {
       try {
-        const { data: serviceUsers } = await supabase
+        const { data: serviceUsers, error } = await supabase
           .from('users')
           .select('user_id, telegram_chat_id')
           .in('role', ['Account Service', 'Service', 'Account Service Group'])
-        if (serviceUsers && serviceUsers.length > 0) {
+        if (error) {
+          if (error.code === '42703' || error.message?.includes('telegram_chat_id')) {
+            isTelegramChatIdColumnAvailable = false
+          }
+        } else if (serviceUsers && serviceUsers.length > 0) {
           serviceUsers.forEach(u => {
             if (u.telegram_chat_id && String(u.telegram_chat_id).trim()) {
               targetChatIds.add(String(u.telegram_chat_id).trim())
@@ -654,7 +678,7 @@ export async function dispatchTelegramNotification(notification) {
           })
         }
       } catch (e) {
-        console.warn('Error fetching Account Service team for telegram:', e)
+        // quiet fallback
       }
     }
 
@@ -665,14 +689,18 @@ export async function dispatchTelegramNotification(notification) {
     }
 
     // 5. If targetChatIds is still empty, broadcast to any active Creative Lead, Admin, or Account Service with a linked Telegram
-    if (targetChatIds.size === 0) {
+    if (isTelegramChatIdColumnAvailable && targetChatIds.size === 0) {
       try {
-        const { data: teamUsers } = await supabase
+        const { data: teamUsers, error } = await supabase
           .from('users')
           .select('telegram_chat_id')
           .in('role', ['Creative Lead', 'Admin', 'Super Admin', 'Account Service', 'Service'])
           .not('telegram_chat_id', 'is', null)
-        if (teamUsers && teamUsers.length > 0) {
+        if (error) {
+          if (error.code === '42703' || error.message?.includes('telegram_chat_id')) {
+            isTelegramChatIdColumnAvailable = false
+          }
+        } else if (teamUsers && teamUsers.length > 0) {
           teamUsers.forEach(l => {
             if (l.telegram_chat_id && String(l.telegram_chat_id).trim()) {
               targetChatIds.add(String(l.telegram_chat_id).trim())
@@ -680,7 +708,7 @@ export async function dispatchTelegramNotification(notification) {
           })
         }
       } catch (e) {
-        console.warn('Fallback team search error:', e)
+        // quiet fallback
       }
     }
 

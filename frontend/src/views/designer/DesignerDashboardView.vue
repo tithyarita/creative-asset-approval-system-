@@ -159,9 +159,9 @@ async function loadDesignerDashboard() {
     // 1. Fetch user profile
     const { data: userData } = await supabase
       .from('users')
-      .select('name, role, avatar_url, telegram_chat_id')
+      .select('*')
       .eq('user_id', currentUserId.value)
-      .single()
+      .maybeSingle()
 
     if (userData) {
       userProfile.value = userData

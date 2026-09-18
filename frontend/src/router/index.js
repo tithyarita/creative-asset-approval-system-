@@ -23,7 +23,7 @@ const publicRoutes = [
   {
     path: '/register',
     name: 'register',
-    component: () => import('../views/RegisterView.vue'),
+    redirect: { name: 'login' },
   },
   {
     path: '/users',

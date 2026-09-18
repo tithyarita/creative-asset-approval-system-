@@ -511,17 +511,18 @@ async function runAutoRetentionCleanup() {
   try {
     const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
     
-    // 1. Try Supabase RPC cleanup_old_audit_logs if created
-    const { error: rpcError } = await supabase.rpc('cleanup_old_audit_logs', { days_retention: 14 })
-    if (rpcError) {
-      // 2. Direct fallback delete
-      await supabase
-        .from('audit_logs')
-        .delete()
-        .lt('created_at', twoWeeksAgo)
+    // 1. Direct table cleanup (avoids 404 if RPC function has not been migrated yet)
+    const { error: delError } = await supabase
+      .from('audit_logs')
+      .delete()
+      .lt('created_at', twoWeeksAgo)
+
+    if (delError) {
+      // 2. Fallback to RPC if RLS requires security definer function
+      await supabase.rpc('cleanup_old_audit_logs', { days_retention: 14 })
     }
   } catch (err) {
-    console.warn('Auto-cleanup audit logs notice:', err)
+    // quiet notice
   }
 }
 
