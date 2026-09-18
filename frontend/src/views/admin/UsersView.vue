@@ -1175,84 +1175,8 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- Creative Pagination Footer -->
-      <div class="creative-pagination-bar">
-        <div class="pagination-info">
-          Showing
-          <strong>{{ (currentPage - 1) * pageSize + 1 }}</strong>
-          –
-          <strong>{{ Math.min(currentPage * pageSize, filteredUsers.length) }}</strong>
-          of
-          <strong>{{ filteredUsers.length }}</strong>
-          team members
-        </div>
-
-        <div class="pagination-buttons">
-          <button
-            class="btn-page-nav"
-            :disabled="currentPage === 1"
-            @click="currentPage--"
-          >
-            ‹ Prev
-          </button>
-
-          <button
-            v-for="page in totalPages"
-            :key="page"
-            class="btn-page-num"
-            :class="{ active: page === currentPage }"
-            @click="currentPage = page"
-          >
-            {{ page }}
-          </button>
-
-          <button
-            class="btn-page-nav"
-            :disabled="currentPage === totalPages"
-            @click="currentPage++"
-          >
-            Next ›
-          </button>
-        </div>
-      </div>
-
-      <!-- Bottom Distribution Cards (Creative Dashboard Style) -->
-      <div class="bottom-insights-container">
-        <!-- Team Composition Card -->
-        <div class="creative-insight-card">
-          <div class="card-title-group">
-            <h2 class="insight-title">Team Composition & Balance</h2>
-            <span class="count-pill">{{ totalUsersCount }} Total Members</span>
-          </div>
-          <p class="insight-sub">Department distribution across creative, engineering, and management</p>
-
-          <div class="multi-progress-bar">
-            <div
-              v-for="item in roleDistribution"
-              :key="item.role"
-              class="progress-seg"
-              :style="{ width: `${item.percent}%`, background: item.color }"
-              :title="`${item.role}: ${item.count} (${item.percent}%)`"
-            ></div>
-          </div>
-
-          <div class="legend-tiles-grid">
-            <div
-              v-for="item in roleDistribution"
-              :key="item.role"
-              class="legend-tile"
-            >
-              <div class="legend-pip" :style="{ background: item.color }"></div>
-              <div class="legend-content">
-                <span class="legend-role">{{ item.role }}</span>
-                <span class="legend-detail">{{ item.count }} members • {{ item.percent }}%</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Quick Administration Tools -->
-        <div class="creative-insight-card">
+        <!-- Workspace Governance removed from this page -->
+        <div v-if="false" class="creative-insight-card">
           <div class="card-title-group">
             <h2 class="insight-title">Workspace Governance</h2>
             <span class="count-pill">Security</span>
@@ -1304,7 +1228,6 @@ onMounted(() => {
             </router-link>
           </div>
         </div>
-      </div>
 
       <!-- =========================================================
            USER DETAILS MODAL (Creative Modal Style)

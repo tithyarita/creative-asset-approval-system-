@@ -1,119 +1,22 @@
-<template>
-  <div class="login-page">
-    <div class="login-container">
-      <div class="login-left">
-        <div class="brand-section">
-          <div class="logo">
-            <svg viewBox="0 0 40 40" width="36" height="36">
-              <rect width="40" height="40" rx="8" fill="white" opacity="0.2" />
-              <path d="M12 20L18 26L28 14" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-            </svg>
-          </div>
-          <h1 class="brand-title">Welcome Back</h1>
-          <p class="brand-subtitle">Creative Asset Approval System</p>
-        </div>
-        <div class="illustration">
-          <svg viewBox="0 0 200 150" width="200" height="150">
-            <ellipse cx="100" cy="130" rx="80" ry="18" fill="rgba(255,255,255,0.08)" />
-            <rect x="80" y="30" width="55" height="70" rx="4" fill="white" opacity="0.9" />
-            <rect x="86" y="38" width="43" height="6" rx="2" fill="#a5b4fc" opacity="0.6" />
-            <rect x="86" y="48" width="36" height="6" rx="2" fill="#a5b4fc" opacity="0.5" />
-            <rect x="86" y="58" width="40" height="6" rx="2" fill="#a5b4fc" opacity="0.5" />
-            <circle cx="107" cy="78" r="7" fill="#4f46e5" />
-            <rect x="92" y="85" width="30" height="14" rx="2" fill="#6366f1" opacity="0.3" />
-            <circle cx="55" cy="65" r="12" fill="#fde68a" />
-            <rect x="43" y="77" width="24" height="28" rx="4" fill="#f59e0b" opacity="0.5" />
-            <circle cx="145" cy="60" r="12" fill="#a7f3d0" />
-            <rect x="133" y="72" width="24" height="28" rx="4" fill="#10b981" opacity="0.5" />
-          </svg>
-        </div>
-        <p class="login-quote">Sign in to manage your creative approvals.</p>
-      </div>
-      <div class="login-right">
-        <div class="login-form-wrapper">
-          <div class="login-header">
-            <h2 class="form-title">Sign In</h2>
-            <p class="form-subtitle">Welcome back! Please enter your credentials</p>
-          </div>
-          
-          <form @submit.prevent="handleLogin" class="login-form">
-            <div v-if="loginError" class="form-error-banner">{{ loginError }}</div>
-            <div class="form-group">
-              <label for="email">Email Address</label>
-              <div class="input-wrapper">
-                <input v-model="form.email" type="email" id="email" placeholder="you@example.com" required :class="{ 'input-error': errors.email }" />
-              </div>
-              <span v-if="errors.email" class="error-text">{{ errors.email }}</span>
-            </div>
-
-            <div class="form-group">
-              <div class="password-label-row">
-                <label for="password">Password</label>
-                <a href="#" class="forgot-link">Forgot?</a>
-              </div>
-              <div class="input-wrapper">
-                <input v-model="form.password" :type="showPassword ? 'text' : 'password'" id="password" placeholder="••••••••" required :class="{ 'input-error': errors.password }" />
-                <button type="button" class="toggle-password" @click="showPassword = !showPassword">
-                  <svg v-if="!showPassword" viewBox="0 0 20 20" width="16" height="16"><path d="M10 4C5 4 1 10 1 10C1 10 5 16 10 16C15 16 19 10 19 10C19 10 15 4 10 4Z" stroke="#9ca3af" stroke-width="1.5" fill="none"/><circle cx="10" cy="10" r="3" stroke="#9ca3af" stroke-width="1.5" fill="none"/></svg>
-                  <svg v-else viewBox="0 0 20 20" width="16" height="16"><path d="M4 4L16 16" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/><path d="M10 4C5 4 1 10 1 10C1 10 3 13.5 6.5 15.5" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round" fill="none"/><path d="M19 1L13.5 6.5" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round"/><path d="M1 10C1 10 5 4 10 4C12 4 14 5 16 6.5" stroke="#9ca3af" stroke-width="1.5" stroke-linecap="round" fill="none"/></svg>
-                </button>
-              </div>
-              <span v-if="errors.password" class="error-text">{{ errors.password }}</span>
-            </div>
-
-            <div class="form-group remember-group">
-              <label class="checkbox-label">
-                <input type="checkbox" v-model="form.rememberMe" />
-                <span class="checkbox-custom"></span>
-                <span class="checkbox-text">Remember me</span>
-              </label>
-            </div>
-
-            <button type="submit" class="login-btn" :disabled="isLoading">
-              <span v-if="!isLoading">Sign In</span>
-              <span v-else class="loading-spinner"></span>
-            </button>
-          </form>
-
-          <div class="divider">
-            <span>or continue with</span>
-          </div>
-
-          <div class="social-login">
-            <button class="social-btn">
-              <svg viewBox="0 0 24 24" width="16" height="16"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
-              Google
-            </button>
-            <button class="social-btn">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="#333"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.3 3.44 9.8 8.2 11.39.6.11.82-.26.82-.58 0-.28-.01-1.04-.02-2.05-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.1-.75.08-.74.08-.74 1.22.09 1.86 1.25 1.86 1.25 1.08 1.86 2.84 1.32 3.54 1.01.11-.79.42-1.32.77-1.62-2.7-.31-5.54-1.35-5.54-6.01 0-1.33.47-2.41 1.24-3.26-.12-.31-.54-1.55.12-3.23 0 0 1.01-.32 3.31 1.24.96-.27 1.99-.4 3.01-.4s2.05.13 3.01.4c2.3-1.56 3.31-1.24 3.31-1.24.66 1.68.24 2.92.12 3.23.77.85 1.24 1.93 1.24 3.26 0 4.66-2.84 5.7-5.54 6 .44.38.83 1.13.83 2.28 0 1.65-.02 2.97-.02 3.38 0 .32.22.7.83.58C20.56 21.8 24 17.3 24 12 24 5.37 18.63 0 12 0z"/></svg>
-              GitHub
-            </button>
-          </div>
-
-          <p class="register-link">
-            Accounts are provisioned by your system administrator.
-          </p>
-        </div>
-      </div>
-    </div>
-  </div>
-</template>
-
 <script setup>
-import { reactive, ref } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { supabase } from '../lib/supabase'
 
 const router = useRouter()
 const authStore = useAuthStore()
+
+// State
 const isLoading = ref(false)
 const showPassword = ref(false)
 const loginError = ref('')
+const isDark = ref(false)
 
+// Form
 const form = reactive({
   email: '',
   password: '',
-  rememberMe: false,
 })
 
 const errors = reactive({
@@ -121,15 +24,33 @@ const errors = reactive({
   password: '',
 })
 
+// Forgot Password Modal State
+const showForgotModal = ref(false)
+const forgotEmail = ref('')
+const isForgotLoading = ref(false)
+const forgotError = ref('')
+const forgotSuccess = ref(false)
+
+function initTheme() {
+  const stored = localStorage.getItem('theme')
+  if (stored === 'dark' || (!stored && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+    isDark.value = true
+    document.documentElement.classList.add('dark')
+  } else {
+    isDark.value = false
+    document.documentElement.classList.remove('dark')
+  }
+}
+
 function validateForm() {
   let isValid = true
   errors.email = ''
   errors.password = ''
 
   if (!form.email.trim()) {
-    errors.email = 'Email is required'
+    errors.email = 'Email address is required'
     isValid = false
-  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
+  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
     errors.email = 'Please enter a valid email'
     isValid = false
   }
@@ -147,6 +68,7 @@ function getDashboardRoute(role) {
     case 'Admin':
       return '/admin/dashboard'
     case 'Creative Lead':
+    case 'Lead':
       return '/creativelead/dashboard'
     case 'Designer':
       return '/designer/dashboard'
@@ -165,7 +87,7 @@ async function handleLogin() {
   loginError.value = ''
 
   try {
-    await authStore.login(form.email, form.password)
+    await authStore.login(form.email.trim(), form.password)
     const role = authStore.userRole
     router.push(getDashboardRoute(role))
   } catch (error) {
@@ -175,420 +97,878 @@ async function handleLogin() {
     isLoading.value = false
   }
 }
+
+function openForgotPasswordModal() {
+  forgotEmail.value = form.email || ''
+  forgotError.value = ''
+  forgotSuccess.value = false
+  showForgotModal.value = true
+}
+
+async function handleForgotPasswordSubmit() {
+  if (!forgotEmail.value.trim()) {
+    forgotError.value = 'Please enter your email address.'
+    return
+  }
+
+  isForgotLoading.value = true
+  forgotError.value = ''
+
+  try {
+    const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail.value.trim(), {
+      redirectTo: window.location.origin + '/login',
+    })
+    if (error) throw error
+    forgotSuccess.value = true
+  } catch (err) {
+    console.error('Password reset error:', err)
+    forgotError.value = err.message || 'Unable to send password reset email.'
+  } finally {
+    isForgotLoading.value = false
+  }
+}
+
+onMounted(() => {
+  initTheme()
+})
 </script>
 
+<template>
+  <div class="fb-login-container" :class="{ 'dark-mode': isDark }">
+    <div class="fb-login-content">
+      
+      <div class="fb-brand-section">
+        <router-link to="/" class="fb-logo-wrap">
+          <svg viewBox="0 0 36 36" width="38" height="38" fill="none">
+            <rect width="36" height="36" rx="10" fill="#0152cc" />
+            <path d="M10 18.5L15.5 24L26.5 12" stroke="white" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="fb-brand-title">AssetFlow</span>
+        </router-link>
+        <p class="fb-brand-kicker">CREATIVE OPERATIONS / 2026</p>
+        <h1 class="fb-brand-tagline">Bring every creative decision into focus.</h1>
+        <p class="fb-brand-copy">Review work, gather clear feedback, and move the next great idea forward from one calm workspace.</p>
+
+        <div class="fb-preview" aria-hidden="true">
+          <div class="fb-preview-topline">
+            <span>Campaign / Spring launch</span>
+            <span class="fb-preview-status"><i></i> In review</span>
+          </div>
+          <div class="fb-preview-artboard">
+            <div class="fb-artboard-sun"></div>
+            <div class="fb-artboard-line fb-artboard-line-one"></div>
+            <div class="fb-artboard-line fb-artboard-line-two"></div>
+            <div class="fb-artboard-stamp">AF<br><small>approved thinking</small></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="fb-form-wrapper">
+        <div class="fb-card">
+          <div class="fb-form-heading">
+            <p class="fb-form-eyebrow">Welcome back</p>
+            <h2>Sign in to your workspace</h2>
+            <p>Use your work account to continue.</p>
+          </div>
+
+          <!-- Error banner -->
+          <div v-if="loginError" class="fb-alert" role="alert">
+            <span>{{ loginError }}</span>
+            <button type="button" class="fb-alert-close" @click="loginError = ''">✕</button>
+          </div>
+
+          <form @submit.prevent="handleLogin" class="fb-form" novalidate>
+            <div class="fb-field-wrap" :class="{ 'fb-has-error': errors.email }">
+              <label for="email" class="fb-label">Work email</label>
+              <input
+                id="email"
+                v-model="form.email"
+                type="email"
+                placeholder="you@company.com"
+                required
+                :disabled="isLoading"
+                class="fb-input"
+                @input="errors.email = ''"
+              />
+              <span v-if="errors.email" class="fb-error-text">{{ errors.email }}</span>
+            </div>
+
+            <div class="fb-field-wrap" :class="{ 'fb-has-error': errors.password }">
+              <label for="password" class="fb-label">Password</label>
+              <div class="fb-password-box">
+                <input
+                  id="password"
+                  v-model="form.password"
+                  :type="showPassword ? 'text' : 'password'"
+                  placeholder="Enter your password"
+                  required
+                  :disabled="isLoading"
+                  class="fb-input fb-password-input"
+                  @input="errors.password = ''"
+                />
+                <button
+                  type="button"
+                  class="fb-eye-btn"
+                  @click="showPassword = !showPassword"
+                  :title="showPassword ? 'Hide password' : 'Show password'"
+                  tabindex="-1"
+                >
+                  <svg v-if="!showPassword" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+                    <line x1="1" y1="1" x2="23" y2="23"></line>
+                  </svg>
+                </button>
+              </div>
+              <span v-if="errors.password" class="fb-error-text">{{ errors.password }}</span>
+            </div>
+
+            <button
+              type="submit"
+              class="fb-submit-btn"
+              :disabled="isLoading"
+            >
+              <span v-if="!isLoading">Continue to AssetFlow</span>
+              <span v-else class="fb-spinner"></span>
+            </button>
+
+            <div class="fb-forgot-row">
+              <button
+                type="button"
+                class="fb-forgot-link"
+                @click="openForgotPasswordModal"
+              >
+                Forgot your password?
+              </button>
+            </div>
+
+            <div class="fb-divider"></div>
+
+            <div class="fb-admin-notice">
+              <p class="fb-notice-title">Private workspace</p>
+              <p class="fb-notice-desc">
+                Accounts are provisioned by your system administrator.
+              </p>
+            </div>
+          </form>
+        </div>
+
+        <!-- Small footer note -->
+        <p class="fb-page-footer">
+          <router-link to="/" class="fb-home-link">AssetFlow Enterprise</router-link>
+          <span>&bull; Creative Approval Platform</span>
+        </p>
+      </div>
+
+    </div>
+
+    <!-- Simple Forgot Password Modal -->
+    <Teleport to="body">
+      <div v-if="showForgotModal" class="fb-modal-backdrop" @click.self="showForgotModal = false">
+        <div class="fb-modal-box" :class="{ 'dark-mode': isDark }">
+          <div class="fb-modal-header">
+            <h3>Find Your Account</h3>
+            <button type="button" class="fb-modal-x" @click="showForgotModal = false">✕</button>
+          </div>
+
+          <p class="fb-modal-sub">
+            Please enter your organizational email to search for your account.
+          </p>
+
+          <div v-if="forgotSuccess" class="fb-modal-success">
+            ✓ Password recovery email has been sent. Please check your inbox.
+          </div>
+
+          <div v-if="forgotError" class="fb-modal-error">
+            {{ forgotError }}
+          </div>
+
+          <form v-if="!forgotSuccess" @submit.prevent="handleForgotPasswordSubmit" class="fb-modal-form">
+            <input
+              v-model="forgotEmail"
+              type="email"
+              placeholder="Email address"
+              required
+              class="fb-input"
+              :disabled="isForgotLoading"
+            />
+
+            <div class="fb-modal-actions">
+              <button
+                type="button"
+                class="fb-modal-btn-cancel"
+                @click="showForgotModal = false"
+                :disabled="isForgotLoading"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                class="fb-modal-btn-search"
+                :disabled="isForgotLoading"
+              >
+                <span v-if="!isForgotLoading">Search</span>
+                <span v-else class="fb-spinner-sm"></span>
+              </button>
+            </div>
+          </form>
+
+          <div v-else class="fb-modal-actions">
+            <button type="button" class="fb-modal-btn-search" @click="showForgotModal = false">
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+  </div>
+</template>
+
 <style scoped>
-.login-page {
-  width: 100vw;
+:global(body) {
+  background: #f4f1eb;
+}
+
+.fb-login-container {
   height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  width: 100%;
+  background: #f4f1eb;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  overflow: hidden;
-}
-
-.login-container {
-  display: flex;
-  width: 880px;
-  height: 520px;
-  background: white;
-  border-radius: 20px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15);
-  overflow: hidden;
-  animation: slideUp 0.4s ease-out;
-}
-
-@keyframes slideUp {
-  from { opacity: 0; transform: translateY(20px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-/* Left Side */
-.login-left {
-  flex: 1;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  padding: 36px 32px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  color: white;
+  padding: 40px 28px;
+  font-family: 'Quicksand', sans-serif;
+  color: #18221e;
+  box-sizing: border-box;
   position: relative;
   overflow: hidden;
 }
 
-.login-left::before {
+.fb-login-container::before {
   content: '';
   position: absolute;
-  top: -60%;
-  left: -60%;
-  width: 220%;
-  height: 220%;
-  background: radial-gradient(circle, rgba(255,255,255,0.04) 0%, transparent 50%);
-  pointer-events: none;
+  width: 560px;
+  height: 560px;
+  border: 1px solid rgba(1, 82, 204, 0.13);
+  border-radius: 50%;
+  top: -280px;
+  right: -140px;
 }
 
-.brand-section {
-  position: relative;
-  z-index: 1;
+/* Dark mode support */
+.fb-login-container.dark-mode {
+  background-color: #0f172a;
+  color: #f8fafc;
 }
 
-.logo {
-  margin-bottom: 12px;
-}
-
-.brand-title {
-  font-size: 24px;
-  font-weight: 700;
-  margin: 0;
-  letter-spacing: -0.3px;
-}
-
-.brand-subtitle {
-  font-size: 11px;
-  opacity: 0.7;
-  margin: 6px 0 0;
-  font-weight: 300;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-}
-
-.illustration {
-  margin: 12px 0;
-  position: relative;
-  z-index: 1;
-}
-
-.login-quote {
-  font-size: 13px;
-  opacity: 0.7;
-  margin: 4px 0 0;
-  max-width: 220px;
-  line-height: 1.5;
-  position: relative;
-  z-index: 1;
-}
-
-/* Right Side */
-.login-right {
-  flex: 1.4;
-  padding: 28px 36px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.login-form-wrapper {
+.fb-login-content {
   width: 100%;
-  max-width: 380px;
-}
-
-.login-header {
-  margin-bottom: 24px;
-  text-align: center;
-}
-
-.form-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: #1f2937;
-  margin: 0;
-}
-
-.form-subtitle {
-  color: #9ca3af;
-  font-size: 13px;
-  margin: 6px 0 0;
-}
-
-/* Form */
-.login-form {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.form-error-banner {
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #dc2626;
-  padding: 10px 14px;
-  border-radius: 8px;
-  font-size: 13px;
-  text-align: center;
-}
-
-.form-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.form-group label {
-  font-size: 13px;
-  font-weight: 600;
-  color: #374151;
-}
-
-.password-label-row {
+  max-width: 1120px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-
-.forgot-link {
-  font-size: 12px;
-  color: #6366f1;
-  text-decoration: none;
-  font-weight: 600;
-}
-
-.forgot-link:hover {
-  text-decoration: underline;
-}
-
-.input-wrapper {
+  gap: 96px;
   position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.toggle-password {
-  position: absolute;
-  right: 10px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 0;
-  display: flex;
-  align-items: center;
   z-index: 1;
 }
 
-.input-wrapper input {
-  width: 100%;
-  padding: 11px 36px 11px 14px;
-  border: 1.5px solid #e5e7eb;
-  border-radius: 10px;
-  font-size: 14px;
-  color: #1f2937;
-  background: #f9fafb;
-  transition: all 0.2s;
-  outline: none;
+/* ── LEFT: Brand & Tagline ────────────────────────────── */
+.fb-brand-section {
+  flex: 1;
+  max-width: 580px;
+  padding: 20px 0 40px;
 }
 
-.input-wrapper input:focus {
-  border-color: #6366f1;
-  background: white;
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+.fb-logo-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  margin-bottom: 48px;
 }
 
-.input-wrapper input::placeholder {
-  color: #b0b8c4;
-  font-size: 14px;
+.fb-brand-title {
+  font-size: 32px;
+  font-weight: 800;
+  color: #0152cc;
+  letter-spacing: 0;
 }
 
-.input-wrapper input.input-error {
-  border-color: #ef4444;
-  background: #fef2f2;
+.dark-mode .fb-brand-title {
+  color: #3b82f6;
 }
 
-.error-text {
-  font-size: 12px;
-  color: #ef4444;
+.fb-brand-tagline {
+  font-size: clamp(42px, 5vw, 68px);
+  font-weight: 600;
+  line-height: 0.98;
+  max-width: 560px;
+  color: #18221e;
+  margin: 8px 0 20px;
+  letter-spacing: 0;
+}
+
+.fb-brand-kicker,
+.fb-form-eyebrow {
+  color: #0152cc;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.6px;
+  margin: 0;
+  text-transform: uppercase;
+}
+
+.fb-brand-copy {
+  color: #65716a;
+  font-size: 16px;
+  line-height: 1.6;
+  max-width: 430px;
   margin: 0;
 }
 
-/* Checkbox */
-.remember-group {
-  gap: 0;
+.fb-preview {
+  background: #e7e2d9;
+  border: 1px solid #d5cec1;
+  margin-top: 42px;
+  max-width: 500px;
+  padding: 16px;
+  transform: rotate(-2deg);
+  box-shadow: 14px 18px 0 rgba(24, 34, 30, 0.06);
 }
 
-.checkbox-label {
+.fb-preview-topline {
+  color: #68736d;
+  display: flex;
+  font-size: 10px;
+  font-weight: 700;
+  justify-content: space-between;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.fb-preview-status { color: #087c60; }
+.fb-preview-status i { background: #19a980; border-radius: 50%; display: inline-block; height: 6px; margin-right: 5px; width: 6px; }
+.fb-preview-artboard { background: #c7d2cc; height: 150px; margin: 14px 0 12px; overflow: hidden; position: relative; }
+.fb-artboard-sun { background: #f7c36b; border-radius: 50%; height: 180px; position: absolute; right: 26px; top: -72px; width: 180px; }
+.fb-artboard-line { background: #172b26; height: 10px; left: 24px; position: absolute; transform: rotate(-5deg); width: 46%; }
+.fb-artboard-line-one { top: 53px; }
+.fb-artboard-line-two { top: 76px; width: 30%; }
+.fb-artboard-stamp { border: 1px solid #0152cc; color: #0152cc; font-size: 20px; font-weight: 800; line-height: 0.7; padding: 10px; position: absolute; right: 24px; top: 78px; transform: rotate(8deg); }
+.fb-artboard-stamp small { font-size: 6px; font-weight: 700; letter-spacing: 1px; }
+
+.dark-mode .fb-brand-tagline {
+  color: #e2e8f0;
+}
+
+/* ── RIGHT: Form Card ─────────────────────────────────── */
+.fb-form-wrapper {
+  width: 100%;
+  max-width: 430px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.fb-card {
+  width: 100%;
+  background: #fffdf9;
+  border: 1px solid #e5dfd5;
+  border-radius: 2px;
+  box-shadow: 14px 16px 0 rgba(24, 34, 30, 0.07);
+  padding: 42px 40px 34px;
+  box-sizing: border-box;
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+
+.fb-form-heading { margin-bottom: 32px; }
+.fb-form-heading h2 { color: #18221e; font-size: 28px; font-weight: 600; line-height: 1.1; margin: 8px 0 10px; }
+.fb-form-heading p:last-child { color: #7a847e; font-size: 14px; margin: 0; }
+
+.dark-mode .fb-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+
+/* Alerts */
+.fb-alert {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  background: #ffebe8;
+  border: 1px solid #dd3c10;
+  color: #b02a06;
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.dark-mode .fb-alert {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+}
+
+.fb-alert-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 14px;
   cursor: pointer;
+}
+
+/* Form inputs */
+.fb-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.fb-field-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.fb-label { color: #536059; font-size: 12px; font-weight: 700; }
+
+.fb-input {
+  width: 100%;
+  height: 54px;
+  padding: 14px 15px;
+  font-size: 14px;
+  border: 1px solid #d9ded9;
+  border-radius: 2px;
+  color: #18221e;
+  background: #fffdf9;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  font-family: inherit;
+}
+
+.dark-mode .fb-input {
+  background: #0f172a;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+.fb-input:focus {
+  border-color: #0152cc;
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.12);
+}
+
+.dark-mode .fb-input:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.3);
+}
+
+.fb-has-error .fb-input {
+  border-color: #e41e3f !important;
+}
+
+.fb-error-text {
+  font-size: 12px;
+  color: #e41e3f;
+  font-weight: 600;
+  padding-left: 2px;
+}
+
+/* Password wrapper with eye toggle */
+.fb-password-box {
   position: relative;
-  width: fit-content;
+  display: flex;
+  align-items: center;
 }
 
-.checkbox-label input[type="checkbox"] {
+.fb-password-input {
+  padding-right: 46px;
+}
+
+.fb-eye-btn {
   position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.checkbox-custom {
-  width: 16px;
-  height: 16px;
-  min-width: 16px;
-  border: 2px solid #d1d5db;
-  border-radius: 3px;
+  right: 12px;
+  background: transparent;
+  border: none;
+  color: #8a8d91;
+  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.2s;
+  padding: 4px;
 }
 
-.checkbox-label input:checked ~ .checkbox-custom {
-  background: #6366f1;
-  border-color: #6366f1;
+.fb-eye-btn:hover {
+  color: #1c1e21;
 }
 
-.checkbox-label input:checked ~ .checkbox-custom::after {
-  content: '✓';
-  color: white;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.checkbox-text {
-  font-size: 13px;
-  color: #6b7280;
+.dark-mode .fb-eye-btn:hover {
+  color: #f8fafc;
 }
 
 /* Submit Button */
-.login-btn {
+.fb-submit-btn {
   width: 100%;
-  padding: 12px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: white;
+  height: 54px;
+  background-color: #0152cc;
   border: none;
-  border-radius: 10px;
-  font-size: 15px;
-  font-weight: 600;
+  border-radius: 2px;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
   cursor: pointer;
-  transition: all 0.2s;
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 44px;
+  transition: background-color 0.15s ease;
+  font-family: inherit;
 }
 
-.login-btn:hover:not(:disabled) {
-  box-shadow: 0 4px 15px rgba(102, 126, 234, 0.35);
-  transform: translateY(-1px);
+.fb-submit-btn:hover:not(:disabled) {
+  background-color: #0043aa;
 }
 
-.login-btn:disabled {
+.dark-mode .fb-submit-btn {
+  background-color: #2563eb;
+}
+
+.dark-mode .fb-submit-btn:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+
+.fb-submit-btn:disabled {
   opacity: 0.7;
   cursor: not-allowed;
 }
 
-.loading-spinner {
-  width: 20px;
-  height: 20px;
-  border: 2.5px solid rgba(255, 255, 255, 0.3);
-  border-top-color: white;
+.fb-spinner {
+  width: 22px;
+  height: 22px;
+  border: 3px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
   border-radius: 50%;
-  animation: spin 0.6s linear infinite;
+  animation: fbSpin 0.6s linear infinite;
 }
 
-@keyframes spin {
+@keyframes fbSpin {
   to { transform: rotate(360deg); }
 }
 
-/* Divider */
-.divider {
-  display: flex;
-  align-items: center;
-  margin: 20px 0;
-  gap: 16px;
-}
-
-.divider::before,
-.divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: #e5e7eb;
-}
-
-.divider span {
-  font-size: 12px;
-  color: #9ca3af;
-  white-space: nowrap;
-}
-
-/* Social Login */
-.social-login {
-  display: flex;
-  gap: 12px;
-}
-
-.social-btn {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 9px;
-  border: 1.5px solid #e5e7eb;
-  border-radius: 10px;
-  background: white;
-  font-size: 13px;
-  font-weight: 600;
-  color: #374151;
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.social-btn:hover {
-  background: #f9fafb;
-  border-color: #d1d5db;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-}
-
-/* Register Link */
-.register-link {
+/* Forgot link */
+.fb-forgot-row {
   text-align: center;
-  margin: 20px 0 0;
+  padding: 2px 0;
+}
+
+.fb-forgot-link {
+  background: transparent;
+  border: none;
+  color: #0152cc;
   font-size: 14px;
-  color: #6b7280;
-}
-
-.register-link a {
-  color: #6366f1;
-  text-decoration: none;
   font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  font-family: inherit;
 }
 
-.register-link a:hover {
+.dark-mode .fb-forgot-link {
+  color: #60a5fa;
+}
+
+.fb-forgot-link:hover {
   text-decoration: underline;
 }
 
-/* Responsive */
-@media (max-width: 768px) {
-  .login-container {
+/* Divider */
+.fb-divider {
+  height: 1px;
+  background-color: #e3e4de;
+  margin: 14px 0 8px;
+}
+
+.dark-mode .fb-divider {
+  background-color: #334155;
+}
+
+/* Admin Notice Box */
+.fb-admin-notice {
+  text-align: center;
+  padding: 4px 10px 0;
+}
+
+.fb-notice-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #536059;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin: 0 0 2px;
+}
+
+.dark-mode .fb-notice-title {
+  color: #94a3b8;
+}
+
+.fb-notice-desc {
+  font-size: 12px;
+  color: #8a938d;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.dark-mode .fb-notice-desc {
+  color: #64748b;
+}
+
+/* Footer note below card */
+.fb-page-footer {
+  margin-top: 24px;
+  font-size: 13px;
+  color: #7d877f;
+  text-align: center;
+}
+
+.dark-mode .fb-page-footer {
+  color: #94a3b8;
+}
+
+.fb-home-link {
+  color: inherit;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.fb-home-link:hover {
+  text-decoration: underline;
+}
+
+/* =========================================================
+   MODAL
+   ========================================================= */
+.fb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  padding: 16px;
+}
+
+.fb-modal-box {
+  width: 100%;
+  max-width: 440px;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 12px 28px 0 rgba(0, 0, 0, 0.2);
+  padding: 22px 24px;
+  box-sizing: border-box;
+  color: #1c1e21;
+}
+
+.fb-modal-box.dark-mode {
+  background: #1e293b;
+  border: 1px solid #334155;
+  color: #f8fafc;
+}
+
+.fb-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #dadde1;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+}
+
+.dark-mode .fb-modal-header {
+  border-color: #334155;
+}
+
+.fb-modal-header h3 {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.fb-modal-x {
+  background: transparent;
+  border: none;
+  font-size: 16px;
+  color: #8a8d91;
+  cursor: pointer;
+}
+
+.fb-modal-sub {
+  font-size: 14px;
+  color: #65676b;
+  margin: 0 0 16px;
+  line-height: 1.4;
+}
+
+.dark-mode .fb-modal-sub {
+  color: #94a3b8;
+}
+
+.fb-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fb-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.fb-modal-btn-cancel {
+  height: 38px;
+  padding: 0 18px;
+  background: #e4e6eb;
+  border: none;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #4b4f56;
+  cursor: pointer;
+}
+
+.dark-mode .fb-modal-btn-cancel {
+  background: #334155;
+  color: #f1f5f9;
+}
+
+.fb-modal-btn-search {
+  height: 38px;
+  padding: 0 20px;
+  background: #0152cc;
+  border: none;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dark-mode .fb-modal-btn-search {
+  background: #2563eb;
+}
+
+.fb-spinner-sm {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: fbSpin 0.6s linear infinite;
+}
+
+.fb-modal-success {
+  background: #e7f8ee;
+  border: 1px solid #10b981;
+  color: #065f46;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.fb-modal-error {
+  background: #ffebe8;
+  border: 1px solid #dd3c10;
+  color: #b02a06;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+/* =========================================================
+   RESPONSIVE
+   ========================================================= */
+@media (max-width: 900px) {
+  .fb-login-container {
+    padding: 24px 18px;
+  }
+
+  .fb-login-content {
     flex-direction: column;
-    width: 100%;
-    height: 100vh;
-    border-radius: 0;
+    text-align: center;
+    gap: 18px;
+    max-height: 100%;
   }
 
-  .login-left {
-    padding: 24px 20px;
-  }
-
-  .login-left .illustration {
-    display: none;
-  }
-
-  .login-left .login-quote {
-    display: none;
-  }
-
-  .login-right {
-    padding: 28px 24px;
-  }
-
-  .login-form-wrapper {
+  .fb-brand-section {
     max-width: 100%;
+    padding: 0;
+  }
+
+  .fb-logo-wrap {
+    justify-content: center;
+    margin-bottom: 18px;
+  }
+
+  .fb-brand-tagline {
+    font-size: 32px;
+    max-width: 440px;
+    margin: 0 auto;
+  }
+
+  .fb-brand-kicker,
+  .fb-brand-copy,
+  .fb-preview {
+    display: none;
+  }
+
+  .fb-card {
+    padding: 26px 24px 22px;
+  }
+
+  .fb-form-heading {
+    margin-bottom: 20px;
+  }
+
+  .fb-page-footer {
+    margin-top: 12px;
+  }
+}
+
+@media (max-height: 720px) and (min-width: 901px) {
+  .fb-login-container {
+    padding-top: 24px;
+    padding-bottom: 24px;
+  }
+
+  .fb-logo-wrap {
+    margin-bottom: 26px;
+  }
+
+  .fb-brand-tagline {
+    font-size: 52px;
+  }
+
+  .fb-preview {
+    margin-top: 24px;
+  }
+
+  .fb-card {
+    padding-top: 30px;
+    padding-bottom: 24px;
   }
 }
 </style>
