@@ -4,6 +4,7 @@
     <div class="gantt-toolbar">
       <div class="toolbar-left">
         <span class="toolbar-title">Project Schedule Timeline</span>
+        <span v-if="readOnly" class="toolbar-readonly-badge">View Only</span>
       </div>
       <div class="toolbar-right">
         <!-- Scale Selector -->
@@ -64,7 +65,7 @@
             <div class="task-row-info">
               <span class="task-row-name">{{ task.task_name }}</span>
               <div class="task-row-tags">
-                <span class="task-row-badge" :class="getTaskStatusClass(task.status)">{{ task.status }}</span>
+                <span class="task-row-badge" :class="getTaskStatusClass(task.status)">{{ ['Completed', 'Approval', 'Approved'].includes(task.status) ? 'Approved' : task.status }}</span>
                 <span v-if="designersMap[task.task_id] && designersMap[task.task_id].length > 0" class="task-row-assignees">
                   👤 {{ designersMap[task.task_id].join(', ') }}
                 </span>
@@ -224,12 +225,15 @@ function getBarWidth(task) {
 }
 
 function isOverdue(task) {
-  return task.status !== 'Completed' && task.parsedDue.getTime() < Date.now()
+  return task.status !== 'Completed' && task.status !== 'Approval' && task.status !== 'Approved' && task.status !== 'Submitted' && task.parsedDue.getTime() < Date.now()
 }
 
 function getTaskStatusClass(status) {
   const map = {
     'Completed': 'completed',
+    'Approved': 'completed',
+    'Approval': 'completed',
+    'Submitted': 'submitted',
     'In Progress': 'inprogress',
     'Pending': 'pending',
     'On Hold': 'onhold'
@@ -340,10 +344,26 @@ function onPointerUp(e) {
   border-bottom: 1px solid #e2e8f0;
 }
 
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .toolbar-title {
   font-size: 14px;
   font-weight: 700;
   color: #1e293b;
+}
+
+.toolbar-readonly-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid #e2e8f0;
 }
 
 .btn-group {
@@ -482,6 +502,7 @@ function onPointerUp(e) {
 }
 
 .task-row-status-dot.completed { background: #10b981; }
+.task-row-status-dot.submitted { background: #8b5cf6; }
 .task-row-status-dot.inprogress { background: #0152cc; }
 .task-row-status-dot.pending { background: #94a3b8; }
 .task-row-status-dot.onhold { background: #f59e0b; }
@@ -517,6 +538,7 @@ function onPointerUp(e) {
 }
 
 .task-row-badge.completed { background: #e6f7f0; color: #10b981; }
+.task-row-badge.submitted { background: #f5f3ff; color: #7c3aed; }
 .task-row-badge.inprogress { background: #e0ebff; color: #0152cc; }
 .task-row-badge.pending { background: #f1f5f9; color: #64748b; }
 .task-row-badge.onhold { background: #fef3c7; color: #d97706; }
@@ -560,6 +582,7 @@ function onPointerUp(e) {
 }
 
 .gantt-task-bar.completed { background: #10b981; color: white; }
+.gantt-task-bar.submitted { background: #8b5cf6; color: white; }
 .gantt-task-bar.inprogress { background: #0152cc; color: white; }
 .gantt-task-bar.pending { background: #cbd5e1; color: #475569; }
 .gantt-task-bar.onhold { background: #f59e0b; color: white; }

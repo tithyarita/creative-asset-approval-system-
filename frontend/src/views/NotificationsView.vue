@@ -207,12 +207,11 @@ onMounted(async () => {
   const userId = auth.user?.id
   if (userId) {
     subscription = supabase
-      .channel('notifications-channel')
+      .channel(`notifications-view-${userId}`)
       .on('postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` },
-        (payload) => {
-          // Add new notification to the top of the list
-          notifications.value.unshift(payload.new)
+        { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` },
+        () => {
+          fetchNotifications()
         }
       )
       .subscribe()

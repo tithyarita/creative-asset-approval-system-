@@ -1,7 +1,12 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { supabase } from '../lib/supabase'
-import { notifyTelegramCommentAdded } from '../services/telegramService'
+import {
+  notifyTelegramCommentAdded,
+  notifyTelegramProjectAssigned,
+  notifyTelegramTaskAssigned
+} from '../services/telegramService'
+import { resolveProjectStatus } from '../utils/projectStatus'
 
 export const useCreativeStore = defineStore('creative', () => {
   const projects = ref([])
@@ -238,6 +243,19 @@ export const useCreativeStore = defineStore('creative', () => {
             filesArr = [p.projects_file]
           }
         }
+        const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
+        if (
+          resolvedStatus !== p.status &&
+          !['Completed', 'Approved', 'On Hold', 'Rejected'].includes(p.status)
+        ) {
+          supabase
+            .from('projects')
+            .update({ status: resolvedStatus, updated_at: new Date().toISOString() })
+            .eq('project_id', p.project_id)
+            .then(() => {})
+            .catch(err => console.warn('creative store auto-sync status error:', err))
+        }
+
         return {
           id: p.project_id,
           project_id: p.project_id,
@@ -246,13 +264,13 @@ export const useCreativeStore = defineStore('creative', () => {
           description: p.description || '',
           manager: p.manager_lead_name || 'Unassigned',
           designer: p.designer_name || '',
-          status: p.status || 'Planning',
+          status: resolvedStatus,
           startDate: p.start_date,
-          progress: p.status === 'Completed' ? 100 : (p.status === 'Approved' ? 80 : (p.status === 'In Progress' ? 50 : 20)),
-          statusClass: getStatusClass(p.status),
-          barColor: getStatusColor(p.status),
+          progress: resolvedStatus === 'Completed' ? 100 : (resolvedStatus === 'Approved' ? 80 : (resolvedStatus === 'In Progress' ? 50 : 20)),
+          statusClass: getStatusClass(resolvedStatus),
+          barColor: getStatusColor(resolvedStatus),
           projects_files: filesArr,
-          raw: p
+          raw: { ...p, status: resolvedStatus }
         }
       })
     } catch (err) {
@@ -290,9 +308,21 @@ export const useCreativeStore = defineStore('creative', () => {
     return uploadedUrls
   }
 
-  // Save project
+  // Save project (Admin only)
   async function createProject(payload, files, userId) {
     try {
+      // Permission check: only admin can create new projects
+      if (userId) {
+        const { data: userRow } = await supabase
+          .from('users')
+          .select('role')
+          .eq('user_id', userId)
+          .maybeSingle()
+        if (userRow && !['Admin', 'Super Admin'].includes(userRow.role)) {
+          throw new Error('Permission denied: Only administrators can create new projects.')
+        }
+      }
+
       const { data: inserted, error } = await supabase
         .from('projects')
         .insert({
@@ -310,6 +340,18 @@ export const useCreativeStore = defineStore('creative', () => {
           await supabase.from('projects').update({ projects_file: JSON.stringify(urls) }).eq('project_id', newId)
         }
       }
+
+      // Notify assigned Designer if present
+      if (payload.designer_name && payload.designer_name !== 'Unassigned') {
+        notifyTelegramProjectAssigned({
+          projectId: newId,
+          projectName: payload.project_name,
+          userName: payload.designer_name,
+          userRole: 'Designer',
+          assignedById: userId,
+        }).catch(e => console.warn('notifyTelegramProjectAssigned designer error:', e))
+      }
+
       await fetchProjects(userId)
     } catch (err) {
       console.error('createProject error:', err)
@@ -330,6 +372,18 @@ export const useCreativeStore = defineStore('creative', () => {
       }
       const { error } = await supabase.from('projects').update(finalPayload).eq('project_id', projectId)
       if (error) throw error
+
+      // Notify assigned Designer if present
+      if (payload.designer_name && payload.designer_name !== 'Unassigned') {
+        notifyTelegramProjectAssigned({
+          projectId,
+          projectName: payload.project_name,
+          userName: payload.designer_name,
+          userRole: 'Designer',
+          assignedById: userId,
+        }).catch(e => console.warn('notifyTelegramProjectAssigned designer error:', e))
+      }
+
       await fetchProjects(userId)
     } catch (err) {
       console.error('updateProject error:', err)
@@ -436,6 +490,17 @@ export const useCreativeStore = defineStore('creative', () => {
             .from('task_assignments')
             .insert(newAssignments)
           if (assignError) throw assignError
+
+          // Dispatch Telegram notifications to all newly assigned designers
+          designerIds.forEach(designerId => {
+            notifyTelegramTaskAssigned({
+              taskId: activeTaskId,
+              taskName: payload.task_name,
+              projectId,
+              designerId,
+              assignedById: userId,
+            }).catch(e => console.warn('notifyTelegramTaskAssigned error:', e))
+          })
         }
       }
 
@@ -539,11 +604,11 @@ export const useCreativeStore = defineStore('creative', () => {
       // Auto-sync project status from assets list
       const { data: currentProj } = await supabase
         .from('projects')
-        .select('status, completed_date')
+        .select('status, completed_date, start_date')
         .eq('project_id', projectId)
         .single()
 
-      const derived = getDerivedStatus(activeProjectAssets.value, currentProj?.status)
+      const derived = getDerivedStatus(activeProjectAssets.value, currentProj?.status, currentProj?.start_date)
       const updatePayload = { status: derived.label }
       if (derived.label === 'Completed' && !currentProj?.completed_date) {
         updatePayload.completed_date = new Date().toISOString()
@@ -560,20 +625,23 @@ export const useCreativeStore = defineStore('creative', () => {
     }
   }
 
-  function getDerivedStatus(assets, existingStatus = null) {
-    if (!assets || assets.length === 0) return { label: 'Pending', class: 'planning' }
+  function getDerivedStatus(assets, existingStatus = null, startDate = null) {
+    if (existingStatus === 'Completed') {
+      return { label: 'Completed', class: 'completed' }
+    }
+    if (!assets || assets.length === 0) {
+      const resolved = resolveProjectStatus(existingStatus || 'Planning', startDate)
+      return { label: resolved, class: getStatusClass(resolved) }
+    }
     const statuses = assets.map(a => a.status)
     const allApproved = statuses.every(s => s === 'Approved')
     const anyRevision = statuses.some(s => s === 'Revision')
     const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
     
-    if (existingStatus === 'Completed') {
-      return { label: 'Completed', class: 'completed' }
-    }
     if (allApproved) return { label: 'Approved', class: 'approved' }
     if (anyRevision) return { label: 'In Progress', class: 'progress' }
     if (anyPending) return { label: 'In Progress', class: 'progress' }
-    return { label: 'Pending', class: 'planning' }
+    return { label: 'In Progress', class: 'progress' }
   }
 
   async function fetchAssetComments(projectId, userId) {

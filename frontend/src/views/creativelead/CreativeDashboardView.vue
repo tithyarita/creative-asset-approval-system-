@@ -538,7 +538,7 @@ onBeforeUnmount(() => {
           <div v-if="filteredProjects.length === 0" class="timeline-empty-state">
             <div class="empty-ico">📅</div>
             <h4>No projects matching timeline filter</h4>
-            <p>Adjust your search query or create a new project to visualize on the timeline.</p>
+            <p>Adjust your search query or contact an administrator to assign projects to your timeline.</p>
           </div>
 
           <div v-else class="timeline-canvas-container">

@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { supabase } from '../lib/supabase'
+import { resolveProjectStatus } from '../utils/projectStatus'
 
 export const useAdminStore = defineStore('admin', () => {
   const stats = ref({
@@ -354,21 +355,22 @@ export const useAdminStore = defineStore('admin', () => {
           'Completed': 'completed',
           'On Hold': 'planning',
         }
-        const statusClass = mapStatus[p.status] || 'planning'
+        const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
+        const statusClass = mapStatus[resolvedStatus] || 'planning'
 
         const mapColor = {
           'Planning': '#475569',
           'In Progress': '#0152cc',
           'Completed': '#10b981',
         }
-        const barColor = mapColor[p.status] || '#475569'
+        const barColor = mapColor[resolvedStatus] || '#475569'
 
         return {
           id: p.project_id || p.id,
           project_id: p.project_id,
           name: p.project_name || '',
           client: p.client_name || '',
-          status: p.status || 'Planning',
+          status: resolvedStatus,
           statusClass: statusClass,
           barColor: barColor,
           manager: p.manager_lead_name || 'Unassigned',
@@ -378,7 +380,7 @@ export const useAdminStore = defineStore('admin', () => {
           dueDate: 'No Due Date',
           startDate: p.start_date || null,
           assets: '—',
-          progress: p.status === 'Completed' ? 100 : p.status === 'Planning' ? 15 : 50,
+          progress: resolvedStatus === 'Completed' ? 100 : resolvedStatus === 'Planning' ? 15 : 50,
         }
       })
     } catch (err) {
@@ -393,7 +395,7 @@ export const useAdminStore = defineStore('admin', () => {
     try {
       const { data, error } = await supabase
         .from('projects')
-        .select('status')
+        .select('status, start_date')
       if (error) throw error
 
       let total = 0
@@ -404,9 +406,14 @@ export const useAdminStore = defineStore('admin', () => {
       if (data) {
         data.forEach(p => {
           total++
-          if (p.status === 'In Progress') inProgress++
-          else if (p.status === 'Completed') completed++
-          else onHold++
+          const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
+          if (resolvedStatus === 'In Progress') {
+            inProgress++
+          } else if (['Completed', 'Approved'].includes(resolvedStatus)) {
+            completed++
+          } else {
+            onHold++
+          }
         })
       }
 

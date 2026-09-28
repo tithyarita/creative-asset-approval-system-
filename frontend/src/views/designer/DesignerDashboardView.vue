@@ -35,6 +35,10 @@ const taskUploadName = ref('')
 const taskUploadFile = ref(null)
 const taskUploadLoading = ref(false)
 const taskAutoMoveStatus = ref(true)
+const existingAssetForUpload = ref(null)
+const existingVersionsForUpload = ref([])
+const loadingExistingAsset = ref(false)
+const showVersionHistoryInModal = ref(false)
 
 const currentUserId = computed(() => authStore.user?.id || '')
 const userName = computed(() => userProfile.value?.name || authStore.user?.email?.split('@')[0] || 'Designer')
@@ -47,23 +51,64 @@ function formatDateSimple(d) {
   return dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
+function formatFileSize(bytes) {
+  if (!bytes || bytes === 0) return '0 B'
+  const k = 1024
+  const sizes = ['B', 'KB', 'MB', 'GB']
+  const i = Math.floor(Math.log(bytes) / Math.log(k))
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
+}
+
+// Normalizes any raw status to the supported designer task workflow:
+// 'Pending', 'In Progress', 'Submitted', 'Revise', 'Approved'
+function normalizeTaskStatus(status) {
+  if (!status) return 'Pending'
+  const s = String(status).trim()
+  if (s === 'Completed' || s === 'Complete') return 'Submitted' // No 'Completed', replace with 'Submitted'
+  if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback', 'Revise'].includes(s)) return 'Revise'
+  if (['Approval', 'Approved', 'Under Review'].includes(s)) return 'Approved'
+  if (['In Progress', 'Progressing'].includes(s)) return 'In Progress'
+  if (['Planning', 'Pending'].includes(s)) return 'Pending'
+  return s
+}
+
 // Compute comprehensive timeline metadata for any task
 function getTaskTimelineInfo(task) {
+  const status = normalizeTaskStatus(task.status)
   const startRaw = task.start_date || task.assigned_at || task.created_at
   const start = startRaw ? new Date(startRaw) : new Date()
   const end = task.deadline ? new Date(task.deadline) : null
   const now = new Date()
 
   if (!end || isNaN(end.getTime())) {
+    let fallbackPercent = 0
+    if (status === 'Approved') fallbackPercent = 100
+    else if (status === 'Submitted') fallbackPercent = 85
+    else if (status === 'Revise') fallbackPercent = 60
+    else if (status === 'In Progress') fallbackPercent = 50
+
+    let badgeText = 'Flexible Timeline'
+    let badgeClass = 'neutral'
+    if (status === 'Approved') {
+      badgeText = '✓ Approved'
+      badgeClass = 'approved'
+    } else if (status === 'Submitted') {
+      badgeText = '⏳ Submitted'
+      badgeClass = 'submitted'
+    } else if (status === 'Revise') {
+      badgeText = '🔄 Revise Required'
+      badgeClass = 'revise'
+    }
+
     return {
       hasDates: false,
       startFormatted: formatDateSimple(start),
       endFormatted: 'No deadline set',
-      percent: task.status === 'Completed' ? 100 : (task.status === 'In Progress' ? 50 : 0),
+      percent: fallbackPercent,
       isOverdue: false,
       daysLeft: null,
-      badgeText: 'Flexible Timeline',
-      badgeClass: 'neutral'
+      badgeText,
+      badgeClass
     }
   }
 
@@ -76,8 +121,12 @@ function getTaskTimelineInfo(task) {
   const diffDays = Math.ceil((endMidnight.getTime() - nowMidnight.getTime()) / (1000 * 60 * 60 * 24))
 
   let percent = 0
-  if (task.status === 'Completed') {
+  if (status === 'Approved') {
     percent = 100
+  } else if (status === 'Submitted') {
+    percent = 85
+  } else if (status === 'Revise') {
+    percent = 60
   } else if (diffDays < 0) {
     percent = 100
   } else if (totalDuration <= 0) {
@@ -90,9 +139,15 @@ function getTaskTimelineInfo(task) {
   let badgeText = ''
   let badgeClass = 'normal'
 
-  if (task.status === 'Completed') {
-    badgeText = '✓ Completed'
-    badgeClass = 'completed'
+  if (status === 'Approved') {
+    badgeText = '✓ Approved'
+    badgeClass = 'approved'
+  } else if (status === 'Revise') {
+    badgeText = '🔄 Revise Required'
+    badgeClass = 'revise'
+  } else if (status === 'Submitted') {
+    badgeText = '⏳ Submitted'
+    badgeClass = 'submitted'
   } else if (diffDays < 0) {
     isOverdue = true
     badgeText = `⚠️ ${Math.abs(diffDays)}d Overdue`
@@ -147,6 +202,9 @@ function setupRealtime() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
       loadDesignerDashboard()
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => {
+      loadDesignerDashboard()
+    })
     .subscribe()
 }
 
@@ -173,31 +231,152 @@ async function loadDesignerDashboard() {
     // 2. Fetch tasks assigned to designer
     const loadedTaskIds = new Set()
     const taskList = []
+    const assignmentMetaMap = new Map()
 
-    // Tier 1: Direct task_assignments query with standard embed
-    const { data: assignments, error: assignErr } = await supabase
+    // Source A: Direct assignments from task_assignments table where designer_id = currentUserId
+    const { data: directAssignments, error: directAssignErr } = await supabase
       .from('task_assignments')
-      .select('assignment_id, assigned_at, designer_id, task_id, project_tasks(*, projects(*))')
+      .select('task_id, assignment_id, assigned_at, designer_id')
       .eq('designer_id', currentUserId.value)
-      .order('assigned_at', { ascending: false })
 
-    if (assignErr) {
-      console.warn('task_assignments query warning:', assignErr)
+    if (directAssignErr) {
+      console.warn('task_assignments direct query warning:', directAssignErr)
     }
 
-    // Process assignments from Tier 1
-    ;(assignments || []).forEach(a => {
-      const pt = a.project_tasks
-      if (!pt || !pt.task_id) return
+    const assignedTaskIds = []
+    ;(directAssignments || []).forEach(a => {
+      if (a.task_id) {
+        assignedTaskIds.push(a.task_id)
+        assignmentMetaMap.set(a.task_id, a)
+      }
+    })
+
+    // Source B: Direct query on project_tasks with inner join on task_assignments (matching DesignerProjectView pattern)
+    try {
+      const { data: innerJoinedTasks, error: innerErr } = await supabase
+        .from('project_tasks')
+        .select('task_id, task_assignments!inner(designer_id, assignment_id, assigned_at)')
+        .eq('task_assignments.designer_id', currentUserId.value)
+
+      if (!innerErr && innerJoinedTasks) {
+        innerJoinedTasks.forEach(t => {
+          if (t.task_id) {
+            assignedTaskIds.push(t.task_id)
+            if (!assignmentMetaMap.has(t.task_id) && t.task_assignments) {
+              const meta = Array.isArray(t.task_assignments) ? t.task_assignments[0] : t.task_assignments
+              if (meta) assignmentMetaMap.set(t.task_id, meta)
+            }
+          }
+        })
+      }
+    } catch (e) {
+      console.warn('innerJoinedTasks notice:', e)
+    }
+
+    // Source C: Also include tasks from projects assigned to this designer by name or designer_id
+    const possibleNames = [
+      userData?.name,
+      authStore.user?.user_metadata?.name,
+      authStore.user?.email?.split('@')[0],
+      authStore.user?.email
+    ].filter(Boolean)
+
+    let allProjectsList = []
+    try {
+      const { data: allProjects } = await supabase
+        .from('projects')
+        .select('*')
+      allProjectsList = allProjects || []
+    } catch (e) {
+      console.warn('allProjects fetch notice:', e)
+    }
+
+    const matchingProjects = allProjectsList.filter(p => {
+      if (!p.designer_name && !p.designer_id) return false
+      if (p.designer_id === currentUserId.value) return true
+      if (p.designer_name) {
+        const pDes = p.designer_name.trim().toLowerCase()
+        return possibleNames.some(name => {
+          const n = name.trim().toLowerCase()
+          return pDes === n || pDes.includes(n) || n.includes(pDes)
+        })
+      }
+      return false
+    })
+
+    let projectLevelTaskIds = []
+    if (matchingProjects.length > 0) {
+      const nameProjIds = matchingProjects.map(p => p.project_id)
+      const { data: projTasks } = await supabase
+        .from('project_tasks')
+        .select('task_id')
+        .in('project_id', nameProjIds)
+
+      projectLevelTaskIds = (projTasks || []).map(t => t.task_id)
+    }
+
+    // Combine all unique task IDs assigned to designer
+    const allTaskIds = Array.from(new Set([...assignedTaskIds, ...projectLevelTaskIds]))
+
+    // Fetch full task data for all assigned task IDs without fragile PostgREST joins
+    let rawTasks = []
+    if (allTaskIds.length > 0) {
+      const { data: tasksData, error: tasksErr } = await supabase
+        .from('project_tasks')
+        .select('*')
+        .in('task_id', allTaskIds)
+        .order('created_at', { ascending: false })
+
+      if (tasksErr) {
+        console.error('Failed to load assigned project_tasks:', tasksErr)
+      } else {
+        rawTasks = tasksData || []
+      }
+    }
+
+    // Collect project IDs from these tasks
+    const taskProjectIds = Array.from(new Set(rawTasks.map(t => t.project_id).filter(Boolean)))
+    const projectsMap = new Map()
+    allProjectsList.forEach(p => projectsMap.set(p.project_id, p))
+
+    // If any project wasn't in allProjectsList, fetch explicitly
+    const missingProjIds = taskProjectIds.filter(id => !projectsMap.has(id))
+    if (missingProjIds.length > 0) {
+      const { data: moreProjs } = await supabase
+        .from('projects')
+        .select('*')
+        .in('project_id', missingProjIds)
+
+      ;(moreProjs || []).forEach(p => projectsMap.set(p.project_id, p))
+    }
+
+    // Fetch Creative Lead user names for all projects
+    const creativeLeadIds = Array.from(new Set(
+      Array.from(projectsMap.values()).map(p => p.creative_lead_id).filter(Boolean)
+    ))
+    const leadUsersMap = new Map()
+    if (creativeLeadIds.length > 0) {
+      const { data: leadUsers } = await supabase
+        .from('users')
+        .select('user_id, name')
+        .in('user_id', creativeLeadIds)
+
+      ;(leadUsers || []).forEach(u => leadUsersMap.set(u.user_id, u.name))
+    }
+
+    // Construct taskList
+    rawTasks.forEach(pt => {
+      if (loadedTaskIds.has(pt.task_id)) return
       loadedTaskIds.add(pt.task_id)
 
-      const proj = pt.projects || {}
-      const startDate = pt.start_date || a.assigned_at || pt.created_at
+      const proj = projectsMap.get(pt.project_id) || {}
+      const assignMeta = assignmentMetaMap.get(pt.task_id) || {}
+      const startDate = pt.start_date || assignMeta.assigned_at || pt.created_at
       const deadline = pt.due_date || proj.end_date || null
-      const leadName = proj.manager_lead_name || 'Creative Lead'
+      const leadName = proj.manager_lead_name || leadUsersMap.get(proj.creative_lead_id) || 'Creative Lead'
 
       const taskObj = {
-        assignment_id: a.assignment_id || `assign-${pt.task_id}`,
+        assignment_id: assignMeta.assignment_id || `assign-${pt.task_id}`,
         task_id: pt.task_id,
         task_name: pt.task_name || 'Task Deliverable',
         description: pt.description || '',
@@ -209,122 +388,12 @@ async function loadDesignerDashboard() {
         project_name: proj.project_name || 'Project',
         client_name: proj.client_name || '',
         lead_name: leadName,
-        created_at: pt.created_at || a.assigned_at,
-        assigned_at: a.assigned_at || pt.created_at,
+        created_at: pt.created_at || assignMeta.assigned_at,
+        assigned_at: assignMeta.assigned_at || pt.created_at,
       }
       taskObj.timeline = getTaskTimelineInfo(taskObj)
       taskList.push(taskObj)
     })
-
-    // Tier 2: If Tier 1 failed to populate tasks (e.g. embed didn't resolve), fetch task_ids separately
-    if (taskList.length === 0) {
-      const { data: rawAssigns } = await supabase
-        .from('task_assignments')
-        .select('task_id, assignment_id, assigned_at')
-        .eq('designer_id', currentUserId.value)
-
-      const rawTaskIds = (rawAssigns || []).map(r => r.task_id).filter(Boolean)
-      if (rawTaskIds.length > 0) {
-        const { data: separateTasks } = await supabase
-          .from('project_tasks')
-          .select('*, projects(*)')
-          .in('task_id', rawTaskIds)
-
-        ;(separateTasks || []).forEach(pt => {
-          if (loadedTaskIds.has(pt.task_id)) return
-          loadedTaskIds.add(pt.task_id)
-
-          const assignMeta = (rawAssigns || []).find(r => r.task_id === pt.task_id) || {}
-          const proj = pt.projects || {}
-          const startDate = pt.start_date || assignMeta.assigned_at || pt.created_at
-          const deadline = pt.due_date || proj.end_date || null
-          const leadName = proj.manager_lead_name || 'Creative Lead'
-
-          const taskObj = {
-            assignment_id: assignMeta.assignment_id || `assign-${pt.task_id}`,
-            task_id: pt.task_id,
-            task_name: pt.task_name || 'Task Deliverable',
-            description: pt.description || '',
-            status: pt.status || 'Pending',
-            priority: pt.priority || 'Medium',
-            start_date: startDate,
-            deadline: deadline,
-            project_id: pt.project_id,
-            project_name: proj.project_name || 'Project',
-            client_name: proj.client_name || '',
-            lead_name: leadName,
-            created_at: pt.created_at || assignMeta.assigned_at,
-            assigned_at: assignMeta.assigned_at || pt.created_at,
-          }
-          taskObj.timeline = getTaskTimelineInfo(taskObj)
-          taskList.push(taskObj)
-        })
-      }
-    }
-
-    // Tier 3: Also include tasks from projects assigned to this designer by name
-    const possibleNames = [
-      userData?.name,
-      authStore.user?.user_metadata?.name,
-      authStore.user?.email?.split('@')[0],
-      authStore.user?.email
-    ].filter(Boolean)
-
-    if (possibleNames.length > 0) {
-      const { data: allProjects } = await supabase
-        .from('projects')
-        .select('*')
-
-      const matchingProjects = (allProjects || []).filter(p => {
-        if (!p.designer_name) return false
-        const pDes = p.designer_name.trim().toLowerCase()
-        return possibleNames.some(name => {
-          const n = name.trim().toLowerCase()
-          return pDes === n || pDes.includes(n) || n.includes(pDes)
-        })
-      })
-
-      if (matchingProjects.length > 0) {
-        const nameProjIds = matchingProjects.map(p => p.project_id)
-        const { data: projTasks } = await supabase
-          .from('project_tasks')
-          .select('*')
-          .in('project_id', nameProjIds)
-          .order('created_at', { ascending: false })
-
-        ;(projTasks || []).forEach(pt => {
-          if (loadedTaskIds.has(pt.task_id)) return
-          loadedTaskIds.add(pt.task_id)
-
-          const proj = matchingProjects.find(p => p.project_id === pt.project_id) || {}
-          const startDate = pt.start_date || pt.created_at
-          const deadline = pt.due_date || proj.end_date || null
-          const leadName = proj.manager_lead_name || 'Creative Lead'
-
-          const taskObj = {
-            assignment_id: `proj-${pt.task_id}`,
-            task_id: pt.task_id,
-            task_name: pt.task_name || 'Task Deliverable',
-            description: pt.description || '',
-            status: pt.status || 'Pending',
-            priority: pt.priority || 'Medium',
-            start_date: startDate,
-            deadline: deadline,
-            project_id: pt.project_id,
-            project_name: proj.project_name || 'Project',
-            client_name: proj.client_name || '',
-            lead_name: leadName,
-            created_at: pt.created_at,
-            assigned_at: pt.created_at,
-          }
-          taskObj.timeline = getTaskTimelineInfo(taskObj)
-          taskList.push(taskObj)
-        })
-      }
-    }
-
-    tasks.value = taskList
-    autoSyncTasksToPersonalNotes(taskList)
 
     // 3. Fetch assets uploaded by this designer
     const { data: assetsData } = await supabase
@@ -335,47 +404,34 @@ async function loadDesignerDashboard() {
 
     assets.value = (assetsData || []).map(a => ({
       ...a,
-      project_name: a.projects?.project_name || 'Project',
+      project_name: a.projects?.project_name || projectsMap.get(a.project_id)?.project_name || 'Project',
     }))
 
-    // 4. Fetch all projects handled by this designer (via task assignments, uploaded assets, or designer_name)
-    const { data: assignedTasks } = await supabase
-      .from('task_assignments')
-      .select('project_tasks(project_id)')
-      .eq('designer_id', currentUserId.value)
-
-    const { data: uploadedAssets } = await supabase
-      .from('assets')
-      .select('project_id')
-      .eq('uploaded_by', currentUserId.value)
-
+    // 4. Fetch all projects handled by this designer (via tasks, assets, or project assignment)
     const idSet = new Set()
-    ;(assignedTasks || []).forEach(a => {
-      if (a.project_tasks?.project_id) idSet.add(a.project_tasks.project_id)
-    })
-    ;(uploadedAssets || []).forEach(a => {
+    taskProjectIds.forEach(id => idSet.add(id))
+    ;(assets.value || []).forEach(a => {
       if (a.project_id) idSet.add(a.project_id)
     })
+    matchingProjects.forEach(p => idSet.add(p.project_id))
 
-    if (currentName) {
-      const { data: nameAssigned } = await supabase
-        .from('projects')
-        .select('project_id')
-        .ilike('designer_name', `%${currentName.trim()}%`)
-      ;(nameAssigned || []).forEach(p => {
-        if (p.project_id) idSet.add(p.project_id)
+    // Also check task_assignments with foreign key
+    try {
+      const { data: taProjects } = await supabase
+        .from('task_assignments')
+        .select('project_tasks!task_assignments_task_id_fkey(project_id)')
+        .eq('designer_id', currentUserId.value)
+
+      ;(taProjects || []).forEach(a => {
+        if (a.project_tasks?.project_id) idSet.add(a.project_tasks.project_id)
       })
+    } catch (e) {
+      console.warn('taProjects notice:', e)
     }
 
     const allProjectIds = Array.from(idSet)
     if (allProjectIds.length > 0) {
-      const { data: pData } = await supabase
-        .from('projects')
-        .select('*')
-        .in('project_id', allProjectIds)
-        .order('created_at', { ascending: false })
-
-      projects.value = pData || []
+      projects.value = allProjectIds.map(id => projectsMap.get(id)).filter(Boolean)
     } else {
       projects.value = []
     }
@@ -403,6 +459,51 @@ async function loadDesignerDashboard() {
         project_id: c.project_id || c.assets?.project_id,
       }))
     }
+
+    // 6. Correlate tasks with assets and normalize statuses
+    // Never show 'Completed' - workflow: Pending -> In Progress -> Submitted -> Revise -> Approved
+    const normalizedTaskList = taskList.map(task => {
+      // Find asset that matches this task specifically by name
+      const matchingAsset = (assets.value || []).find(a => 
+        a.project_id === task.project_id && (
+          (a.asset_name && task.task_name && a.asset_name.toLowerCase().trim() === task.task_name.toLowerCase().trim()) ||
+          (a.asset_name && task.task_name && a.asset_name.toLowerCase().includes(task.task_name.toLowerCase())) ||
+          (a.asset_name && task.task_name && task.task_name.toLowerCase().includes(a.asset_name.toLowerCase()))
+        )
+      )
+
+      let resolvedStatus = normalizeTaskStatus(task.status)
+
+      if (matchingAsset) {
+        if (matchingAsset.status === 'Approved') {
+          resolvedStatus = 'Approved'
+        } else if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(matchingAsset.status)) {
+          resolvedStatus = 'Revise'
+        } else if (matchingAsset.status === 'Pending') {
+          if (resolvedStatus !== 'Revise') {
+            resolvedStatus = 'Submitted'
+          }
+        }
+      }
+
+      let revisionComment = ''
+      if (matchingAsset) {
+        const commentObj = (recentComments.value || []).find(c => c.asset_id === matchingAsset.asset_id)
+        if (commentObj) revisionComment = commentObj.comment_text
+      }
+
+      const updatedTask = {
+        ...task,
+        status: resolvedStatus,
+        matchingAsset: matchingAsset || null,
+        revisionComment: revisionComment
+      }
+      updatedTask.timeline = getTaskTimelineInfo(updatedTask)
+      return updatedTask
+    })
+
+    tasks.value = normalizedTaskList
+    autoSyncTasksToPersonalNotes(normalizedTaskList)
   } catch (err) {
     console.error('loadDesignerDashboard error:', err)
   } finally {
@@ -425,20 +526,21 @@ const filteredAssignedTasks = computed(() => {
     timeline: getTaskTimelineInfo(t)
   }))
 
-  if (taskStatusFilter.value === 'Progressing' || taskStatusFilter.value === 'In Progress') {
+  const filter = taskStatusFilter.value
+  if (filter === 'In Progress' || filter === 'Progressing') {
     list = list.filter(t => t.status === 'In Progress' || t.status === 'Progressing')
-  } else if (taskStatusFilter.value === 'Pending') {
+  } else if (filter === 'Pending') {
     list = list.filter(t => t.status === 'Pending' || t.status === 'Planning')
-  } else if (taskStatusFilter.value === 'Approval') {
-    list = list.filter(t => ['Approved', 'Approval', 'Review Required', 'Under Review'].includes(t.status))
-  } else if (taskStatusFilter.value === 'Feedback') {
-    list = list.filter(t => ['Revision', 'Revision Requested', 'Feedback'].includes(t.status))
-  } else if (taskStatusFilter.value === 'Complete' || taskStatusFilter.value === 'Completed') {
-    list = list.filter(t => t.status === 'Completed' || t.status === 'Complete' || t.status === 'Approved')
-  } else if (taskStatusFilter.value === 'Active') {
-    list = list.filter(t => t.status !== 'Completed' && t.status !== 'Complete')
-  } else if (taskStatusFilter.value === 'Urgent') {
-    list = list.filter(t => t.status !== 'Completed' && (t.timeline.isOverdue || (t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3)))
+  } else if (filter === 'Submitted') {
+    list = list.filter(t => t.status === 'Submitted')
+  } else if (filter === 'Revise' || filter === 'Feedback') {
+    list = list.filter(t => ['Revise', 'Revision', 'Revision Requested', 'Feedback', 'Needs Revision'].includes(t.status))
+  } else if (filter === 'Approved' || filter === 'Approval' || filter === 'Complete' || filter === 'Completed') {
+    list = list.filter(t => ['Approved', 'Approval', 'Completed', 'Complete'].includes(t.status))
+  } else if (filter === 'Active') {
+    list = list.filter(t => t.status !== 'Approved' && t.status !== 'Completed')
+  } else if (filter === 'Urgent') {
+    list = list.filter(t => t.status !== 'Approved' && t.status !== 'Completed' && (t.timeline.isOverdue || (t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3)))
   }
 
   if (taskSearchQuery.value.trim()) {
@@ -459,11 +561,13 @@ const taskFilterCounts = computed(() => {
   const all = tasks.value.map(t => ({ ...t, timeline: getTaskTimelineInfo(t) }))
   return {
     all: all.length,
-    active: all.filter(t => t.status !== 'Completed').length,
-    urgent: all.filter(t => t.status !== 'Completed' && (t.timeline.isOverdue || (t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3))).length,
-    inProgress: all.filter(t => t.status === 'In Progress').length,
     pending: all.filter(t => t.status === 'Pending' || t.status === 'Planning').length,
-    completed: all.filter(t => t.status === 'Completed').length
+    inProgress: all.filter(t => t.status === 'In Progress' || t.status === 'Progressing').length,
+    submitted: all.filter(t => t.status === 'Submitted').length,
+    revise: all.filter(t => ['Revise', 'Revision', 'Revision Requested', 'Feedback', 'Needs Revision'].includes(t.status)).length,
+    approved: all.filter(t => ['Approved', 'Approval', 'Completed', 'Complete'].includes(t.status)).length,
+    active: all.filter(t => t.status !== 'Approved' && t.status !== 'Completed').length,
+    urgent: all.filter(t => t.status !== 'Approved' && t.status !== 'Completed' && (t.timeline.isOverdue || (t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3))).length,
   }
 })
 
@@ -471,18 +575,20 @@ const taskFilterCounts = computed(() => {
 const timelineScheduleGroups = computed(() => {
   const list = filteredAssignedTasks.value
 
-  const overdue = list.filter(t => t.status !== 'Completed' && t.timeline.isOverdue)
-  const dueSoon = list.filter(t => t.status !== 'Completed' && !t.timeline.isOverdue && t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3)
-  const inProgress = list.filter(t => t.status === 'In Progress' && (t.timeline.daysLeft === null || t.timeline.daysLeft > 3))
+  const revise = list.filter(t => ['Revise', 'Revision', 'Revision Requested'].includes(t.status))
+  const overdue = list.filter(t => t.status !== 'Approved' && t.status !== 'Completed' && t.timeline.isOverdue)
+  const dueSoon = list.filter(t => t.status !== 'Approved' && t.status !== 'Completed' && !t.timeline.isOverdue && t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3)
+  const inProgressAndSubmitted = list.filter(t => (t.status === 'In Progress' || t.status === 'Submitted') && (t.timeline.daysLeft === null || t.timeline.daysLeft > 3))
   const upcoming = list.filter(t => (t.status === 'Pending' || t.status === 'Planning') && (t.timeline.daysLeft === null || t.timeline.daysLeft > 3))
-  const completed = list.filter(t => t.status === 'Completed')
+  const approved = list.filter(t => t.status === 'Approved' || t.status === 'Completed')
 
   return [
+    { title: 'Action Required / Revisions', icon: '🔄', badge: 'Update Needed', class: 'grp-revise', items: revise, show: revise.length > 0 },
     { title: 'Overdue Deliverables', icon: '⚠️', badge: 'Action Required', class: 'grp-overdue', items: overdue, show: overdue.length > 0 },
     { title: 'Due Soon (Next 3 Days)', icon: '⏱️', badge: 'High Priority', class: 'grp-duesoon', items: dueSoon, show: dueSoon.length > 0 },
-    { title: 'Active In Progress', icon: '⚡', badge: 'In Production', class: 'grp-inprogress', items: inProgress, show: inProgress.length > 0 },
+    { title: 'Active In Progress & Submitted', icon: '⚡', badge: 'In Production', class: 'grp-inprogress', items: inProgressAndSubmitted, show: inProgressAndSubmitted.length > 0 },
     { title: 'Pending Queue / Backlog', icon: '⏳', badge: 'Upcoming', class: 'grp-pending', items: upcoming, show: upcoming.length > 0 },
-    { title: 'Completed Deliverables Archive', icon: '✅', badge: 'Done', class: 'grp-completed', items: completed, show: completed.length > 0 }
+    { title: 'Approved Deliverables Archive', icon: '✅', badge: 'Approved', class: 'grp-completed', items: approved, show: approved.length > 0 }
   ].filter(g => g.show)
 })
 
@@ -496,7 +602,19 @@ async function changeTaskStatus(task, newStatus) {
       .update({ status: newStatus })
       .eq('task_id', task.task_id)
 
-    if (error) throw error
+    if (error) {
+      console.warn('Direct task status update warning:', error)
+      if (error.message && error.message.includes('check constraint')) {
+        // Fallback for older DB schema constraint
+        const fallback = (newStatus === 'Approved' || newStatus === 'Submitted') ? 'Completed' : 'In Progress'
+        await supabase
+          .from('project_tasks')
+          .update({ status: fallback })
+          .eq('task_id', task.task_id)
+      } else {
+        throw error
+      }
+    }
     task.status = newStatus
     task.timeline = getTaskTimelineInfo(task)
   } catch (err) {
@@ -508,25 +626,88 @@ async function changeTaskStatus(task, newStatus) {
 }
 
 // Quick Deliverable Upload modal actions
-function openTaskUploadModal(task) {
+async function loadExistingAssetForTask(task) {
+  existingAssetForUpload.value = null
+  existingVersionsForUpload.value = []
+  if (!task) return
+
+  loadingExistingAsset.value = true
+  try {
+    const taskNameClean = String(task.task_name || '').trim().toLowerCase()
+
+    // 1. Check local designer assets for this project matching the task/banner name
+    let matched = (assets.value || []).find(a => {
+      if (a.project_id !== task.project_id) return false
+      const aName = String(a.asset_name || '').trim().toLowerCase()
+      return aName === taskNameClean || aName.includes(taskNameClean) || taskNameClean.includes(aName)
+    })
+
+    // 2. Query supabase if not found locally
+    if (!matched && task.project_id) {
+      let query = supabase
+        .from('assets')
+        .select('*')
+        .eq('project_id', task.project_id)
+
+      if (currentUserId.value) {
+        query = query.eq('uploaded_by', currentUserId.value)
+      }
+
+      const { data: dbAssets, error } = await query.order('created_at', { ascending: false })
+
+      if (!error && dbAssets && dbAssets.length > 0) {
+        matched = dbAssets.find(a => {
+          const aName = String(a.asset_name || '').trim().toLowerCase()
+          return aName === taskNameClean || aName.includes(taskNameClean) || taskNameClean.includes(aName)
+        })
+      }
+    }
+
+    if (matched) {
+      existingAssetForUpload.value = matched
+
+      // 3. Fetch all archived versions for this asset
+      const { data: vers, error: versErr } = await supabase
+        .from('asset_versions')
+        .select('*')
+        .eq('asset_id', matched.asset_id)
+        .order('version_number', { ascending: false })
+
+      if (!versErr && vers) {
+        existingVersionsForUpload.value = vers
+      }
+    }
+  } catch (err) {
+    console.warn('loadExistingAssetForTask error:', err)
+  } finally {
+    loadingExistingAsset.value = false
+  }
+}
+
+async function openTaskUploadModal(task) {
   selectedTaskForUpload.value = task || null
   taskUploadName.value = task ? task.task_name : ''
   taskUploadFile.value = null
   taskAutoMoveStatus.value = true
+  showVersionHistoryInModal.value = false
   showTaskUploadModal.value = true
+  await loadExistingAssetForTask(task)
 }
 
-function onSelectDashboardTask(taskId) {
+async function onSelectDashboardTask(taskId) {
   if (taskId && taskId !== '__custom__') {
     const t = (tasks.value || []).find(x => x.task_id === taskId || x.assignment_id === taskId)
     if (t) {
       selectedTaskForUpload.value = t
       taskUploadName.value = t.task_name
+      await loadExistingAssetForTask(t)
       return
     }
   }
   if (taskId === '__custom__') {
     taskUploadName.value = ''
+    existingAssetForUpload.value = null
+    existingVersionsForUpload.value = []
   }
 }
 
@@ -558,41 +739,127 @@ async function submitTaskDeliverable() {
     const { data: urlData } = supabase.storage.from('assets').getPublicUrl(storagePath)
     const publicUrl = urlData?.publicUrl || storagePath
 
-    const { data: insertedAsset, error: insertError } = await supabase
-      .from('assets')
-      .insert({
-        asset_name: taskUploadName.value || task.task_name,
-        project_id: task.project_id,
-        file_name: file.name,
-        file_path: publicUrl,
-        file_size: file.size,
-        file_type: file.type,
-        uploaded_by: currentUserId.value,
-        status: 'Pending',
-        current_version: 1,
-      })
-      .select()
-      .single()
+    let finalAsset = null
+    const existingAsset = existingAssetForUpload.value || (assets.value || []).find(a => 
+      a.project_id === task.project_id && (
+        (a.asset_name && task.task_name && a.asset_name.toLowerCase().trim() === task.task_name.toLowerCase().trim()) ||
+        (a.asset_name && task.task_name && a.asset_name.toLowerCase().includes(task.task_name.toLowerCase()))
+      )
+    )
 
-    if (insertError) throw insertError
+    if (existingAsset) {
+      // It's a new version of the deliverable (v2, v3, etc.) - DO NOT REPLACE, PRESERVE AS NEW VERSION
+      const curVersion = existingAsset.current_version || 1
+      const nextVersion = curVersion + 1
 
-    // Dispatch Telegram notification directly to Creative Lead & Broadcast
+      // 1. Archive the previous asset data in asset_versions table if not already archived
+      const { data: verCheck } = await supabase
+        .from('asset_versions')
+        .select('version_id')
+        .eq('asset_id', existingAsset.asset_id)
+        .eq('version_number', curVersion)
+
+      if (!verCheck || verCheck.length === 0) {
+        await supabase
+          .from('asset_versions')
+          .insert({
+            asset_id: existingAsset.asset_id,
+            version_number: curVersion,
+            uploaded_by: existingAsset.uploaded_by || currentUserId.value,
+            file_name: existingAsset.file_name,
+            file_path: existingAsset.file_path,
+            file_type: existingAsset.file_type || 'application/octet-stream',
+            file_size: existingAsset.file_size || 0,
+          })
+      }
+
+      // 2. Update the main assets row with the new version number and file metadata
+      const { data: updatedAsset, error: updateAssetError } = await supabase
+        .from('assets')
+        .update({
+          file_name: file.name,
+          file_path: publicUrl,
+          file_size: file.size,
+          file_type: file.type || 'application/octet-stream',
+          current_version: nextVersion,
+          status: 'Pending',
+          updated_at: new Date().toISOString()
+        })
+        .eq('asset_id', existingAsset.asset_id)
+        .select()
+        .single()
+
+      if (updateAssetError) throw updateAssetError
+      finalAsset = updatedAsset
+
+      // 3. Insert the newly uploaded file as nextVersion in asset_versions table
+      await supabase
+        .from('asset_versions')
+        .insert({
+          asset_id: existingAsset.asset_id,
+          version_number: nextVersion,
+          uploaded_by: currentUserId.value,
+          file_name: file.name,
+          file_path: publicUrl,
+          file_type: file.type || 'application/octet-stream',
+          file_size: file.size,
+        })
+
+    } else {
+      // First time upload: insert new asset at v1
+      const { data: newAsset, error: insertError } = await supabase
+        .from('assets')
+        .insert({
+          asset_name: taskUploadName.value || task.task_name,
+          project_id: task.project_id,
+          file_name: file.name,
+          file_path: publicUrl,
+          file_size: file.size,
+          file_type: file.type || 'application/octet-stream',
+          uploaded_by: currentUserId.value,
+          status: 'Pending',
+          current_version: 1,
+        })
+        .select()
+        .single()
+
+      if (insertError) throw insertError
+      finalAsset = newAsset
+
+      // Also record v1 in asset_versions table
+      await supabase
+        .from('asset_versions')
+        .insert({
+          asset_id: newAsset.asset_id,
+          version_number: 1,
+          uploaded_by: currentUserId.value,
+          file_name: file.name,
+          file_path: publicUrl,
+          file_type: file.type || 'application/octet-stream',
+          file_size: file.size,
+        })
+    }
+
+    // 4. Dispatch Telegram notification
     notifyTelegramAssetUploaded({
-      assetId: insertedAsset?.asset_id,
+      assetId: finalAsset?.asset_id,
       assetName: taskUploadName.value || task.task_name,
       projectId: task.project_id,
       uploaderId: currentUserId.value,
       uploaderName: userProfile.value?.name || authStore.userName || authStore.user?.email,
-      version: 1,
+      version: finalAsset?.current_version || 1,
     }).catch(e => console.warn('Telegram notification error:', e))
 
-    if (taskAutoMoveStatus.value && task.status !== 'Completed') {
-      await changeTaskStatus(task, 'In Progress')
+    // 5. Always move task status to 'Submitted' after deliverable upload
+    if (taskAutoMoveStatus.value) {
+      await changeTaskStatus(task, 'Submitted')
     }
 
     showTaskUploadModal.value = false
     selectedTaskForUpload.value = null
     taskUploadFile.value = null
+    existingAssetForUpload.value = null
+    existingVersionsForUpload.value = []
     await loadDesignerDashboard()
   } catch (err) {
     console.error('Submit task deliverable error:', err)
@@ -603,7 +870,7 @@ async function submitTaskDeliverable() {
 }
 
 // Computed Metrics
-const activeTasksCount = computed(() => tasks.value.filter(t => t.status !== 'Completed').length)
+const activeTasksCount = computed(() => tasks.value.filter(t => t.status !== 'Approved' && t.status !== 'Completed').length)
 const pendingReviewCount = computed(() => assets.value.filter(a => a.status === 'Pending' || a.status === 'Review Required' || a.status === 'In Progress').length)
 const revisionCount = computed(() => assets.value.filter(a => a.status === 'Revision' || a.status === 'Revision Requested').length)
 const approvedCount = computed(() => assets.value.filter(a => a.status === 'Approved').length)
@@ -711,7 +978,7 @@ async function autoSyncTasksToPersonalNotes(loadedTasks) {
     )
 
     loadedTasks.forEach(task => {
-      if (task.status === 'Completed') return
+      if (task.status === 'Completed' || task.status === 'Approved' || task.status === 'Submitted') return
       const titleKey = (task.task_name || '').trim().toLowerCase()
       if (titleKey && !existingTitles.has(titleKey)) {
         const cleanDueDate = task.deadline ? String(task.deadline).split('T')[0] : ''
@@ -938,13 +1205,19 @@ onBeforeUnmount(() => {
               <div class="task-toolbar-row">
                 <div class="task-filter-pills">
                   <button
-                    v-for="filter in ['All', 'Pending', 'Progressing', 'Approval', 'Feedback', 'Complete']"
+                    v-for="filter in ['All', 'Pending', 'In Progress', 'Submitted', 'Revise', 'Approved']"
                     :key="filter"
                     class="task-pill-btn"
                     :class="{ active: taskStatusFilter === filter }"
                     @click="taskStatusFilter = filter"
                   >
                     <span>{{ filter }}</span>
+                    <span v-if="filter === 'All' && taskFilterCounts.all > 0" class="pill-badge">{{ taskFilterCounts.all }}</span>
+                    <span v-else-if="filter === 'Pending' && taskFilterCounts.pending > 0" class="pill-badge">{{ taskFilterCounts.pending }}</span>
+                    <span v-else-if="filter === 'In Progress' && taskFilterCounts.inProgress > 0" class="pill-badge">{{ taskFilterCounts.inProgress }}</span>
+                    <span v-else-if="filter === 'Submitted' && taskFilterCounts.submitted > 0" class="pill-badge submitted-badge">{{ taskFilterCounts.submitted }}</span>
+                    <span v-else-if="filter === 'Revise' && taskFilterCounts.revise > 0" class="pill-badge revise-badge">{{ taskFilterCounts.revise }}</span>
+                    <span v-else-if="filter === 'Approved' && taskFilterCounts.approved > 0" class="pill-badge approved-badge">{{ taskFilterCounts.approved }}</span>
                   </button>
                 </div>
 
@@ -976,8 +1249,10 @@ onBeforeUnmount(() => {
                   :key="task.assignment_id"
                   class="task-queue-card"
                   :class="{
-                    'task-card-overdue': task.timeline.isOverdue && task.status !== 'Completed',
-                    'task-card-completed': task.status === 'Completed'
+                    'task-card-overdue': task.timeline.isOverdue && task.status !== 'Approved',
+                    'task-card-approved': task.status === 'Approved',
+                    'task-card-submitted': task.status === 'Submitted',
+                    'task-card-revise': task.status === 'Revise'
                   }"
                 >
                   <div class="task-card-body">
@@ -1005,6 +1280,16 @@ onBeforeUnmount(() => {
                       <h4 class="task-title-text">{{ task.task_name }}</h4>
                     </div>
 
+                    <!-- Revision notice box if task needs revision -->
+                    <div v-if="task.status === 'Revise'" class="task-revise-notice-box">
+                      <span class="revise-notice-icon">⚠️</span>
+                      <div class="revise-notice-content">
+                        <div class="revise-notice-title">Revision Requested — Update Deliverable Needed</div>
+                        <div v-if="task.revisionComment" class="revise-comment-text">"{{ task.revisionComment }}"</div>
+                        <div v-else class="revise-comment-hint">Creative Lead requested changes. Please update and re-upload deliverable.</div>
+                      </div>
+                    </div>
+
                     <div v-if="task.description" class="task-brief-box">
                       <span class="brief-icon">💬</span>
                       <p class="brief-text">{{ task.description }}</p>
@@ -1014,12 +1299,12 @@ onBeforeUnmount(() => {
                     <div class="task-timeline-visual-row">
                       <div class="timeline-bar-labels">
                         <span class="t-label">Start: <strong>{{ task.timeline.startFormatted }}</strong></span>
-                        <span class="t-label" :class="{ 'overdue-text': task.timeline.isOverdue && task.status !== 'Completed' }">Deadline: <strong>{{ task.timeline.endFormatted }}</strong></span>
+                        <span class="t-label" :class="{ 'overdue-text': task.timeline.isOverdue && task.status !== 'Approved' }">Deadline: <strong>{{ task.timeline.endFormatted }}</strong></span>
                       </div>
                       <div class="timeline-progress-track">
                         <div
                           class="timeline-progress-fill"
-                          :class="[task.status.toLowerCase().replace(/\s+/g, '-'), { overdue: task.timeline.isOverdue }]"
+                          :class="[task.status.toLowerCase().replace(/\s+/g, '-'), { overdue: task.timeline.isOverdue && task.status !== 'Approved' }]"
                           :style="{ width: `${task.timeline.percent}%` }"
                         >
                           <span class="progress-glow-tip"></span>
@@ -1031,7 +1316,14 @@ onBeforeUnmount(() => {
                     <div class="task-footer-row" @click.stop>
                       <div class="task-footer-left">
                         <div class="task-status-selector-wrap">
+                          <span v-if="task.status === 'Approved'" class="task-status-dropdown approved readonly-status">
+                            ✅ Approved
+                          </span>
+                          <span v-else-if="task.status === 'Revise'" class="task-status-dropdown revise readonly-status">
+                            🔄 Revise
+                          </span>
                           <select
+                            v-else
                             :value="task.status"
                             :disabled="updatingTaskId === task.task_id"
                             @change="changeTaskStatus(task, $event.target.value)"
@@ -1040,22 +1332,40 @@ onBeforeUnmount(() => {
                           >
                             <option value="Pending">⏳ Pending</option>
                             <option value="In Progress">⚡ In Progress</option>
-                            <option value="Completed">✅ Completed</option>
+                            <option value="Submitted">📤 Submitted</option>
                           </select>
                           <span v-if="updatingTaskId === task.task_id" class="updating-spinner"></span>
                         </div>
 
-                        <span class="task-priority-badge" :class="task.priority.toLowerCase()">
+                        <span
+                          v-if="task.priority && task.priority.toLowerCase() !== 'medium'"
+                          class="task-priority-badge"
+                          :class="task.priority.toLowerCase()"
+                        >
                           {{ task.priority === 'Urgent' ? '🔥 Urgent' : task.priority }} Priority
                         </span>
                       </div>
 
                       <div class="task-footer-actions">
-                        <button class="btn-task-upload-action" @click.stop="openTaskUploadModal(task)">
-                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                        <button
+                          class="btn-task-upload-action"
+                          :class="{
+                            'action-revise': task.status === 'Revise',
+                            'action-submitted': task.status === 'Submitted',
+                            'action-approved': task.status === 'Approved'
+                          }"
+                          @click.stop="openTaskUploadModal(task)"
+                        >
+                          <svg v-if="task.status === 'Revise'" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+                          </svg>
+                          <svg v-else-if="task.status === 'Approved'" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <polyline points="20 6 9 17 4 12"/>
+                          </svg>
+                          <svg v-else viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
                             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
                           </svg>
-                          <span>Submit Deliverable</span>
+                          <span>{{ task.status === 'Revise' ? 'Update Deliverable' : (task.status === 'Submitted' ? 'Update Deliverable' : (task.status === 'Approved' ? '✓ Approved' : 'Submit Deliverable')) }}</span>
                         </button>
                       </div>
                     </div>
@@ -1090,14 +1400,44 @@ onBeforeUnmount(() => {
                         </div>
                         <div class="schedule-dates-bar">
                           <span>📅 {{ task.timeline.startFormatted }} ➔ {{ task.timeline.endFormatted }}</span>
-                          <span class="schedule-priority-pill" :class="task.priority.toLowerCase()">{{ task.priority }}</span>
+                          <span
+                            v-if="task.priority && task.priority.toLowerCase() !== 'medium'"
+                            class="schedule-priority-pill"
+                            :class="task.priority.toLowerCase()"
+                          >
+                            {{ task.priority }}
+                          </span>
                         </div>
                         <div class="schedule-actions-row">
-                          <select :value="task.status" @change="changeTaskStatus(task, $event.target.value)" class="task-status-dropdown mini">
-                            <option value="Pending">Pending</option><option value="In Progress">In Progress</option><option value="Completed">Completed</option>
+                          <span v-if="task.status === 'Approved'" class="task-status-dropdown mini approved readonly-status">
+                            Approved
+                          </span>
+                          <span v-else-if="task.status === 'Revise'" class="task-status-dropdown mini revise readonly-status">
+                            Revise
+                          </span>
+                          <select
+                            v-else
+                            :value="task.status"
+                            @change="changeTaskStatus(task, $event.target.value)"
+                            class="task-status-dropdown mini"
+                            :class="task.status.toLowerCase().replace(/\s+/g, '-')"
+                          >
+                            <option value="Pending">Pending</option>
+                            <option value="In Progress">In Progress</option>
+                            <option value="Submitted">Submitted</option>
                           </select>
                           <div class="schedule-btn-group">
-                            <button class="btn-task-upload-action mini" @click.stop="openTaskUploadModal(task)">Deliver</button>
+                            <button
+                              class="btn-task-upload-action mini"
+                              :class="{
+                                'action-revise': task.status === 'Revise',
+                                'action-submitted': task.status === 'Submitted',
+                                'action-approved': task.status === 'Approved'
+                              }"
+                              @click.stop="openTaskUploadModal(task)"
+                            >
+                              {{ task.status === 'Revise' ? 'Update' : (task.status === 'Submitted' ? 'Update' : (task.status === 'Approved' ? 'Approved' : 'Deliver')) }}
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -1244,32 +1584,122 @@ onBeforeUnmount(() => {
         <div class="modal-card">
           <div class="modal-header">
             <div>
-              <span class="modal-badge-pill">Deliverable</span>
-              <h3 class="modal-title">Upload Asset</h3>
+              <span class="modal-badge-pill" :class="{ 'revision-badge-pill': selectedTaskForUpload?.status === 'Revise' }">
+                {{ selectedTaskForUpload?.status === 'Revise' ? '🔄 Revision Update' : (existingAssetForUpload ? 'Deliverable · Update Version' : 'Deliverable') }}
+              </span>
+              <h3 class="modal-title">
+                {{ selectedTaskForUpload?.status === 'Revise' ? 'Update Deliverable' : (existingAssetForUpload ? 'Update Deliverable' : 'Upload Deliverable') }}
+              </h3>
             </div>
             <button class="btn-modal-close" @click="showTaskUploadModal = false">✕</button>
           </div>
           <div class="modal-body">
+            <!-- Reviewer Feedback if in Revise status -->
+            <div v-if="selectedTaskForUpload?.status === 'Revise' && selectedTaskForUpload?.revisionComment" class="modal-revision-feedback">
+              <span class="fb-icon">💬</span>
+              <div>
+                <strong>Reviewer Feedback:</strong>
+                <p class="fb-text">"{{ selectedTaskForUpload.revisionComment }}"</p>
+              </div>
+            </div>
+
             <div class="form-group">
               <label class="form-label">Deliverable Name</label>
               <input v-model="taskUploadName" type="text" class="form-input" placeholder="e.g. Hero Banner v1" required />
             </div>
+
+            <!-- Previously Uploaded File for this banner -->
+            <div v-if="loadingExistingAsset" class="existing-asset-loading">
+              <span class="btn-spinner"></span> Checking previously uploaded file...
+            </div>
+
+            <div v-else-if="existingAssetForUpload" class="existing-file-card">
+              <div class="existing-file-header">
+                <span class="existing-file-tag">
+                  <span class="version-badge">v{{ existingAssetForUpload.current_version || 1 }}</span>
+                  <span class="status-badge" :class="existingAssetForUpload.status?.toLowerCase()">{{ existingAssetForUpload.status || 'Submitted' }}</span>
+                </span>
+                <span class="existing-card-title">Previously Uploaded File</span>
+              </div>
+
+              <div class="existing-file-body">
+                <div v-if="isImage(existingAssetForUpload.file_type, existingAssetForUpload.file_path, existingAssetForUpload.file_name)" class="existing-file-thumb-wrap">
+                  <img :src="getPublicUrl(existingAssetForUpload.file_path)" :alt="existingAssetForUpload.file_name" class="existing-file-thumb" />
+                </div>
+                <div v-else class="existing-file-icon-wrap">
+                  <span class="existing-file-icon">{{ getFileIcon(existingAssetForUpload.file_type, existingAssetForUpload.file_name) }}</span>
+                </div>
+
+                <div class="existing-file-info">
+                  <a :href="getPublicUrl(existingAssetForUpload.file_path)" target="_blank" class="existing-file-link" title="Click to view file in new tab">
+                    <span>{{ existingAssetForUpload.file_name || existingAssetForUpload.asset_name }}</span>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  </a>
+                  <div class="existing-file-meta">
+                    <span v-if="existingAssetForUpload.file_size">{{ formatFileSize(existingAssetForUpload.file_size) }}</span>
+                    <span v-if="existingAssetForUpload.file_size" class="meta-dot">·</span>
+                    <span>Version {{ existingAssetForUpload.current_version || 1 }}</span>
+                    <span class="meta-dot">·</span>
+                    <span>{{ formatDateSimple(existingAssetForUpload.updated_at || existingAssetForUpload.created_at) }}</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- History Toggle if older versions exist -->
+              <div v-if="existingVersionsForUpload.length > 0" class="existing-history-section">
+                <button type="button" class="btn-toggle-history" @click="showVersionHistoryInModal = !showVersionHistoryInModal">
+                  <span>Version History ({{ existingVersionsForUpload.length }} versions archived)</span>
+                  <span class="arrow-ico">{{ showVersionHistoryInModal ? '▲' : '▼' }}</span>
+                </button>
+                <div v-if="showVersionHistoryInModal" class="history-list-box">
+                  <div v-for="ver in existingVersionsForUpload" :key="ver.version_id" class="history-row">
+                    <span class="history-v-tag">v{{ ver.version_number }}</span>
+                    <a :href="getPublicUrl(ver.file_path)" target="_blank" class="history-file-name">{{ ver.file_name }}</a>
+                    <span class="history-file-meta">{{ formatFileSize(ver.file_size) }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Upload New Version Drop Area -->
             <div class="form-group">
-              <label class="form-label">File</label>
-              <div class="file-drop-area">
+              <div class="file-label-row">
+                <label class="form-label">
+                  {{ existingAssetForUpload ? `Upload New Version (v${(existingAssetForUpload.current_version || 1) + 1})` : 'File' }}
+                </label>
+                <span v-if="existingAssetForUpload" class="new-version-hint">
+                  Saved as v{{ (existingAssetForUpload.current_version || 1) + 1 }} · preserves v{{ existingAssetForUpload.current_version || 1 }}
+                </span>
+              </div>
+              <div class="file-drop-area" :class="{ 'has-file': taskUploadFile }">
                 <input type="file" id="taskDeliverableFile" class="file-input-hidden" @change="handleTaskUploadFileChange" />
                 <label for="taskDeliverableFile" class="file-drop-label">
-                  <span v-if="!taskUploadFile">Select file to upload</span>
-                  <span v-else class="file-selected-name">{{ taskUploadFile.name }}</span>
+                  <div v-if="!taskUploadFile" class="file-drop-empty">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" class="drop-upload-ico">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                    </svg>
+                    <span class="drop-primary-txt">
+                      {{ existingAssetForUpload ? `Select new file to upload as v${(existingAssetForUpload.current_version || 1) + 1}` : 'SELECT FILE TO UPLOAD' }}
+                    </span>
+                    <span v-if="existingAssetForUpload" class="drop-sub-txt">Existing file will not be replaced</span>
+                  </div>
+                  <div v-else class="file-drop-selected">
+                    <span class="file-selected-name">📄 {{ taskUploadFile.name }}</span>
+                    <span class="file-selected-badge">
+                      {{ existingAssetForUpload ? `Will upload as v${(existingAssetForUpload.current_version || 1) + 1}` : 'Ready to upload' }}
+                    </span>
+                  </div>
                 </label>
               </div>
             </div>
           </div>
           <div class="modal-footer">
             <button class="btn-modal-cancel" @click="showTaskUploadModal = false">Cancel</button>
-            <button class="btn-modal-submit" :disabled="taskUploadLoading" @click="submitTaskDeliverable">
+            <button class="btn-modal-submit" :class="{ 'btn-modal-submit-revise': selectedTaskForUpload?.status === 'Revise' }" :disabled="taskUploadLoading" @click="submitTaskDeliverable">
               <span v-if="taskUploadLoading" class="btn-spinner"></span>
-              <span>Submit</span>
+              <span>
+                {{ selectedTaskForUpload?.status === 'Revise' ? 'Submit Updated Deliverable' : (existingAssetForUpload ? `Submit Deliverable (v${(existingAssetForUpload.current_version || 1) + 1})` : 'Submit Deliverable') }}
+              </span>
             </button>
           </div>
         </div>
@@ -1754,6 +2184,36 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
+.pill-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #64748b;
+  line-height: 1.2;
+}
+
+.task-pill-btn.active .pill-badge {
+  background: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+
+.pill-badge.submitted-badge {
+  background: #e0f2fe;
+  color: #0284c7;
+}
+
+.pill-badge.revise-badge {
+  background: #ffedd5;
+  color: #ea580c;
+}
+
+.pill-badge.approved-badge {
+  background: #dcfce7;
+  color: #16a34a;
+}
+
 .task-search-box {
   position: relative;
   display: flex;
@@ -1845,6 +2305,22 @@ onBeforeUnmount(() => {
 .task-card-overdue {
   border-color: #fecdd3;
   background: #fffbfb;
+}
+
+.task-card-approved {
+  border-color: #a7f3d0;
+  background: #ffffff;
+}
+
+.task-card-submitted {
+  border-color: #bae6fd;
+  background: #fafcff;
+}
+
+.task-card-revise {
+  border-color: #fed7aa;
+  background: #fffdfb;
+  box-shadow: 0 0 0 1px #ffedd5, 0 3px 12px rgba(234, 88, 12, 0.06);
 }
 
 .task-card-completed {
@@ -1940,14 +2416,70 @@ onBeforeUnmount(() => {
   font-weight: 800;
 }
 
-.deadline-chip.completed {
+.deadline-chip.approved, .deadline-chip.completed {
   background: #ecfdf5;
   color: #059669;
+  font-weight: 800;
+}
+
+.deadline-chip.submitted {
+  background: #e0f2fe;
+  color: #0284c7;
+  font-weight: 800;
+}
+
+.deadline-chip.revise {
+  background: #fff7ed;
+  color: #ea580c;
+  border: 1px solid #fed7aa;
+  font-weight: 800;
 }
 
 .deadline-chip.neutral {
   background: #f8fafc;
   color: #94a3b8;
+}
+
+/* Task Revision Notice Box */
+.task-revise-notice-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 6px 0 8px;
+}
+
+.revise-notice-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.revise-notice-content {
+  font-size: 11.5px;
+  color: #9a3412;
+}
+
+.revise-notice-title {
+  font-weight: 800;
+  color: #c2410c;
+  margin-bottom: 2px;
+}
+
+.revise-comment-text {
+  font-style: italic;
+  color: #7c2d12;
+  background: rgba(255, 255, 255, 0.7);
+  padding: 2px 7px;
+  border-radius: 4px;
+  display: inline-block;
+  margin-top: 2px;
+}
+
+.revise-comment-hint {
+  color: #ea580c;
 }
 
 .task-heading-row {
@@ -2034,7 +2566,15 @@ onBeforeUnmount(() => {
   background: #2563eb;
 }
 
-.timeline-progress-fill.completed {
+.timeline-progress-fill.submitted {
+  background: #0284c7;
+}
+
+.timeline-progress-fill.revise {
+  background: #ea580c;
+}
+
+.timeline-progress-fill.approved, .timeline-progress-fill.completed {
   background: #10b981;
 }
 
@@ -2078,6 +2618,13 @@ onBeforeUnmount(() => {
   transition: all 0.15s ease;
 }
 
+.task-status-dropdown.readonly-status {
+  cursor: default !important;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 .task-status-dropdown.pending {
   background: #fffbeb;
   border-color: #fde68a;
@@ -2090,10 +2637,24 @@ onBeforeUnmount(() => {
   color: #1d4ed8;
 }
 
-.task-status-dropdown.completed {
+.task-status-dropdown.submitted {
+  background: #f0f9ff;
+  border-color: #7dd3fc;
+  color: #0369a1;
+}
+
+.task-status-dropdown.revise {
+  background: #fff7ed;
+  border-color: #fdba74;
+  color: #c2410c;
+  font-weight: 800;
+}
+
+.task-status-dropdown.approved, .task-status-dropdown.completed {
   background: #ecfdf5;
   border-color: #a7f3d0;
   color: #047857;
+  font-weight: 800;
 }
 
 .updating-spinner {
@@ -2150,6 +2711,39 @@ onBeforeUnmount(() => {
 .btn-task-upload-action:hover {
   background: #1d4ed8;
   transform: translateY(-1px);
+}
+
+.btn-task-upload-action.action-revise {
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(234, 88, 12, 0.35);
+  font-weight: 800;
+}
+
+.btn-task-upload-action.action-revise:hover {
+  background: linear-gradient(135deg, #ea580c, #c2410c);
+  transform: translateY(-1px);
+}
+
+.btn-task-upload-action.action-submitted {
+  background: #0284c7;
+  color: #ffffff;
+}
+
+.btn-task-upload-action.action-submitted:hover {
+  background: #0369a1;
+}
+
+.btn-task-upload-action.action-approved {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+  cursor: default;
+}
+
+.btn-task-upload-action.action-approved:hover {
+  transform: none;
+  background: #ecfdf5;
 }
 
 /* ================= 2. TIMELINE SCHEDULE VIEW ================= */
@@ -2671,6 +3265,51 @@ onBeforeUnmount(() => {
   text-transform: uppercase;
 }
 
+.modal-badge-pill.revision-badge-pill {
+  background: #fff7ed;
+  color: #ea580c;
+  border: 1px solid #fed7aa;
+}
+
+.modal-revision-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 4px;
+}
+
+.modal-revision-feedback .fb-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.modal-revision-feedback strong {
+  font-size: 11.5px;
+  color: #c2410c;
+  display: block;
+  margin-bottom: 2px;
+}
+
+.modal-revision-feedback .fb-text {
+  font-size: 12px;
+  color: #7c2d12;
+  font-style: italic;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.btn-modal-submit.btn-modal-submit-revise {
+  background: linear-gradient(135deg, #f97316, #ea580c);
+}
+
+.btn-modal-submit.btn-modal-submit-revise:hover {
+  background: linear-gradient(135deg, #ea580c, #c2410c);
+}
+
 .modal-title {
   font-size: 16px;
   font-weight: 800;
@@ -2861,6 +3500,269 @@ onBeforeUnmount(() => {
   border-top-color: #ffffff;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
+}
+
+/* Existing Deliverable File Card in Modal */
+.existing-asset-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.existing-file-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.existing-file-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.existing-file-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.version-badge {
+  font-size: 11px;
+  font-weight: 800;
+  background: #0152cc;
+  color: #ffffff;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+.status-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #e2e8f0;
+  color: #475569;
+  text-transform: capitalize;
+}
+.status-badge.submitted { background: #ede9fe; color: #6d28d9; }
+.status-badge.pending { background: #fef3c7; color: #b45309; }
+.status-badge.approved { background: #dcfce7; color: #15803d; }
+.status-badge.revise { background: #fee2e2; color: #b91c1c; }
+
+.existing-card-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.existing-file-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #ffffff;
+  border: 1px solid #edf2f7;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.existing-file-thumb-wrap {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0f172a;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.existing-file-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.existing-file-icon-wrap {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  flex-shrink: 0;
+}
+
+.existing-file-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.existing-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #0152cc;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.existing-file-link:hover {
+  text-decoration: underline;
+}
+
+.existing-file-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.meta-dot {
+  color: #cbd5e1;
+}
+
+.existing-history-section {
+  border-top: 1px dashed #e2e8f0;
+  padding-top: 6px;
+}
+
+.btn-toggle-history {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  background: none;
+  border: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  cursor: pointer;
+  padding: 2px 0;
+}
+.btn-toggle-history:hover {
+  color: #0152cc;
+}
+
+.history-list-box {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  padding: 4px 6px;
+  background: #ffffff;
+  border-radius: 4px;
+  border: 1px solid #f1f5f9;
+}
+
+.history-v-tag {
+  font-weight: 800;
+  font-size: 10px;
+  background: #f1f5f9;
+  color: #475569;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.history-file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #334155;
+  text-decoration: none;
+}
+.history-file-name:hover {
+  color: #0152cc;
+  text-decoration: underline;
+}
+
+.history-file-meta {
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.file-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.new-version-hint {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #059669;
+  background: #ecfdf5;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.file-drop-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.drop-upload-ico {
+  color: #94a3b8;
+}
+
+.drop-primary-txt {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.drop-sub-txt {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.file-drop-selected {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-selected-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #059669;
+  background: #ecfdf5;
+  padding: 2px 8px;
+  border-radius: 4px;
 }
 
 /* Responsive adjustments */

@@ -12,21 +12,7 @@ const searchQuery = ref('')
 const statusFilter = ref('All')
 const viewMode = ref('grid') // 'grid' | 'table'
 
-// Modal states
-const showModal = ref(false)
-const isEditing = ref(false)
-const editingUser = ref(null)
-const modalLoading = ref(false)
-const form = ref({
-  name: '',
-  email: '',
-  password: '',
-  phone_number: '',
-  role: 'Designer',
-  active: true,
-})
-const avatarFile = ref(null)
-const avatarPreview = ref(null)
+// Filter & View States
 
 // Computed Stats
 const stats = computed(() => {
@@ -78,6 +64,31 @@ function getWorkloadBadge(status) {
   return { label: 'Inactive', class: 'inactive', text: 'Account Disabled' }
 }
 
+function normalizeTaskStatus(status) {
+  const value = String(status || 'Pending').trim()
+  if (['Planning', 'Draft'].includes(value)) return 'Pending'
+  if (['Completed', 'Complete'].includes(value)) return 'Submitted'
+  if (['Approval', 'Approved'].includes(value)) return 'Approved'
+  if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(value)) return 'Revise'
+  if (['Progressing', 'In Production'].includes(value)) return 'In Progress'
+  return value
+}
+
+function getTaskProgress(status) {
+  if (status === 'Approved') return 100
+  if (status === 'Submitted') return 85
+  if (status === 'Revise') return 60
+  if (status === 'In Progress') return 50
+  return 20
+}
+
+function getTaskStatusClass(status) {
+  if (status === 'Approved') return 'approved'
+  if (status === 'Submitted' || status === 'In Progress') return 'in-progress'
+  if (status === 'Revise') return 'revise'
+  return 'pending'
+}
+
 // Fetch Designers and their assigned tasks
 async function fetchDesigners() {
   loading.value = true
@@ -116,7 +127,7 @@ async function fetchDesigners() {
           workloadMap[dId].push({
             taskId: item.project_tasks.task_id,
             taskName: item.project_tasks.task_name,
-            status: item.project_tasks.status,
+            status: normalizeTaskStatus(item.project_tasks.status),
             dueDate: item.project_tasks.due_date,
             projectName: item.project_tasks.projects?.project_name || 'Project'
           })
@@ -128,7 +139,7 @@ async function fetchDesigners() {
     // 3. Map Designers with Workload Data
     designers.value = (usersData || []).map(u => {
       const assigned = workloadMap[u.user_id] || []
-      const activeTasks = assigned.filter(t => t.status !== 'Completed')
+      const activeTasks = assigned.filter(t => t.status !== 'Approved')
       const activeCount = activeTasks.length
 
       let workloadStatus = 'Available'
@@ -167,175 +178,7 @@ async function fetchDesigners() {
   }
 }
 
-// Modal Actions
-function openAddModal() {
-  isEditing.value = false
-  editingUser.value = null
-  form.value = {
-    name: '',
-    email: '',
-    password: '',
-    phone_number: '',
-    role: 'Designer',
-    active: true
-  }
-  avatarFile.value = null
-  avatarPreview.value = null
-  showModal.value = true
-}
 
-function openEditModal(designer) {
-  isEditing.value = true
-  editingUser.value = designer
-  form.value = {
-    name: designer.name,
-    email: designer.email,
-    password: '',
-    phone_number: designer.phone_number,
-    role: 'Designer',
-    active: designer.active
-  }
-  avatarFile.value = null
-  avatarPreview.value = designer.avatar_url || null
-  showModal.value = true
-}
-
-function handleAvatarChange(e) {
-  const file = e.target.files && e.target.files[0]
-  if (!file) return
-  avatarFile.value = file
-  try {
-    avatarPreview.value = URL.createObjectURL(file)
-  } catch (err) {
-    avatarPreview.value = null
-  }
-}
-
-async function uploadAvatar(file, folderPath = 'user-avatars') {
-  if (!file) return null
-  try {
-    const timestamp = Date.now()
-    const filename = `${folderPath}/${timestamp}-${file.name}`
-    const { data, error: uploadErr } = await supabase.storage
-      .from('avatars')
-      .upload(filename, file, {
-        contentType: file.type || 'application/octet-stream',
-        upsert: true,
-      })
-    if (uploadErr) {
-      console.error('Avatar upload error:', uploadErr)
-      return null
-    }
-    const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(data.path)
-    return urlData.publicUrl || null
-  } catch (err) {
-    console.error('uploadAvatar err', err)
-    return null
-  }
-}
-
-async function saveDesigner() {
-  if (!form.value.name.trim() || !form.value.email.trim()) {
-    alert('Please enter designer name and email.')
-    return
-  }
-
-  modalLoading.value = true
-  try {
-    let avatarUrl = editingUser.value?.avatar_url || null
-
-    if (avatarFile.value) {
-      const uploaded = await uploadAvatar(avatarFile.value, 'designer-avatars')
-      if (uploaded) avatarUrl = uploaded
-    }
-
-    if (isEditing.value && editingUser.value) {
-      // Update Designer
-      const userId = editingUser.value.user_id || editingUser.value.id
-      const payload = {
-        name: form.value.name,
-        email: form.value.email,
-        phone_number: form.value.phone_number,
-        active: form.value.active,
-        avatar_url: avatarUrl,
-        updated_at: new Date().toISOString()
-      }
-
-      const { error: updateErr } = await supabase
-        .from('users')
-        .update(payload)
-        .eq('user_id', userId)
-
-      if (updateErr) throw updateErr
-
-    } else {
-      // Create New Designer
-      if (!form.value.password) {
-        alert('Please provide an initial password for the designer.')
-        modalLoading.value = false
-        return
-      }
-
-      const { data: authData, error: authError } = await supabase.auth.signUp({
-        email: form.value.email,
-        password: form.value.password,
-        options: {
-          data: {
-            display_name: form.value.name,
-            phone: form.value.phone_number
-          }
-        }
-      })
-
-      if (authError) throw authError
-      const newUserId = authData?.user?.id
-      if (!newUserId) throw new Error('Could not create auth credentials.')
-
-      const profilePayload = {
-        user_id: newUserId,
-        name: form.value.name,
-        email: form.value.email,
-        role: 'Designer',
-        active: form.value.active,
-        phone_number: form.value.phone_number,
-        avatar_url: avatarUrl
-      }
-
-      const { error: insertErr } = await supabase
-        .from('users')
-        .upsert(profilePayload, { onConflict: 'user_id' })
-
-      if (insertErr) throw insertErr
-    }
-
-    showModal.value = false
-    await fetchDesigners()
-  } catch (err) {
-    alert('Failed to save designer: ' + (err.message || err))
-  } finally {
-    modalLoading.value = false
-  }
-}
-
-async function deleteDesigner(designer) {
-  const ok = confirm(`Are you sure you want to remove designer "${designer.name}"? This action cannot be undone.`)
-  if (!ok) return
-
-  try {
-    const userId = designer.user_id || designer.id
-    
-    // Remove task assignments first
-    await supabase.from('task_assignments').delete().eq('designer_id', userId)
-    
-    // Delete user from users table
-    const { error } = await supabase.from('users').delete().eq('user_id', userId)
-    if (error) throw error
-
-    await fetchDesigners()
-  } catch (err) {
-    alert('Failed to delete designer: ' + (err.message || err))
-  }
-}
 
 // ===== ASSIGN TASK DIRECTLY TO DESIGNER =====
 const projectsList = ref([])
@@ -443,6 +286,10 @@ onMounted(() => {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => fetchDesigners())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => fetchDesigners())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => fetchDesigners())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchDesigners()
+      fetchProjectsList()
+    })
     .subscribe()
 })
 
@@ -458,26 +305,19 @@ onBeforeUnmount(() => {
     <div class="designers-page">
 
       <!-- Breadcrumbs Navigation -->
-      <Breadcrumbs :items="[{ label: 'Creative Lead', to: '/creativelead/dashboard' }, { label: 'Designer Management' }]" />
+      <Breadcrumbs :items="[{ label: 'Creative Lead', to: '/creativelead/dashboard' }, { label: 'Designers & Workload' }]" />
 
       <!-- Header Section -->
       <div class="page-top-header">
         <div class="header-titles">
           <div class="role-chip">
             <span class="role-dot"></span>
-            <span>Creative Team Management</span>
+            <span>Creative Production Team</span>
           </div>
-          <h1 class="main-title">Designers & Talent Directory</h1>
+          <h1 class="main-title">Designers & Workload Directory</h1>
           <p class="subtitle">
-            Manage your creative team, view active task workloads, and assign deliverables with ease.
+            Monitor creative team capacity, inspect active task workloads, and assign deliverables.
           </p>
-        </div>
-
-        <div class="header-actions">
-          <button class="btn-primary" @click="openAddModal">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-            <span>Add Designer</span>
-          </button>
         </div>
       </div>
 
@@ -596,10 +436,7 @@ onBeforeUnmount(() => {
       <div v-else-if="filteredDesigners.length === 0" class="empty-state-card">
         <div class="empty-icon">🎨</div>
         <h3>No designers found</h3>
-        <p>Try refining your search terms or onboard a new creative designer to the team.</p>
-        <button class="btn-primary" @click="openAddModal">
-          + Add First Designer
-        </button>
+        <p>No creative designers match your search or filter criteria. Designer user accounts are onboarded by the Administrator in User Management.</p>
       </div>
 
       <!-- 1. GRID VIEW -->
@@ -609,6 +446,7 @@ onBeforeUnmount(() => {
           :key="designer.id" 
           class="designer-card"
           :class="{ 'is-inactive': !designer.active }"
+          @click="openWorkloadModal(designer)"
         >
           <!-- Card Top Bar -->
           <div class="card-top-row">
@@ -673,20 +511,9 @@ onBeforeUnmount(() => {
 
           <!-- Card Actions Footer -->
           <div class="card-footer-actions">
-            <button class="btn-card-action assign" @click="openAssignTaskModal(designer)" title="Assign a project deliverable to this designer">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-              <span>Assign</span>
-            </button>
-            <button class="btn-card-action workload" @click="openWorkloadModal(designer)" title="View all assigned tasks & workload details">
+            <button class="btn-card-action workload" @click.stop="openWorkloadModal(designer)" title="View all assigned tasks & workload details">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="7" y1="8" x2="17" y2="8"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
-              <span>Tasks ({{ designer.tasks.length }})</span>
-            </button>
-            <button class="btn-card-action edit" @click="openEditModal(designer)" title="Edit Designer">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              <span>Edit</span>
-            </button>
-            <button class="btn-card-action delete" @click="deleteDesigner(designer)" title="Delete Designer">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+              <span>View Tasks & Workload ({{ designer.tasks.length }})</span>
             </button>
           </div>
         </div>
@@ -706,7 +533,12 @@ onBeforeUnmount(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="designer in filteredDesigners" :key="designer.id">
+            <tr 
+              v-for="designer in filteredDesigners" 
+              :key="designer.id"
+              class="designer-table-row"
+              @click="openWorkloadModal(designer)"
+            >
               <td>
                 <div class="table-user-cell">
                   <div class="table-avatar-circle">
@@ -746,17 +578,8 @@ onBeforeUnmount(() => {
               </td>
               <td>
                 <div class="table-actions-row">
-                  <button class="table-action-btn assign" @click="openAssignTaskModal(designer)" title="Assign Task">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                  </button>
-                  <button class="table-action-btn workload" @click="openWorkloadModal(designer)" title="View Tasks">
+                  <button class="table-action-btn workload" @click.stop="openWorkloadModal(designer)" title="View Tasks">
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="7" y1="8" x2="17" y2="8"/></svg>
-                  </button>
-                  <button class="table-action-btn edit" @click="openEditModal(designer)" title="Edit">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                  </button>
-                  <button class="table-action-btn delete" @click="deleteDesigner(designer)" title="Delete">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                   </button>
                 </div>
               </td>
@@ -765,99 +588,7 @@ onBeforeUnmount(() => {
         </table>
       </div>
 
-      <!-- ================= ADD / EDIT DESIGNER MODAL ================= -->
-      <div v-if="showModal" class="modal-overlay" @click.self="showModal = false">
-        <div class="modal-card">
-          <!-- Modal Header -->
-          <div class="modal-header">
-            <div class="modal-header-titles">
-              <h3>{{ isEditing ? 'Edit Designer' : 'Onboard New Designer' }}</h3>
-              <p>{{ isEditing ? 'Update profile information and availability status' : 'Create an account for a new creative team member' }}</p>
-            </div>
-            <button class="modal-close" @click="showModal = false">✕</button>
-          </div>
 
-          <!-- Modal Body Form -->
-          <div class="modal-body-content">
-            <!-- Avatar Upload Area -->
-            <div class="modal-avatar-section">
-              <div class="modal-avatar-preview-box" @click="$refs.avatarInput.click()">
-                <img v-if="avatarPreview" :src="avatarPreview" alt="Avatar Preview" class="modal-avatar-img" />
-                <span v-else class="modal-avatar-initials">{{ getInitials(form.name) || '🎨' }}</span>
-                <div class="avatar-hover-lens">📷</div>
-              </div>
-              <input ref="avatarInput" type="file" accept="image/*" @change="handleAvatarChange" style="display: none;" />
-              <div class="avatar-upload-meta">
-                <span class="upload-title">Profile Photo</span>
-                <span class="upload-desc">Click to select JPG, PNG or WEBP</span>
-              </div>
-            </div>
-
-            <!-- Form Fields -->
-            <div class="modal-form-fields">
-              <div class="form-row-2">
-                <div class="form-group">
-                  <label>Full Name <span class="req">*</span></label>
-                  <input v-model="form.name" type="text" placeholder="e.g. Sarah Jenkins" class="form-input" />
-                </div>
-                <div class="form-group">
-                  <label>Email Address <span class="req">*</span></label>
-                  <input v-model="form.email" type="email" placeholder="e.g. sarah@company.com" class="form-input" />
-                </div>
-              </div>
-
-              <div class="form-row-2">
-                <div v-if="!isEditing" class="form-group">
-                  <label>Initial Password <span class="req">*</span></label>
-                  <input v-model="form.password" type="password" placeholder="Create temporary password" class="form-input" />
-                </div>
-                <div class="form-group">
-                  <label>Phone Number</label>
-                  <input v-model="form.phone_number" type="text" placeholder="+1 (555) 000-0000" class="form-input" />
-                </div>
-              </div>
-
-              <!-- Status Toggle -->
-              <div class="form-group">
-                <label>Account Status</label>
-                <div class="status-toggle-wrapper">
-                  <button 
-                    type="button" 
-                    class="toggle-status-btn" 
-                    :class="{ active: form.active === true }"
-                    @click="form.active = true"
-                  >
-                    <span class="status-dot green"></span>
-                    Active (Can assign tasks)
-                  </button>
-                  <button 
-                    type="button" 
-                    class="toggle-status-btn" 
-                    :class="{ active: form.active === false }"
-                    @click="form.active = false"
-                  >
-                    <span class="status-dot gray"></span>
-                    Inactive (Paused)
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Modal Footer Actions -->
-          <div class="modal-footer">
-            <button type="button" class="btn-cancel" @click="showModal = false">Cancel</button>
-            <button 
-              type="button" 
-              class="btn-primary" 
-              :disabled="modalLoading"
-              @click="saveDesigner"
-            >
-              {{ modalLoading ? 'Saving...' : (isEditing ? 'Save Changes' : 'Create Designer') }}
-            </button>
-          </div>
-        </div>
-      </div>
 
       <!-- ================= ASSIGN TASK MODAL ================= -->
       <div v-if="showAssignTaskModal" class="modal-overlay" @click.self="showAssignTaskModal = false">
@@ -941,59 +672,86 @@ onBeforeUnmount(() => {
 
       <!-- ================= DESIGNER WORKLOAD MODAL ================= -->
       <div v-if="showWorkloadModal && workloadDesigner" class="modal-overlay" @click.self="showWorkloadModal = false">
-        <div class="modal-card workload-modal-card">
-          <div class="modal-header">
-            <div class="modal-header-titles">
-              <span class="role-chip" style="margin-bottom:4px;display:inline-block;">Workload Details</span>
-              <h3>{{ workloadDesigner.name }}'s Deliverables</h3>
-              <p>{{ workloadDesigner.email }} · {{ workloadDesigner.activeCount }} Active Tasks</p>
+        <div class="modal-card workload-modal-card admin-style-workload-modal">
+          <div class="workload-modal-topbar">
+            <div class="workload-modal-badges">
+              <span class="role-chip">Workload Details</span>
+              <span class="designer-account-status" :class="workloadDesigner.active ? 'active' : 'inactive'">
+                <span class="status-dot" :class="workloadDesigner.active ? 'green' : 'gray'"></span>
+                {{ workloadDesigner.active ? 'Active' : 'Inactive' }}
+              </span>
             </div>
             <button class="modal-close" @click="showWorkloadModal = false">✕</button>
           </div>
 
-          <div class="modal-body workload-modal-body">
-            <!-- Workload Stats Row -->
-            <div class="workload-stats-row">
-              <div class="workload-stat-chip">
-                <span class="stat-chip-lbl">Total Tasks</span>
-                <span class="stat-chip-val">{{ workloadDesigner.tasks.length }}</span>
+          <div class="admin-style-workload-body">
+            <div class="workload-profile-hero">
+              <div class="workload-avatar-lg">
+                <img v-if="workloadDesigner.avatar_url" :src="workloadDesigner.avatar_url" :alt="workloadDesigner.name" />
+                <span v-else>{{ getInitials(workloadDesigner.name) }}</span>
+                <span class="online-dot" :class="workloadDesigner.active ? 'active' : 'inactive'"></span>
               </div>
-              <div class="workload-stat-chip active">
-                <span class="stat-chip-lbl">In Progress</span>
-                <span class="stat-chip-val">{{ workloadDesigner.activeCount }}</span>
-              </div>
-              <div class="workload-stat-chip completed">
-                <span class="stat-chip-lbl">Completed</span>
-                <span class="stat-chip-val">{{ workloadDesigner.tasks.filter(t => t.status === 'Completed').length }}</span>
-              </div>
-              <div class="workload-stat-chip">
-                <span class="stat-chip-lbl">Workload Status</span>
-                <span class="stat-chip-val" :class="getWorkloadBadge(workloadDesigner.workloadStatus).class">{{ workloadDesigner.workloadStatus }}</span>
+              <div class="workload-profile-copy">
+                <div class="workload-name-row">
+                  <h3>{{ workloadDesigner.name }}'s Deliverables</h3>
+                  <span class="workload-capacity" :class="getWorkloadBadge(workloadDesigner.workloadStatus).class">
+                    {{ workloadDesigner.workloadStatus }}
+                  </span>
+                </div>
+                <p>{{ workloadDesigner.email }} · {{ workloadDesigner.activeCount }} Active Tasks</p>
               </div>
             </div>
 
-            <!-- Task List -->
-            <div class="workload-tasks-list">
-              <h4 class="workload-list-title">Assigned Deliverables</h4>
+            <div class="workload-meta-chips">
+              <span class="workload-meta-chip">📋 {{ workloadDesigner.tasks.length }} Total Tasks</span>
+              <span class="workload-meta-chip active">⚡ {{ workloadDesigner.activeCount }} Active Tasks</span>
+              <span class="workload-meta-chip approved">✓ {{ workloadDesigner.tasks.filter(t => t.status === 'Approved').length }} Approved</span>
+            </div>
+
+            <div class="workload-admin-metrics">
+              <div class="workload-admin-stat active">
+                <span class="workload-stat-label">TASKS HANDLING RIGHT NOW</span>
+                <strong>{{ workloadDesigner.activeCount }}</strong>
+                <span>{{ workloadDesigner.activeCount === 1 ? 'active task' : 'active tasks' }}</span>
+              </div>
+              <div class="workload-admin-stat approved">
+                <span class="workload-stat-label">APPROVED TASKS</span>
+                <strong>{{ workloadDesigner.tasks.filter(t => t.status === 'Approved').length }}</strong>
+                <span>approved deliverables</span>
+              </div>
+              <div class="workload-admin-stat velocity">
+                <span class="workload-stat-label">TASK VELOCITY</span>
+                <strong>{{ workloadDesigner.tasks.length ? Math.round((workloadDesigner.tasks.filter(t => t.status === 'Approved').length / workloadDesigner.tasks.length) * 100) : 0 }}%</strong>
+                <span>of {{ workloadDesigner.tasks.length }} total</span>
+                <div class="workload-progress-track">
+                  <div class="workload-progress-bar" :style="{ width: `${workloadDesigner.tasks.length ? Math.round((workloadDesigner.tasks.filter(t => t.status === 'Approved').length / workloadDesigner.tasks.length) * 100) : 0}%` }"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="workload-breakdown">
+              <div class="workload-breakdown-head">
+                <h4>Assigned Deliverables ({{ workloadDesigner.tasks.length }})</h4>
+                <span>Current workflow status</span>
+              </div>
               <div v-if="workloadDesigner.tasks.length === 0" class="workload-empty-state">
-                ✨ No deliverables assigned to this designer yet.
+                No deliverables assigned to this designer yet.
               </div>
               <div v-else class="workload-task-items">
-                <div
-                  v-for="t in workloadDesigner.tasks"
-                  :key="t.taskId"
-                  class="workload-task-item"
-                  :class="{ completed: t.status === 'Completed' }"
-                >
+                <div v-for="t in workloadDesigner.tasks" :key="t.taskId" class="workload-task-item" :class="{ completed: t.status === 'Approved' }">
                   <div class="workload-task-left">
                     <span class="workload-task-title">{{ t.taskName }}</span>
                     <span class="workload-task-proj">📁 {{ t.projectName }}</span>
                   </div>
-                  <div class="workload-task-right">
-                    <span v-if="t.dueDate" class="workload-task-due">📅 {{ t.dueDate }}</span>
-                    <span class="workload-task-status-pill" :class="t.status.toLowerCase().replace(/\s+/g, '-')">
-                      {{ t.status }}
-                    </span>
+                  <div class="workload-task-status-cluster">
+                    <span class="workload-task-status-pill" :class="getTaskStatusClass(t.status)">{{ t.status }}</span>
+                    <span v-if="t.dueDate" class="workload-task-due">Due {{ t.dueDate }}</span>
+                  </div>
+                  <div class="workload-task-progress-col">
+                    <div class="workload-task-progress-track">
+                      <div class="workload-task-progress-fill" :class="getTaskStatusClass(t.status)" :style="{ width: `${getTaskProgress(t.status)}%` }"></div>
+                    </div>
+                    <span class="workload-task-progress-text" :class="getTaskStatusClass(t.status)">{{ getTaskProgress(t.status) }}%</span>
                   </div>
                 </div>
               </div>
@@ -1303,11 +1061,12 @@ onBeforeUnmount(() => {
   gap: 14px;
   box-shadow: 0 1px 3px rgba(0,0,0,0.01);
   transition: all 0.2s ease;
+  cursor: pointer;
 }
 .designer-card:hover {
   transform: translateY(-2px);
-  border-color: #cbd5e1;
-  box-shadow: 0 6px 16px -2px rgba(0,0,0,0.05);
+  border-color: #93c5fd;
+  box-shadow: 0 8px 20px -3px rgba(1, 82, 204, 0.08);
 }
 .designer-card.is-inactive {
   opacity: 0.7;
@@ -1533,6 +1292,13 @@ onBeforeUnmount(() => {
   vertical-align: middle;
 }
 .designers-table tr:hover { background: #fafbfc; }
+.designer-table-row {
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.designer-table-row:hover td {
+  background: #f8fafc;
+}
 
 .table-user-cell {
   display: flex;
@@ -1932,9 +1698,10 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   padding: 10px 14px;
   background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #f1f5f9;
   border-radius: 10px;
   transition: all 0.15s ease;
 }
@@ -1954,6 +1721,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 160px;
+  flex: 1;
 }
 
 .workload-task-title {
@@ -1967,10 +1736,11 @@ onBeforeUnmount(() => {
   color: #64748b;
 }
 
-.workload-task-right {
+.workload-task-status-cluster {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .workload-task-due {
@@ -1979,9 +1749,9 @@ onBeforeUnmount(() => {
 }
 
 .workload-task-status-pill {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  padding: 3px 8px;
+  padding: 4px 9px;
   border-radius: 6px;
   text-transform: capitalize;
 }
@@ -1991,7 +1761,7 @@ onBeforeUnmount(() => {
   color: #1d4ed8;
 }
 
-.workload-task-status-pill.completed {
+.workload-task-status-pill.approved {
   background: #f0fdf4;
   color: #15803d;
 }
@@ -1999,5 +1769,306 @@ onBeforeUnmount(() => {
 .workload-task-status-pill.pending {
   background: #fefce8;
   color: #a16207;
+}
+
+.workload-task-status-pill.revise {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.workload-task-progress-col {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 150px;
+  flex: 0 0 150px;
+}
+
+.workload-task-progress-track {
+  flex: 1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+
+.workload-task-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #0152cc;
+}
+
+.workload-task-progress-fill.approved {
+  background: #10b981;
+}
+
+.workload-task-progress-fill.pending {
+  background: #f59e0b;
+}
+
+.workload-task-progress-fill.revise {
+  background: #f97316;
+}
+
+.workload-task-progress-text {
+  min-width: 31px;
+  color: #0152cc;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: right;
+}
+
+.workload-task-progress-text.approved { color: #059669; }
+.workload-task-progress-text.pending { color: #b45309; }
+.workload-task-progress-text.revise { color: #c2410c; }
+
+/* Admin-style workload detail surface */
+.admin-style-workload-modal {
+  width: 780px;
+  max-width: 95vw;
+}
+
+.workload-modal-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 26px;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.workload-modal-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.designer-account-status,
+.workload-capacity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
+}
+
+.designer-account-status.active,
+.workload-capacity.available {
+  background: #ecfdf5;
+  color: #059669;
+}
+
+.designer-account-status.inactive,
+.workload-capacity.inactive {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.workload-capacity.active {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.workload-capacity.busy {
+  background: #fffbeb;
+  color: #d97706;
+}
+
+.admin-style-workload-body {
+  padding: 22px 26px 20px;
+  max-height: 72vh;
+  overflow-y: auto;
+}
+
+.workload-profile-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #edf0f4;
+}
+
+.workload-avatar-lg {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex: 0 0 64px;
+  border-radius: 50%;
+  overflow: visible;
+  background: #eff6ff;
+  border: 2px solid #bfdbfe;
+  display: grid;
+  place-items: center;
+  color: #0152cc;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.workload-avatar-lg img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.workload-avatar-lg .online-dot {
+  position: absolute;
+  right: -1px;
+  bottom: 2px;
+  border: 2px solid #fff;
+}
+
+.workload-profile-copy {
+  min-width: 0;
+}
+
+.workload-name-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.workload-name-row h3 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 19px;
+  font-weight: 800;
+}
+
+.workload-profile-copy p {
+  margin: 5px 0 0;
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.workload-meta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 16px 0 18px;
+}
+
+.workload-meta-chip {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workload-meta-chip.active {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.workload-meta-chip.approved {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.workload-admin-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.workload-admin-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.workload-admin-stat.active {
+  background: #f0f7ff;
+  border-color: #bfdbfe;
+}
+
+.workload-admin-stat.approved {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.workload-admin-stat.velocity {
+  background: #faf5ff;
+  border-color: #e9d5ff;
+}
+
+.workload-stat-label {
+  color: #475569;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .4px;
+}
+
+.workload-admin-stat strong {
+  color: #0152cc;
+  font-size: 27px;
+  line-height: 1;
+}
+
+.workload-admin-stat.approved strong { color: #059669; }
+.workload-admin-stat.velocity strong { color: #7e22ce; }
+
+.workload-admin-stat > span:last-of-type {
+  color: #64748b;
+  font-size: 11px;
+}
+
+.workload-progress-track {
+  width: 100%;
+  height: 6px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e9d5ff;
+}
+
+.workload-progress-bar {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #9333ea, #7e22ce);
+}
+
+.workload-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.workload-breakdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.workload-breakdown-head h4 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.workload-breakdown-head span {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+@media (max-width: 620px) {
+  .admin-style-workload-body { padding: 18px 16px; }
+  .workload-modal-topbar { padding: 16px; }
+  .workload-admin-metrics { grid-template-columns: 1fr; }
+  .workload-task-item { align-items: flex-start; flex-direction: column; }
+  .workload-task-status-cluster,
+  .workload-task-progress-col { width: 100%; }
+  .workload-task-progress-col { flex-basis: auto; }
 }
 </style>

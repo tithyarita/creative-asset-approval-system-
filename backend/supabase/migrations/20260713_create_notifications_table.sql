@@ -164,7 +164,7 @@ begin
         v_project_id,
         'Task Assigned',
         'You have been assigned to task "' || coalesce(v_task_name, 'unknown task') || '" in project "' || coalesce(v_project_name, 'unknown project') || '".',
-        'project_assigned'
+        'task_assigned'
       );
     end if;
     return new;

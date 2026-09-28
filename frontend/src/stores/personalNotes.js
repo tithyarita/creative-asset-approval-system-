@@ -284,12 +284,42 @@ export const usePersonalNotesStore = defineStore('personalNotes', () => {
     }
   }
 
+  let notesRealtimeChannel = null
+
+  function setupRealtimeNotes(userId) {
+    if (notesRealtimeChannel) {
+      supabase.removeChannel(notesRealtimeChannel)
+      notesRealtimeChannel = null
+    }
+    if (!userId || userId === 'guest_user') return
+
+    notesRealtimeChannel = supabase
+      .channel(`personal-notes-${userId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'user_personal_notes', filter: `user_id=eq.${userId}` },
+        (payload) => {
+          if (payload.new && payload.new.board_data && !isSyncing.value) {
+            board.value = payload.new.board_data
+            if (payload.new.scratchpad_memo !== undefined) {
+              scratchpadMemo.value = payload.new.scratchpad_memo
+            }
+            lastSyncedAt.value = payload.new.updated_at || new Date().toISOString()
+            localStorage.setItem(`assetflow_personal_notes_${userId}`, JSON.stringify(board.value))
+            localStorage.setItem(`assetflow_scratchpad_memo_${userId}`, scratchpadMemo.value)
+          }
+        }
+      )
+      .subscribe()
+  }
+
   // Watch for auth state changes to reload personal notes on login/logout
   watch(
     () => authStore.user?.id,
     (newUid, oldUid) => {
       if (newUid !== oldUid) {
         loadBoard()
+        setupRealtimeNotes(newUid)
       }
     },
     { immediate: true }
@@ -300,6 +330,7 @@ export const usePersonalNotesStore = defineStore('personalNotes', () => {
     if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
       if (session?.user?.id) {
         loadBoard()
+        setupRealtimeNotes(session.user.id)
       }
     }
   })
@@ -828,10 +859,12 @@ export const usePersonalNotesStore = defineStore('personalNotes', () => {
 
         // Determine destination column based on task status
         let targetCol = todoCol
-        if (t.status === 'In Progress') {
+        if (t.status === 'In Progress' || t.status === 'Submitted') {
           targetCol = progressCol
-        } else if (t.status === 'Completed') {
+        } else if (t.status === 'Completed' || t.status === 'Approved') {
           targetCol = doneCol
+        } else if (t.status === 'Revise' || t.status === 'Revision' || t.status === 'Pending') {
+          targetCol = todoCol
         }
 
         // Check if card with this taskId or title already exists

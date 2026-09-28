@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { resolveProjectStatus } from '../../utils/projectStatus'
 import {
   notifyTelegramAssetApproved,
   notifyTelegramRevisionRequested,
@@ -87,6 +88,29 @@ function getStatusClass(status) {
   return map[status] || 'pending'
 }
 
+function getVersionStatusInfo(ver) {
+  if (!asset.value || !ver) return { label: 'Unknown', class: 'pending', icon: '⏳', code: 'pending' }
+  const vNum = Number(ver.version_number) || 1
+  const curVerNum = Number(asset.value.current_version) || 1
+  const assetStatus = asset.value.status
+
+  if (vNum === curVerNum) {
+    if (assetStatus === 'Approved') {
+      return { label: 'Approved Final', class: 'approved', icon: '✓', code: 'approved' }
+    }
+    if (assetStatus === 'Revision') {
+      return { label: 'Needs Revision', class: 'revision', icon: '⚠️', code: 'revision' }
+    }
+    return { label: 'Waiting for Feedback', class: 'pending', icon: '⏳', code: 'pending' }
+  }
+
+  if (vNum < curVerNum) {
+    return { label: 'Previous (Revised)', class: 'superseded', icon: '↺', code: 'superseded' }
+  }
+
+  return { label: 'In Review (Newer)', class: 'pending', icon: '⏳', code: 'pending' }
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return 'N/A'
   return new Date(dateStr).toLocaleDateString('en-US', {
@@ -160,19 +184,21 @@ function getInitials(name) {
 }
 
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
-  if (!assets || assets.length === 0) return 'Planning'
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null, startDate = null) {
+  if (existingStatus === 'Completed') return 'Completed'
+  if (!assets || assets.length === 0) {
+    return resolveProjectStatus(existingStatus || 'Planning', startDate)
+  }
   
   const statuses = assets.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (existingStatus === 'Completed') return 'Completed'
   if (allApproved) return 'Approved'
   if (anyRevision) return 'In Progress'
   if (anyPending) return 'In Progress'
-  return 'Planning'
+  return 'In Progress'
 }
 
 // Sync project status in the database based on all assets in the project
@@ -187,11 +213,11 @@ async function syncProjectStatus(projectId) {
     
     const { data: curProj } = await supabase
       .from('projects')
-      .select('status, completed_date')
+      .select('status, completed_date, start_date')
       .eq('project_id', projectId)
       .single()
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
+    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status, curProj?.start_date)
     const updatePayload = { status: derivedStatus }
     if (derivedStatus === 'Completed' && !curProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
@@ -319,8 +345,29 @@ async function updateStatus(newStatus) {
       .eq('asset_id', asset.value.asset_id)
     if (error) throw error
 
-    // Telegram Notifications
+    // When approving, ensure approved version exists in asset_versions table
     if (newStatus === 'Approved') {
+      const curVer = Number(asset.value.current_version) || 1
+      const { data: existingApproved } = await supabase
+        .from('asset_versions')
+        .select('version_id')
+        .eq('asset_id', asset.value.asset_id)
+        .eq('version_number', curVer)
+
+      if (!existingApproved || existingApproved.length === 0) {
+        await supabase.from('asset_versions').insert({
+          asset_id: asset.value.asset_id,
+          version_number: curVer,
+          uploaded_by: asset.value.uploaded_by || userId,
+          file_name: asset.value.file_name,
+          file_path: asset.value.file_path,
+          file_type: asset.value.file_type,
+          file_size: asset.value.file_size,
+        })
+      }
+
+      // Keep all versions (v1, v2, v3...) intact
+
       notifyTelegramAssetApproved({
         assetId: asset.value.asset_id,
         assetName: asset.value.asset_name,
@@ -435,23 +482,26 @@ async function uploadNewVersion() {
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    const currentVersion = asset.value.current_version || 1
-    const newVersionNumber = currentVersion + 1
+    const existingNums = (assetVersions.value || []).map(v => Number(v.version_number) || 0)
+    if (asset.value?.current_version) existingNums.push(Number(asset.value.current_version))
+    const maxVer = Math.max(0, ...existingNums)
+    const newVersionNumber = maxVer + 1
 
     // First, preserve the current version in asset_versions if not already there
+    const curNum = Number(asset.value.current_version) || 1
     const { data: existingVersions } = await supabase
       .from('asset_versions')
-      .select('version_number')
+      .select('version_id, version_number')
       .eq('asset_id', asset.value.asset_id)
-      .eq('version_number', currentVersion)
+      .eq('version_number', curNum)
 
     if (!existingVersions || existingVersions.length === 0) {
       const { error: saveOldError } = await supabase
         .from('asset_versions')
         .insert({
           asset_id: asset.value.asset_id,
-          version_number: currentVersion,
-          uploaded_by: asset.value.uploaded_by,
+          version_number: curNum,
+          uploaded_by: asset.value.uploaded_by || userId,
           file_name: asset.value.file_name,
           file_path: asset.value.file_path,
           file_type: asset.value.file_type,
@@ -674,30 +724,12 @@ onMounted(() => {
               <span>Compare ({{ computedVersions.length }})</span>
             </button>
 
-            <button 
-              v-if="asset.status !== 'Approved'" 
-              class="btn-studio-approve" 
-              @click="updateStatus('Approved')"
-              title="Grant official administrative approval"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-                <polyline points="20 6 9 17 4 12" stroke-linecap="round" stroke-linejoin="round"/>
+            <div class="admin-readonly-badge" title="Approvals and design revisions are handled by Creative Leads">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
               </svg>
-              <span>Approve Asset</span>
-            </button>
-
-            <button 
-              v-if="asset.status !== 'Revision'" 
-              class="btn-studio-revision" 
-              @click="updateStatus('Revision')"
-              title="Send back for revision with feedback"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="1 4 1 10 7 10"/>
-                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
-              </svg>
-              <span>Request Revision</span>
-            </button>
+              <span>Executive View Only</span>
+            </div>
 
             <button class="btn-studio-danger" @click="confirmDelete" title="Permanently delete this asset and its versions">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -716,14 +748,13 @@ onMounted(() => {
             <div class="file-preview-card">
               <div class="card-preview-header">
                 <span class="preview-title">Visual Canvas & Annotation</span>
-                <span class="preview-zoom-hint" v-if="isImage(asset.file_type)">Click anywhere on image to add pinpoint comment</span>
+                <span class="preview-zoom-hint" v-if="isImage(asset.file_type)">Interactive canvas (Pin annotations visible)</span>
               </div>
               <div v-if="isImage(asset.file_type)" class="file-preview-image">
                 <AssetAnnotator 
                   :asset="asset" 
                   :comments="assetComments" 
-                  :read-only="false"
-                  @comment-added="data => submitComment(data.commentText, data.annotation)"
+                  :read-only="true"
                 />
               </div>
               <div v-else class="file-preview-doc">
@@ -859,11 +890,14 @@ onMounted(() => {
                     v{{ ver.version_number }}
                   </div>
                   <div class="version-info-wrap">
-                    <div class="version-primary-row">
+                    <div class="version-primary-row" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                       <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-name-link">
                         {{ ver.file_name }}
                       </a>
-                      <span v-if="ver.isActive" class="active-badge-chip">Live Version</span>
+                      <span class="version-status-pill" :class="'pill-' + getVersionStatusInfo(ver).class">
+                        {{ getVersionStatusInfo(ver).icon }} {{ getVersionStatusInfo(ver).label }}
+                      </span>
+                      <span v-if="ver.isActive" class="active-badge-chip">Live</span>
                     </div>
                     <div class="version-meta-tags">
                       <span class="v-tag">{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
@@ -894,26 +928,13 @@ onMounted(() => {
                 <span class="comments-count-pill">{{ assetComments.length }} comments</span>
               </div>
 
-              <!-- Quick Comment Form -->
-              <form @submit.prevent="submitComment(newCommentText)" class="inline-comment-form">
-                <textarea 
-                  v-model="newCommentText" 
-                  placeholder="Type an administrative review note, feedback, or instruction..." 
-                  class="comment-input"
-                  rows="2"
-                ></textarea>
-                <div class="form-action-row">
-                  <span class="comment-hint">Press Post to notify team members</span>
-                  <button 
-                    type="submit" 
-                    class="btn-studio-primary btn-sm" 
-                    :disabled="commentSubmitting || !newCommentText.trim()"
-                  >
-                    <span v-if="commentSubmitting">Posting...</span>
-                    <span v-else>Post Comment</span>
-                  </button>
-                </div>
-              </form>
+              <!-- Read-only Review Notice -->
+              <div class="admin-readonly-feedback-notice">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+                </svg>
+                <span>Read-Only Review Feed — Review annotations & comments are managed by Creative Leads.</span>
+              </div>
 
               <!-- Comments List -->
               <div v-if="commentsLoading" class="comments-loading">
@@ -2110,5 +2131,68 @@ onMounted(() => {
   color: #64748b;
   line-height: 1.5;
   margin: 0 0 20px;
+}
+
+.version-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.version-status-pill.pill-approved {
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+}
+
+.version-status-pill.pill-revision {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.version-status-pill.pill-pending {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.version-status-pill.pill-superseded {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
+}
+
+.admin-readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #f8fafc;
+  color: #475569;
+  border: 1px solid #e2e8f0;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.admin-readonly-feedback-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 12.5px;
+  color: #64748b;
+  font-weight: 600;
+  margin-bottom: 16px;
 }
 </style>

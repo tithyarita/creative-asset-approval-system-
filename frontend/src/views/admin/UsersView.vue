@@ -1,11 +1,13 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { createClient } from '@supabase/supabase-js'
 import { useAdminStore } from '../../stores/admin'
 
+const route = useRoute()
 const adminStore = useAdminStore()
 
 // Main state
@@ -261,18 +263,30 @@ async function fetchUsers() {
 
     const { data: projects } = await supabase
       .from('projects')
-      .select('manager_lead_name, designer_name')
+      .select('project_id, project_name, client_name, status, start_date, manager_lead_name, creative_lead_id, designer_name, created_at')
+      .order('created_at', { ascending: false })
 
-    const projectCounts = {}
-    if (projects) {
-      for (const p of projects) {
-        if (p.manager_lead_name) {
-          projectCounts[p.manager_lead_name] = (projectCounts[p.manager_lead_name] || 0) + 1
-        }
-        if (p.designer_name) {
-          projectCounts[p.designer_name] = (projectCounts[p.designer_name] || 0) + 1
-        }
-      }
+    const allProjects = projects || []
+
+    let allTasks = []
+    try {
+      const { data: tasksData } = await supabase
+        .from('project_tasks')
+        .select('*')
+        .order('created_at', { ascending: false })
+      allTasks = tasksData || []
+    } catch (e) {
+      console.warn('project_tasks fetch notice:', e)
+    }
+
+    let allAssignments = []
+    try {
+      const { data: assignmentsData } = await supabase
+        .from('task_assignments')
+        .select('*')
+      allAssignments = assignmentsData || []
+    } catch (e) {
+      console.warn('task_assignments fetch notice:', e)
     }
 
     users.value = (data || []).map(r => {
@@ -298,7 +312,101 @@ async function fetchUsers() {
 
       const isActive = r.active !== false
       const userName = r.name || r.full_name || 'Unnamed'
-      const userProjectCount = projectCounts[userName] || 0
+      const isDesigner = (r.role && r.role.trim().toLowerCase() === 'designer')
+
+      // Find all projects linked to this user as creative lead or designer
+      const userProjects = allProjects.filter(p => {
+        const idMatch = (p.creative_lead_id && (p.creative_lead_id === r.user_id || p.creative_lead_id === dbId))
+        const leadNameMatch = p.manager_lead_name && userName && p.manager_lead_name.trim().toLowerCase() === userName.trim().toLowerCase()
+        const designerMatch = p.designer_name && userName && p.designer_name.trim().toLowerCase() === userName.trim().toLowerCase()
+        return idMatch || leadNameMatch || designerMatch
+      }).map(p => {
+        const rawStatus = p.status || 'Pending'
+        const creativeLeadStatus = ['Planning', 'Draft'].includes(rawStatus) ? 'Pending' : rawStatus
+        const progress = creativeLeadStatus === 'Completed' || creativeLeadStatus === 'Approved' ? 100 : creativeLeadStatus === 'Pending' ? 15 : 60
+        return {
+          id: p.project_id,
+          name: p.project_name || 'Untitled Project',
+          client: p.client_name || 'Internal Client',
+          status: creativeLeadStatus,
+          startDate: p.start_date ? formatDate(p.start_date) : null,
+          progress,
+          raw: p
+        }
+      })
+
+      // Separate projects handled right now (active) vs complete
+      const activeProjects = userProjects.filter(p => 
+        !['Completed', 'Approved', 'Rejected'].includes(p.status)
+      )
+      const completedProjects = userProjects.filter(p => 
+        ['Completed', 'Approved'].includes(p.status)
+      )
+
+      // Resolve tasks for designer
+      const designerAssignedTaskIds = new Set()
+      allAssignments.forEach(a => {
+        if (a.designer_id && (a.designer_id === r.user_id || a.designer_id === dbId)) {
+          designerAssignedTaskIds.add(a.task_id)
+        }
+      })
+
+      const designerProjectIds = new Set()
+      allProjects.forEach(p => {
+        const idMatch = p.designer_id && (p.designer_id === r.user_id || p.designer_id === dbId)
+        const nameMatch = p.designer_name && userName && p.designer_name.trim().toLowerCase() === userName.trim().toLowerCase()
+        if (idMatch || nameMatch) {
+          designerProjectIds.add(p.project_id)
+        }
+      })
+
+      const designerTasks = allTasks.filter(t => {
+        const idDirect = t.designer_id && (t.designer_id === r.user_id || t.designer_id === dbId)
+        const nameDirect = t.designer_name && userName && t.designer_name.trim().toLowerCase() === userName.trim().toLowerCase()
+        const assignedDirect = t.assigned_to && userName && t.assigned_to.trim().toLowerCase() === userName.trim().toLowerCase()
+        return designerAssignedTaskIds.has(t.task_id) ||
+               (t.project_id && designerProjectIds.has(t.project_id)) ||
+               idDirect || nameDirect || assignedDirect
+      }).map(t => {
+        const parentProj = allProjects.find(p => p.project_id === t.project_id)
+        const rawStatus = t.status || 'Pending'
+        const designerStatus = ['Planning', 'Draft'].includes(rawStatus)
+          ? 'Pending'
+          : ['Completed', 'Complete'].includes(rawStatus)
+            ? 'Submitted'
+            : rawStatus
+
+        let progress = 20
+        if (['Approved', 'Completed', 'Complete'].includes(designerStatus)) progress = 100
+        else if (designerStatus === 'Submitted') progress = 85
+        else if (['Revise', 'Revision'].includes(designerStatus)) progress = 60
+        else if (designerStatus === 'In Progress') progress = 50
+
+        return {
+          id: t.task_id,
+          name: t.task_name || 'Untitled Task',
+          projectName: parentProj?.project_name || 'General Project',
+          projectId: t.project_id,
+          status: designerStatus,
+          startDate: t.start_date ? formatDate(t.start_date) : null,
+          deadline: (t.due_date || t.deadline) ? formatDate(t.due_date || t.deadline) : null,
+          dueDate: (t.due_date || t.deadline) ? formatDate(t.due_date || t.deadline) : null,
+          progress,
+          raw: t
+        }
+      })
+
+      const activeTasks = designerTasks.filter(t => 
+        !['Completed', 'Complete', 'Approved'].includes(t.status)
+      )
+      const completedTasks = designerTasks.filter(t => 
+        ['Completed', 'Complete', 'Approved'].includes(t.status)
+      )
+
+      const activeCount = isDesigner ? activeTasks.length : activeProjects.length
+      const completedCount = isDesigner ? completedTasks.length : completedProjects.length
+      const totalUnits = isDesigner ? designerTasks.length : userProjects.length
+      const completionRate = totalUnits > 0 ? Math.round((completedCount / totalUnits) * 100) : 0
 
       return {
         id: dbId,
@@ -310,8 +418,21 @@ async function fetchUsers() {
         phone_number: r.phone_number || '',
         role: r.role || 'Designer',
         active: isActive,
-        projects: userProjectCount,
+        isDesigner,
+        projects: userProjects.length,
+        allProjects: userProjects,
+        activeProjects,
+        completedProjects,
+        tasks: designerTasks,
+        activeTasks,
+        completedTasks,
+        totalTasks: designerTasks.length,
+        activeCount,
+        completedCount,
+        totalProjects: userProjects.length,
+        completionRate,
         lastActive: formatLastActive(lastSeen),
+        joinedDate: formatDate(r.created_at),
         avatar_url: r.avatar_url || r.avatar || null,
         raw: r,
       }
@@ -322,6 +443,7 @@ async function fetchUsers() {
   } finally {
     loading.value = false
     isRefreshing.value = false
+    checkRouteUserDetail()
   }
 }
 
@@ -427,6 +549,30 @@ function closeUserDetailsModal() {
   showUserDetailsModal.value = false
   selectedUserDetail.value = null
 }
+
+function checkRouteUserDetail() {
+  const target = route.query.viewUser || route.query.userId || route.query.user
+  if (target && users.value.length > 0) {
+    const targetStr = String(target).trim().toLowerCase()
+    const found = users.value.find(u => {
+      const uId = String(u.id || '').toLowerCase()
+      const uUserId = String(u.user_id || '').toLowerCase()
+      const uName = String(u.name || '').trim().toLowerCase()
+      const uEmail = String(u.email || '').trim().toLowerCase()
+      return uId === targetStr || uUserId === targetStr || uName === targetStr || uEmail === targetStr
+    })
+    if (found) {
+      openUserDetails(found)
+    }
+  }
+}
+
+watch(
+  () => [route.query.viewUser, route.query.userId, route.query.user, users.value.length],
+  () => {
+    checkRouteUserDetail()
+  }
+)
 
 function handleAvatarChange(e) {
   const f = e.target.files && e.target.files[0]
@@ -633,9 +779,7 @@ async function deleteUser(user, e) {
     const { error: authError } = await supabase.rpc('delete_auth_user', {
       target_user_id: userId,
     })
-    if (authError) {
-      await supabase.from('users').delete().eq(user.dbIdField || 'id', user.dbIdValue || user.id)
-    }
+    if (authError) throw authError
 
     showToast(`User ${user.name || user.email} deleted successfully`)
     await fetchUsers()
@@ -645,9 +789,29 @@ async function deleteUser(user, e) {
   }
 }
 
+let usersSubscription = null
+
 onMounted(() => {
   fetchUsers()
   adminStore.fetchStats()
+
+  usersSubscription = supabase
+    .channel('admin-users-channel')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => {
+      fetchUsers()
+      adminStore.fetchStats()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchUsers()
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (usersSubscription) {
+    supabase.removeChannel(usersSubscription)
+    usersSubscription = null
+  }
 })
 </script>
 
@@ -986,12 +1150,28 @@ onMounted(() => {
 
             <!-- Workload & Activity Pill Group -->
             <div class="card-meta-chips">
-              <div class="meta-chip workload" :class="{ active: user.projects > 0 }">
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-                </svg>
-                <span>{{ user.projects }} {{ user.projects === 1 ? 'Project' : 'Projects' }}</span>
-              </div>
+              <template v-if="user.isDesigner">
+                <div class="meta-chip workload" :class="{ active: (user.activeCount || 0) > 0 }">
+                  <span class="chip-icon">⚡</span>
+                  <span>{{ user.activeCount || 0 }} {{ (user.activeCount || 0) === 1 ? 'Task' : 'Tasks' }} Handled Now</span>
+                </div>
+                <div v-if="(user.completedCount || 0) > 0" class="meta-chip complete active">
+                  <span class="chip-icon">✓</span>
+                  <span>{{ user.completedCount }} Complete</span>
+                </div>
+              </template>
+              <template v-else>
+                <div class="meta-chip workload" :class="{ active: (user.activeCount || 0) > 0 }">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                  </svg>
+                  <span>{{ user.activeCount || 0 }} {{ (user.activeCount || 0) === 1 ? 'Project' : 'Projects' }} Handled Now</span>
+                </div>
+                <div v-if="(user.completedCount || 0) > 0" class="meta-chip complete active">
+                  <span class="chip-icon">✓</span>
+                  <span>{{ user.completedCount }} Complete</span>
+                </div>
+              </template>
               <div class="meta-chip activity">
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
                   <circle cx="12" cy="12" r="10"/>
@@ -1109,11 +1289,27 @@ onMounted(() => {
 
                 <!-- Workload -->
                 <td class="td-workload">
-                  <div class="meta-chip workload" :class="{ active: user.projects > 0 }">
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
-                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-                    </svg>
-                    <span>{{ user.projects }} {{ user.projects === 1 ? 'Project' : 'Projects' }}</span>
+                  <div class="workload-pill-group-cell">
+                    <template v-if="user.isDesigner">
+                      <span class="workload-chip-badge" :class="(user.activeCount || 0) > 0 ? 'chip-active-work' : 'chip-idle'">
+                        <span class="chip-icon">⚡</span>
+                        <strong>{{ user.activeCount || 0 }}</strong> {{ (user.activeCount || 0) === 1 ? 'Active Task' : 'Active Tasks' }}
+                      </span>
+                      <span v-if="(user.completedCount || 0) > 0" class="workload-chip-badge chip-completed" style="margin-left: 6px;">
+                        <span class="chip-icon">✓</span>
+                        <strong>{{ user.completedCount }}</strong> Complete
+                      </span>
+                    </template>
+                    <template v-else>
+                      <span class="workload-chip-badge" :class="(user.activeCount || 0) > 0 ? 'chip-active-work' : 'chip-idle'">
+                        <span class="chip-icon">📁</span>
+                        <strong>{{ user.activeCount || 0 }}</strong> {{ (user.activeCount || 0) === 1 ? 'Active Project' : 'Active Projects' }}
+                      </span>
+                      <span v-if="(user.completedCount || 0) > 0" class="workload-chip-badge chip-completed" style="margin-left: 6px;">
+                        <span class="chip-icon">✓</span>
+                        <strong>{{ user.completedCount }}</strong> Complete
+                      </span>
+                    </template>
                   </div>
                 </td>
 
@@ -1230,20 +1426,21 @@ onMounted(() => {
         </div>
 
       <!-- =========================================================
-           USER DETAILS MODAL (Creative Modal Style)
+           USER DETAILS MODAL (Creative Modal Style - Full Breakdown)
            ========================================================= -->
       <div
         v-if="showUserDetailsModal && selectedUserDetail"
         class="creative-modal-overlay"
         @click.self="closeUserDetailsModal"
       >
-        <div class="creative-modal-card">
+        <div class="creative-modal-card user-detail-expanded-modal">
           <div class="modal-top-bar">
             <div class="modal-badge-group">
               <span class="modal-role-pill" :style="{ background: getRoleMeta(selectedUserDetail.role).bg, color: getRoleMeta(selectedUserDetail.role).text }">
                 {{ selectedUserDetail.role }}
               </span>
               <span class="modal-status-badge" :class="selectedUserDetail.active ? 'active' : 'inactive'">
+                <span class="chip-dot"></span>
                 {{ selectedUserDetail.active ? 'Active' : 'Inactive' }}
               </span>
             </div>
@@ -1262,31 +1459,288 @@ onMounted(() => {
                 <span v-else class="modal-avatar-initials">
                   {{ getInitials(selectedUserDetail.name) }}
                 </span>
+                <span class="online-indicator" :class="{ 'is-active': selectedUserDetail.active }"></span>
               </div>
               <div class="modal-titles">
-                <h3 class="modal-name">{{ selectedUserDetail.name }}</h3>
-                <span class="modal-email">{{ selectedUserDetail.email }}</span>
+                <div class="modal-name-row">
+                  <h3 class="modal-name">{{ selectedUserDetail.name }}</h3>
+                  <span class="lead-capacity-chip" :class="(selectedUserDetail.activeCount || 0) === 0 ? 'cap-available' : (selectedUserDetail.activeCount || 0) <= 3 ? 'cap-optimal' : 'cap-high'">
+                    {{ (selectedUserDetail.activeCount || 0) === 0 ? 'Available' : (selectedUserDetail.activeCount || 0) <= 3 ? 'Optimal' : 'High Workload' }}
+                  </span>
+                </div>
+                <div class="modal-contact-row">
+                  <span class="modal-email">{{ selectedUserDetail.email }}</span>
+                  <span v-if="selectedUserDetail.phone_number" class="modal-contact-sep">·</span>
+                  <span v-if="selectedUserDetail.phone_number" class="modal-phone">📞 {{ selectedUserDetail.phone_number }}</span>
+                </div>
+                <span v-if="selectedUserDetail.user_id" class="modal-id-tag">ID: {{ selectedUserDetail.user_id }}</span>
               </div>
             </div>
 
-            <!-- Details Grid -->
-            <div class="modal-grid-stats">
-              <div class="stat-box">
-                <span class="stat-label">Phone</span>
-                <span class="stat-val">{{ selectedUserDetail.phone_number || 'Not specified' }}</span>
+            <!-- Meta Chips Row -->
+            <!-- Meta Chips Row -->
+            <div class="card-meta-chips" style="margin-bottom: 16px;">
+              <div class="meta-chip workload" :class="{ active: (selectedUserDetail.activeCount || 0) > 0 }">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+                <span>{{ selectedUserDetail.activeCount || 0 }} {{ selectedUserDetail.isDesigner ? 'Tasks' : 'Projects' }} Handled Right Now</span>
               </div>
-              <div class="stat-box">
-                <span class="stat-label">Workload</span>
-                <span class="stat-val highlight">{{ selectedUserDetail.projects }} Active Projects</span>
+              <div class="meta-chip complete" :class="{ active: (selectedUserDetail.completedCount || 0) > 0 }">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+                </svg>
+                <span>{{ selectedUserDetail.completedCount || 0 }} {{ selectedUserDetail.isDesigner ? 'Tasks' : 'Projects' }} Complete</span>
               </div>
-              <div class="stat-box">
-                <span class="stat-label">Last Active</span>
-                <span class="stat-val">{{ selectedUserDetail.lastActive }}</span>
+              <div class="meta-chip activity">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+                </svg>
+                <span>Last: {{ selectedUserDetail.lastActive }}</span>
               </div>
-              <div class="stat-box">
-                <span class="stat-label">Joined</span>
-                <span class="stat-val">{{ formatDate(selectedUserDetail.raw?.created_at) }}</span>
+              <div class="meta-chip joined">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+                </svg>
+                <span>Joined {{ selectedUserDetail.joinedDate || formatDate(selectedUserDetail.raw?.created_at) }}</span>
               </div>
+            </div>
+
+            <!-- 3 KPI Workload Metrics Row (Dynamic based on role) -->
+            <div class="lead-metrics-row" style="margin-bottom: 20px;">
+              <!-- Handle Right Now (Active) -->
+              <div class="workload-stat-box active-workload-box">
+                <div class="stat-top-line">
+                  <span class="stat-icon-mini">⚡</span>
+                  <span class="stat-title-label">
+                    {{ selectedUserDetail.isDesigner ? 'TASKS HANDLING RIGHT NOW' : 'HANDLING RIGHT NOW' }}
+                  </span>
+                </div>
+                <div class="stat-number-line">
+                  <span class="stat-big-num active-color">{{ selectedUserDetail.activeCount || 0 }}</span>
+                  <span class="stat-unit-label">
+                    active {{ selectedUserDetail.isDesigner ? ((selectedUserDetail.activeCount || 0) === 1 ? 'task' : 'tasks') : ((selectedUserDetail.activeCount || 0) === 1 ? 'project' : 'projects') }}
+                  </span>
+                </div>
+                <span class="stat-status-sub">
+                  {{ (selectedUserDetail.activeCount || 0) > 0 ? (selectedUserDetail.isDesigner ? 'Assigned tasks in execution' : 'Currently in execution') : (selectedUserDetail.isDesigner ? 'No active tasks' : 'No active projects') }}
+                </span>
+              </div>
+
+              <!-- Complete (Delivered) -->
+              <div class="workload-stat-box completed-workload-box">
+                <div class="stat-top-line">
+                  <span class="stat-icon-mini">✅</span>
+                  <span class="stat-title-label">
+                    {{ selectedUserDetail.isDesigner ? 'COMPLETE TASKS' : 'COMPLETE PROJECTS' }}
+                  </span>
+                </div>
+                <div class="stat-number-line">
+                  <span class="stat-big-num complete-color">{{ selectedUserDetail.completedCount || 0 }}</span>
+                  <span class="stat-unit-label">
+                    delivered {{ selectedUserDetail.isDesigner ? ((selectedUserDetail.completedCount || 0) === 1 ? 'task' : 'tasks') : ((selectedUserDetail.completedCount || 0) === 1 ? 'project' : 'projects') }}
+                  </span>
+                </div>
+                <span class="stat-status-sub">
+                  {{ (selectedUserDetail.completedCount || 0) > 0 ? (selectedUserDetail.isDesigner ? 'Approved & submitted deliverables' : 'Sign-off complete') : 'None completed yet' }}
+                </span>
+              </div>
+
+              <!-- Overall Progress / Velocity -->
+              <div class="workload-stat-box summary-workload-box">
+                <div class="stat-top-line">
+                  <span class="stat-icon-mini">📊</span>
+                  <span class="stat-title-label">
+                    {{ selectedUserDetail.isDesigner ? 'TASK VELOCITY' : 'COMPLETION VELOCITY' }}
+                  </span>
+                </div>
+                <div class="stat-number-line">
+                  <span class="stat-big-num rate-color">{{ selectedUserDetail.completionRate || 0 }}%</span>
+                  <span class="stat-unit-label">
+                    of {{ selectedUserDetail.isDesigner ? (selectedUserDetail.totalTasks || 0) : (selectedUserDetail.totalProjects || 0) }} total
+                  </span>
+                </div>
+                <div class="mini-progress-track">
+                  <div
+                    class="mini-progress-bar"
+                    :style="{ width: `${selectedUserDetail.completionRate || 0}%` }"
+                  ></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Rich Breakdown List -->
+            <div class="modal-rich-breakdown-wrapper">
+              <!-- === CASE 1: DESIGNER TASKS BREAKDOWN === -->
+              <template v-if="selectedUserDetail.isDesigner">
+                <!-- Group 1: Tasks Handled Right Now -->
+                <div class="drawer-group">
+                  <div class="drawer-group-head">
+                    <span class="group-title-text">⚡ Tasks ({{ selectedUserDetail.tasks?.length || 0 }})</span>
+                    <span class="group-sub-text">Assigned tasks and their current workflow status</span>
+                  </div>
+
+                  <div v-if="!selectedUserDetail.tasks || selectedUserDetail.tasks.length === 0" class="drawer-empty-group">
+                    <span>No tasks currently assigned to this designer.</span>
+                  </div>
+
+                  <div v-else class="drawer-projects-list">
+                    <div
+                      v-for="task in selectedUserDetail.tasks"
+                      :key="task.id"
+                      class="drawer-project-item"
+                    >
+                      <div class="proj-main-info">
+                        <span class="proj-item-name">{{ task.name }}</span>
+                        <span class="proj-client-tag">📁 {{ task.projectName }}</span>
+                      </div>
+
+                      <div class="proj-status-cluster">
+                        <span class="proj-status-pill" :class="task.status === 'Approved' ? 'pill-green' : task.status === 'In Progress' || task.status === 'Submitted' ? 'pill-blue' : (task.status === 'Revise' || task.status === 'Revision') ? 'pill-amber' : 'pill-slate'">
+                          {{ task.status }}
+                        </span>
+                        <span v-if="task.deadline" class="proj-date-pill">Due {{ task.deadline }}</span>
+                        <span v-else-if="task.startDate" class="proj-date-pill">Started {{ task.startDate }}</span>
+                      </div>
+
+                      <div class="proj-progress-col">
+                        <div class="proj-progress-track">
+                          <div class="proj-progress-fill" :style="{ width: `${task.progress}%` }"></div>
+                        </div>
+                        <span class="proj-pct-text">{{ task.progress }}%</span>
+                      </div>
+
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Group 2: Complete Tasks -->
+                <div v-if="false" class="drawer-group" style="margin-top: 14px;">
+                  <div class="drawer-group-head">
+                    <span class="group-title-text">✅ Complete Tasks ({{ selectedUserDetail.completedTasks?.length || 0 }})</span>
+                    <span class="group-sub-text">Approved deliverables and submitted milestone tasks</span>
+                  </div>
+
+                  <div v-if="!selectedUserDetail.completedTasks || selectedUserDetail.completedTasks.length === 0" class="drawer-empty-group">
+                    <span>No completed tasks recorded yet.</span>
+                  </div>
+
+                  <div v-else class="drawer-projects-list">
+                    <div
+                      v-for="task in selectedUserDetail.completedTasks"
+                      :key="task.id"
+                      class="drawer-project-item completed-item"
+                    >
+                      <div class="proj-main-info">
+                        <span class="proj-item-name">{{ task.name }}</span>
+                        <span class="proj-client-tag">📁 {{ task.projectName }}</span>
+                      </div>
+
+                      <div class="proj-status-cluster">
+                        <span class="proj-status-pill pill-green">
+                          {{ task.status }}
+                        </span>
+                        <span v-if="task.deadline" class="proj-date-pill">Finished</span>
+                      </div>
+
+                      <div class="proj-progress-col">
+                        <div class="proj-progress-track">
+                          <div class="proj-progress-fill green" style="width: 100%;"></div>
+                        </div>
+                        <span class="proj-pct-text green">100%</span>
+                      </div>
+
+                    </div>
+                  </div>
+                </div>
+              </template>
+
+              <!-- === CASE 2: CREATIVE LEAD / MANAGER PROJECTS BREAKDOWN === -->
+              <template v-else>
+                <!-- Group 1: Handled Right Now -->
+                <div class="drawer-group">
+                  <div class="drawer-group-head">
+                    <span class="group-title-text">⚡ Projects ({{ selectedUserDetail.allProjects?.length || 0 }})</span>
+                    <span class="group-sub-text">Assigned projects and their current workflow status</span>
+                  </div>
+
+                  <div v-if="!selectedUserDetail.allProjects || selectedUserDetail.allProjects.length === 0" class="drawer-empty-group">
+                    <span>No projects currently assigned to this lead.</span>
+                  </div>
+
+                  <div v-else class="drawer-projects-list">
+                    <div
+                      v-for="proj in selectedUserDetail.allProjects"
+                      :key="proj.id"
+                      class="drawer-project-item"
+                    >
+                      <div class="proj-main-info">
+                        <router-link :to="`/admin/projects/${proj.id}`" class="proj-item-name">
+                          {{ proj.name }}
+                        </router-link>
+                        <span class="proj-client-tag">🏢 {{ proj.client }}</span>
+                      </div>
+
+                      <div class="proj-status-cluster">
+                        <span class="proj-status-pill" :class="['Approved', 'Completed'].includes(proj.status) ? 'pill-green' : proj.status === 'In Progress' || proj.status === 'Submitted' ? 'pill-blue' : proj.status === 'Revise' || proj.status === 'Revision' ? 'pill-amber' : 'pill-slate'">
+                          {{ proj.status }}
+                        </span>
+                        <span v-if="proj.startDate" class="proj-date-pill">Started {{ proj.startDate }}</span>
+                      </div>
+
+                      <div class="proj-progress-col">
+                        <div class="proj-progress-track">
+                          <div class="proj-progress-fill" :style="{ width: `${proj.progress}%` }"></div>
+                        </div>
+                        <span class="proj-pct-text">{{ proj.progress }}%</span>
+                      </div>
+
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Group 2: Completed Projects -->
+                <div v-if="false" class="drawer-group" style="margin-top: 14px;">
+                  <div class="drawer-group-head">
+                    <span class="group-title-text">✅ Complete Projects ({{ selectedUserDetail.completedProjects?.length || 0 }})</span>
+                    <span class="group-sub-text">Delivered and approved campaigns</span>
+                  </div>
+
+                  <div v-if="!selectedUserDetail.completedProjects || selectedUserDetail.completedProjects.length === 0" class="drawer-empty-group">
+                    <span>No completed projects recorded yet.</span>
+                  </div>
+
+                  <div v-else class="drawer-projects-list">
+                    <div
+                      v-for="proj in selectedUserDetail.completedProjects"
+                      :key="proj.id"
+                      class="drawer-project-item completed-item"
+                    >
+                      <div class="proj-main-info">
+                        <router-link :to="`/admin/projects/${proj.id}`" class="proj-item-name">
+                          {{ proj.name }}
+                        </router-link>
+                        <span class="proj-client-tag">🏢 {{ proj.client }}</span>
+                      </div>
+
+                      <div class="proj-status-cluster">
+                        <span class="proj-status-pill pill-green">
+                          {{ proj.status }}
+                        </span>
+                        <span v-if="proj.startDate" class="proj-date-pill">Started {{ proj.startDate }}</span>
+                      </div>
+
+                      <div class="proj-progress-col">
+                        <div class="proj-progress-track">
+                          <div class="proj-progress-fill green" style="width: 100%;"></div>
+                        </div>
+                        <span class="proj-pct-text green">100%</span>
+                      </div>
+
+                    </div>
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -1302,7 +1756,7 @@ onMounted(() => {
                 <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
                 <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
               </svg>
-              Edit Member
+              <span>Edit Member</span>
             </button>
           </div>
         </div>
@@ -2183,6 +2637,16 @@ onMounted(() => {
 }
 
 .meta-chip.workload.active {
+  background: #eff6ff;
+  color: #0152cc;
+}
+
+.meta-chip.complete {
+  background: #f8fafc;
+  color: #64748b;
+}
+
+.meta-chip.complete.active {
   background: #ecfdf5;
   color: #059669;
 }
@@ -2191,6 +2655,42 @@ onMounted(() => {
   background: #f8fafc;
   color: #64748b;
   border: 1px solid #f1f5f9;
+}
+
+.workload-pill-group-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.workload-chip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chip-active-work {
+  background: #eff6ff;
+  color: #0152cc;
+  border: 1px solid #dbeafe;
+}
+
+.chip-completed {
+  background: #ecfdf5;
+  color: #059669;
+  border: 1px solid #d1fae5;
+}
+
+.chip-idle {
+  background: #f8fafc;
+  color: #94a3b8;
+  border: 1px solid #e2e8f0;
 }
 
 /* Card Review Bar */
@@ -2820,6 +3320,316 @@ onMounted(() => {
 
 .stat-val.highlight {
   color: #0152cc;
+}
+.stat-val.active-highlight {
+  color: #2563eb;
+}
+.stat-val.complete-highlight {
+  color: #059669;
+}
+
+.user-detail-expanded-modal {
+  width: 780px;
+  max-width: 95vw;
+}
+
+.modal-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.modal-contact-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.modal-contact-sep {
+  color: #94a3b8;
+}
+
+.modal-phone {
+  font-size: 13px;
+  color: #475569;
+  font-weight: 600;
+}
+
+.modal-id-tag {
+  font-size: 11px;
+  font-family: monospace;
+  color: #94a3b8;
+  margin-top: 3px;
+  display: inline-block;
+}
+
+.lead-capacity-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.lead-capacity-chip.cap-available {
+  background: #ecfdf5;
+  color: #059669;
+}
+
+.lead-capacity-chip.cap-optimal {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.lead-capacity-chip.cap-high {
+  background: #fffbeb;
+  color: #d97706;
+}
+
+/* 3 KPI Workload Comparison Row */
+.lead-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.workload-stat-box {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workload-stat-box.active-workload-box {
+  background: #f0f7ff;
+  border-color: #bfdbfe;
+}
+
+.workload-stat-box.completed-workload-box {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.workload-stat-box.summary-workload-box {
+  background: #faf5ff;
+  border-color: #e9d5ff;
+}
+
+.stat-top-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stat-icon-mini {
+  font-size: 13px;
+}
+
+.stat-title-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #475569;
+}
+
+.stat-number-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 2px 0;
+}
+
+.stat-big-num {
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.stat-big-num.active-color { color: #0152cc; }
+.stat-big-num.complete-color { color: #059669; }
+.stat-big-num.rate-color { color: #7e22ce; }
+
+.stat-unit-label {
+  font-size: 11.5px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.stat-status-sub {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.mini-progress-track {
+  width: 100%;
+  height: 6px;
+  background: #e9d5ff;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.mini-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #9333ea, #7e22ce);
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+/* Rich Project Breakdown Container */
+.modal-rich-breakdown-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.drawer-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drawer-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.group-title-text {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.group-sub-text {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.drawer-empty-group {
+  padding: 10px 14px;
+  background: #f8fafc;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #94a3b8;
+  font-style: italic;
+  border: 1px dashed #e2e8f0;
+}
+
+.drawer-projects-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawer-project-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+  padding: 10px 14px;
+  border-radius: 10px;
+  transition: all 0.15s ease;
+}
+
+.drawer-project-item:hover {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.03);
+}
+
+.drawer-project-item.completed-item {
+  background: #fcfdfd;
+}
+
+.proj-main-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+}
+
+.proj-item-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+  text-decoration: none;
+}
+
+.proj-item-name:hover {
+  color: #0152cc;
+}
+
+.proj-client-tag {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.proj-status-cluster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.proj-status-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.pill-blue { background: #eff6ff; color: #1d4ed8; }
+.pill-slate { background: #f1f5f9; color: #475569; }
+.pill-green { background: #ecfdf5; color: #047857; }
+
+.proj-date-pill {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.proj-progress-col {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 120px;
+}
+
+.proj-progress-track {
+  flex: 1;
+  height: 6px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.proj-progress-fill {
+  height: 100%;
+  background: #0152cc;
+  border-radius: 999px;
+}
+
+.proj-progress-fill.green {
+  background: #10b981;
+}
+
+.proj-pct-text {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0152cc;
+  min-width: 32px;
+  text-align: right;
+}
+
+.proj-pct-text.green {
+  color: #10b981;
 }
 
 /* Modal Form Elements */

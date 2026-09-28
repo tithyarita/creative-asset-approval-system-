@@ -3,7 +3,6 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { supabase } from '../lib/supabase'
-import { dispatchTelegramNotification } from '../services/telegramService'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -119,10 +118,6 @@ function setupNotificationsListener() {
 					checkUnreadNotifications()
 					showToast(payload.new.title, payload.new.message)
 				}
-				// Dispatch to Telegram Bot (targeted to recipient user_id)
-				dispatchTelegramNotification(payload.new).catch(err => {
-					console.warn('Telegram notification dispatch failed:', err)
-				})
 			}
 		)
 		.on('postgres_changes',

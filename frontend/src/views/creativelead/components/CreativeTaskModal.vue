@@ -43,7 +43,7 @@ watch(() => props.task, (newVal) => {
     form.value = {
       task_name: newVal.task_name,
       description: newVal.description || '',
-      status: newVal.status,
+      status: (newVal.status === 'Completed' || newVal.status === 'Approval') ? 'Approved' : newVal.status,
       start_date: newVal.start_date ? newVal.start_date.split('T')[0] : '',
       due_date: newVal.due_date ? newVal.due_date.split('T')[0] : '',
       designer_ids: [],
@@ -134,7 +134,8 @@ async function handleSave() {
             <select v-model="form.status">
               <option value="Pending">Pending</option>
               <option value="In Progress">In Progress</option>
-              <option value="Completed">Completed</option>
+              <option value="Submitted">Submitted</option>
+              <option value="Approved">Approved</option>
               <option value="On Hold">On Hold</option>
             </select>
           </div>

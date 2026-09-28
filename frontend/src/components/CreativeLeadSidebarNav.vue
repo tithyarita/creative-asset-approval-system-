@@ -57,7 +57,7 @@ const mainNavItems = [
     route: '/creativelead/dashboard',
   },
   {
-    label: 'Designer Management',
+    label: 'Designers & Workload',
     icon: 'users',
     route: '/creativelead/designers',
   },

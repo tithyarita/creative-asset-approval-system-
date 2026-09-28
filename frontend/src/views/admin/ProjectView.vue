@@ -4,6 +4,8 @@ import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
+import { resolveProjectStatus, getLocalDateString } from '../../utils/projectStatus'
+import { notifyTelegramProjectAssigned } from '../../services/telegramService'
 
 const router = useRouter()
 const route = useRoute()
@@ -72,6 +74,30 @@ const editForm = ref({
   status: 'Planning',
   start_date: '',
 })
+
+// Auto-adjust status when start_date changes in Edit modal
+watch(
+  () => editForm.value.start_date,
+  (newDate) => {
+    if (!newDate) return
+    if (['Completed', 'Approved', 'On Hold', 'Rejected'].includes(editForm.value.status)) {
+      return
+    }
+    editForm.value.status = resolveProjectStatus(editForm.value.status, newDate)
+  }
+)
+
+// Auto-adjust status when start_date changes in Create modal
+watch(
+  () => newProject.value.start_date,
+  (newDate) => {
+    if (!newDate) {
+      newProject.value.status = 'Planning'
+      return
+    }
+    newProject.value.status = resolveProjectStatus('Planning', newDate)
+  }
+)
 
 // KPI Metrics Cards
 const statsCards = computed(() => {
@@ -373,7 +399,24 @@ async function fetchProjects() {
         }
       }
 
-      const progress = getProgressFromStatus(p.status)
+      // Check status against start date:
+      // If start date is in the future (> today) -> Planning
+      // If start date is today or in the past (<= today) -> In Progress
+      const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
+
+      if (
+        resolvedStatus !== p.status &&
+        !['Completed', 'Approved', 'On Hold', 'Rejected'].includes(p.status)
+      ) {
+        supabase
+          .from('projects')
+          .update({ status: resolvedStatus, updated_at: new Date().toISOString() })
+          .eq('project_id', p.project_id)
+          .then(() => {})
+          .catch((err) => console.warn('Auto-sync project status error:', err))
+      }
+
+      const progress = getProgressFromStatus(resolvedStatus)
 
       return {
         id: p.project_id || p.id,
@@ -381,23 +424,22 @@ async function fetchProjects() {
         name: p.project_name || 'Untitled Project',
         client: p.client_name || 'Internal Client',
         description: p.description || '',
-        status: p.status || 'Planning',
-        statusClass: getStatusClass(p.status),
+        status: resolvedStatus,
+        statusClass: getStatusClass(resolvedStatus),
         startDate: p.start_date || null,
         progress,
-        barColor: getProgressColor(progress, p.status),
+        barColor: getProgressColor(progress, resolvedStatus),
         manager: p.manager_lead_name || 'Unassigned',
         designer: p.designer_name || 'Unassigned',
         projects_files: files,
-        raw: p,
+        raw: { ...p, status: resolvedStatus },
         clientApproved: approvedProjectIds.has(p.project_id),
       }
     })
 
     const queryProjectId = route.query.projectId
     if (queryProjectId) {
-      const proj = projects.value.find((p) => p.project_id === queryProjectId)
-      if (proj) openDetailModal(proj)
+      router.push({ name: 'admin-project-detail', params: { projectId: queryProjectId } })
     }
   } catch (err) {
     console.error('fetchProjects error', err)
@@ -501,6 +543,7 @@ async function createProject() {
       if (leadUser) creativeLeadId = leadUser.user_id
     }
 
+    const resolvedStatus = resolveProjectStatus('Planning', newProject.value.start_date)
     const payload = {
       project_name: newProject.value.project_name.trim(),
       client_name: newProject.value.client_name.trim() || 'Internal Client',
@@ -508,7 +551,7 @@ async function createProject() {
       manager_lead_name: newProject.value.manager_lead_name || null,
       creative_lead_id: creativeLeadId,
       designer_name: newProject.value.designer_name || null,
-      status: newProject.value.status || 'Planning',
+      status: resolvedStatus,
       start_date: newProject.value.start_date || null,
     }
 
@@ -529,6 +572,32 @@ async function createProject() {
       }
     }
 
+    // Dispatch Telegram Notifications for assignments
+    if (creativeLeadId) {
+      notifyTelegramProjectAssigned({
+        projectId: inserted.project_id,
+        projectName: payload.project_name,
+        userId: creativeLeadId,
+        userName: newProject.value.manager_lead_name,
+        userRole: 'Creative Lead',
+        assignedByName: 'Admin',
+      }).catch((err) => console.warn('notifyTelegramProjectAssigned (lead) error:', err))
+    }
+
+    if (newProject.value.designer_name && newProject.value.designer_name !== 'Unassigned') {
+      const matchedDesigner = designersList.value.find(
+        (d) => d.name?.toLowerCase().trim() === newProject.value.designer_name.toLowerCase().trim()
+      )
+      notifyTelegramProjectAssigned({
+        projectId: inserted.project_id,
+        projectName: payload.project_name,
+        userId: matchedDesigner?.user_id,
+        userName: newProject.value.designer_name,
+        userRole: 'Designer',
+        assignedByName: 'Admin',
+      }).catch((err) => console.warn('notifyTelegramProjectAssigned (designer) error:', err))
+    }
+
     showCreateModal.value = false
     showToast(`Project "${newProject.value.project_name}" created successfully!`)
     await fetchProjects()
@@ -543,14 +612,16 @@ async function createProject() {
 function openEditModal(proj, e) {
   if (e) e.stopPropagation()
   editingProject.value = proj
+  const startDateStr = proj.startDate ? proj.startDate.split('T')[0] : ''
+  const resolvedStatus = resolveProjectStatus(proj.status, startDateStr)
   editForm.value = {
     project_name: proj.name,
     client_name: proj.client,
     description: proj.description,
     manager_lead_name: proj.manager === 'Unassigned' ? '' : proj.manager,
     designer_name: proj.designer === 'Unassigned' ? '' : proj.designer,
-    status: proj.status,
-    start_date: proj.startDate ? proj.startDate.split('T')[0] : '',
+    status: resolvedStatus,
+    start_date: startDateStr,
   }
   editExistingFiles.value = [...(proj.projects_files || [])]
   editProjectFiles.value = []
@@ -567,6 +638,10 @@ async function updateProject() {
   loading.value = true
   try {
     const projectId = editingProject.value.project_id
+    const prevLeadName = editingProject.value.manager
+    const prevLeadId = editingProject.value.raw?.creative_lead_id
+    const prevDesigner = editingProject.value.designer
+
     let creativeLeadId = null
     if (editForm.value.manager_lead_name) {
       const { data: leadUser } = await supabase
@@ -583,6 +658,7 @@ async function updateProject() {
       allFiles = [...allFiles, ...newUrls]
     }
 
+    const resolvedStatus = resolveProjectStatus(editForm.value.status, editForm.value.start_date)
     const payload = {
       project_name: editForm.value.project_name.trim(),
       client_name: editForm.value.client_name.trim(),
@@ -590,7 +666,7 @@ async function updateProject() {
       manager_lead_name: editForm.value.manager_lead_name || null,
       creative_lead_id: creativeLeadId,
       designer_name: editForm.value.designer_name || null,
-      status: editForm.value.status,
+      status: resolvedStatus,
       start_date: editForm.value.start_date || null,
       projects_file: allFiles.length > 0 ? JSON.stringify(allFiles) : null,
       updated_at: new Date().toISOString(),
@@ -598,6 +674,37 @@ async function updateProject() {
 
     const { error } = await supabase.from('projects').update(payload).eq('project_id', projectId)
     if (error) throw error
+
+    // Dispatch Telegram notification if Creative Lead was newly assigned or changed
+    if (creativeLeadId && (creativeLeadId !== prevLeadId || editForm.value.manager_lead_name !== prevLeadName)) {
+      notifyTelegramProjectAssigned({
+        projectId,
+        projectName: payload.project_name,
+        userId: creativeLeadId,
+        userName: editForm.value.manager_lead_name,
+        userRole: 'Creative Lead',
+        assignedByName: 'Admin',
+      }).catch((err) => console.warn('notifyTelegramProjectAssigned (lead update) error:', err))
+    }
+
+    // Dispatch Telegram notification if Designer was newly assigned or changed
+    if (
+      editForm.value.designer_name &&
+      editForm.value.designer_name !== 'Unassigned' &&
+      editForm.value.designer_name !== prevDesigner
+    ) {
+      const matchedDesigner = designersList.value.find(
+        (d) => d.name?.toLowerCase().trim() === editForm.value.designer_name.toLowerCase().trim()
+      )
+      notifyTelegramProjectAssigned({
+        projectId,
+        projectName: payload.project_name,
+        userId: matchedDesigner?.user_id,
+        userName: editForm.value.designer_name,
+        userRole: 'Designer',
+        assignedByName: 'Admin',
+      }).catch((err) => console.warn('notifyTelegramProjectAssigned (designer update) error:', err))
+    }
 
     showEditModal.value = false
     editingProject.value = null
@@ -647,11 +754,12 @@ async function deleteProject(proj, e) {
   }
 }
 
-// Project Details & Asset Inspection
+// Project Details & Full Workspace Inspection
 function openDetailModal(proj) {
-  viewingProject.value = proj
-  showDetailModal.value = true
-  fetchProjectAssets(proj.project_id)
+  const pId = proj.project_id || proj.id
+  if (pId) {
+    router.push({ name: 'admin-project-detail', params: { projectId: pId } })
+  }
 }
 
 async function fetchProjectAssets(projectId) {
@@ -696,6 +804,12 @@ onMounted(() => {
   const realtimeSubscription = supabase
     .channel('admin-projects-channel')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchProjects()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => {
+      fetchUsers()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => {
       fetchProjects()
     })
     .subscribe()
@@ -1257,26 +1371,6 @@ onMounted(() => {
               </div>
 
               <div class="form-item">
-                <label class="item-label">Assigned Designer</label>
-                <select v-model="newProject.designer_name" class="creative-input">
-                  <option value="">Unassigned</option>
-                  <option v-for="u in designersList" :key="u.name" :value="u.name">
-                    {{ u.name }}
-                  </option>
-                </select>
-              </div>
-
-              <div class="form-item">
-                <label class="item-label">Initial Status</label>
-                <select v-model="newProject.status" class="creative-input">
-                  <option value="Planning">Planning</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Approved">Approved</option>
-                  <option value="Completed">Completed</option>
-                </select>
-              </div>
-
-              <div class="form-item">
                 <label class="item-label">Start Date</label>
                 <input
                   v-model="newProject.start_date"
@@ -1400,17 +1494,7 @@ onMounted(() => {
                 </select>
               </div>
 
-              <div class="form-item">
-                <label class="item-label">Status</label>
-                <select v-model="editForm.status" class="creative-input">
-                  <option value="Planning">Planning</option>
-                  <option value="In Progress">In Progress</option>
-                  <option value="Approved">Approved</option>
-                  <option value="Completed">Completed</option>
-                </select>
-              </div>
-
-              <div class="form-item">
+              <div class="form-item full-span">
                 <label class="item-label">Start Date</label>
                 <input
                   v-model="editForm.start_date"

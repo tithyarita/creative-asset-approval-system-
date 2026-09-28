@@ -350,13 +350,40 @@ export async function sendTestNotification(botToken, chatId) {
  */
 export async function enrichNotificationDetails(notification) {
   const details = {
-    actorName: null,
-    actorRole: null,
+    actorName: notification.actor_name || null,
+    actorRole: notification.actor_role || null,
     projectName: null,
     assetName: null,
+    taskName: notification.task_name || null,
+    recipientRole: null,
   }
 
   try {
+    // 0. Fetch recipient user role if user_id present
+    if (notification.user_id) {
+      const { data: recUser } = await supabase
+        .from('users')
+        .select('role')
+        .eq('user_id', notification.user_id)
+        .maybeSingle()
+      if (recUser?.role) details.recipientRole = recUser.role
+    }
+
+    // 0.1 Fetch task details if task_id is present
+    if (notification.task_id) {
+      const { data: taskData } = await supabase
+        .from('project_tasks')
+        .select('task_name, project_id')
+        .eq('task_id', notification.task_id)
+        .maybeSingle()
+      if (taskData) {
+        if (!details.taskName) details.taskName = taskData.task_name
+        if (!notification.project_id && taskData.project_id) {
+          notification.project_id = taskData.project_id
+        }
+      }
+    }
+
     // 1. Fetch asset details if asset_id is present
     if (notification.asset_id) {
       const { data: asset } = await supabase
@@ -462,6 +489,10 @@ export async function formatNotificationToTelegram(notification) {
       emojiHeader = '📋'
       typeLabel = 'New Task Assigned'
       actorLabel = 'Assigned By'
+      if (notification.action_link) {
+        actionLink = notification.action_link
+        actionText = notification.action_text || 'Open Task & Project Workspace'
+      }
       break
     case 'asset_uploaded':
       emojiHeader = '🎨'
@@ -521,6 +552,11 @@ export async function formatNotificationToTelegram(notification) {
     text += `📁 <b>Project:</b> ${escapeHtml(meta.projectName)}\n`
   }
 
+  // Task Line
+  if (meta.taskName) {
+    text += `📋 <b>Task:</b> ${escapeHtml(meta.taskName)}\n`
+  }
+
   // Asset Line
   if (meta.assetName) {
     text += `🎨 <b>Asset:</b> ${escapeHtml(meta.assetName)}\n`
@@ -539,16 +575,23 @@ export async function formatNotificationToTelegram(notification) {
   }
 
   // Direct Interactive Action Links
-  // 1. Specific Asset or Action Link (e.g. Review & Inspect Asset, View Revision Feedback)
-  if (actionLink && actionText) {
-    text += `👉 <a href="${actionLink}">${actionText}</a>\n`
+  // 1. Specific Asset or Action Link (e.g. Review & Inspect Asset, View Revision Feedback, or Task Link)
+  const finalActionLink = notification.action_link || actionLink
+  const finalActionText = notification.action_text || actionText
+  if (finalActionLink && finalActionText) {
+    text += `👉 <a href="${finalActionLink}">${finalActionText}</a>\n`
   }
 
   // 2. Open Project Workspace link if project_id exists
-  if (notification.project_id) {
-    const projectWorkspaceUrl = `${baseUrl}/creativelead/projects/${notification.project_id}`
+  if (notification.project_id && (!finalActionLink || !finalActionLink.includes(notification.project_id))) {
+    let projectWorkspaceUrl = `${baseUrl}/creativelead/projects/${notification.project_id}`
+    if (meta.recipientRole === 'Designer') {
+      projectWorkspaceUrl = `${baseUrl}/designer/projects?projectId=${notification.project_id}`
+    } else if (meta.recipientRole === 'Admin' || meta.recipientRole === 'Super Admin') {
+      projectWorkspaceUrl = `${baseUrl}/admin/projects?projectId=${notification.project_id}`
+    }
     text += `👉 <a href="${projectWorkspaceUrl}">Open Project Workspace</a>\n`
-  } else if (!actionLink) {
+  } else if (!finalActionLink && !notification.project_id) {
     // If no specific asset action and no project_id, show Open Dashboard linking to /login
     text += `👉 <a href="${DASHBOARD_LOGIN_URL}">Open Dashboard</a>\n`
   }
@@ -608,11 +651,86 @@ export async function getSystemTelegramSettings() {
   return null
 }
 
+const recentDispatches = new Map()
+
+export function isRecentDuplicate(notification) {
+  if (!notification) return false
+
+  const userId = String(notification.user_id || 'all').trim()
+  const projectId = String(notification.project_id || '').trim()
+  const assetId = String(notification.asset_id || '').trim()
+  let type = String(notification.type || 'general').trim()
+  const title = String(notification.title || '').toLowerCase()
+  const msg = String(notification.message || '').toLowerCase()
+
+  // 1. Normalize misclassified types from database trigger
+  // (e.g. database trigger inserting task assignments with type 'project_assigned')
+  if (type === 'project_assigned' && (msg.includes('assigned to task') || title.includes('task'))) {
+    type = 'task_assigned'
+  }
+
+  // 2. Extract task identifier from task_id or message text (e.g. task "banner1")
+  let taskIdentifier = String(notification.task_id || '').trim()
+  if (!taskIdentifier) {
+    const taskMatch = msg.match(/task\s+["']?([^"']+)["']?/)
+    if (taskMatch) {
+      taskIdentifier = taskMatch[1].trim()
+    }
+  }
+
+  // 3. Normalized core message signature (strip out variable actor suffixes like " by jessika" or punctuation)
+  const normalizedMsg = msg
+    .replace(/\s+by\s+[^.]+/i, '')
+    .replace(/[^a-z0-9]/g, '')
+    .substring(0, 60)
+
+  // Specific key
+  const specificKey = `${type}:${userId}:${projectId}:${assetId}:${taskIdentifier}:${normalizedMsg}`
+  const now = Date.now()
+  const lastTime = recentDispatches.get(specificKey)
+  if (lastTime && now - lastTime < 30000) {
+    return true
+  }
+  recentDispatches.set(specificKey, now)
+
+  // Broad key for task assignments to the same user and project within 30 seconds
+  if (type === 'task_assigned') {
+    const broadKey = `task_assigned:${userId}:${projectId}:${taskIdentifier || normalizedMsg}`
+    const lastBroad = recentDispatches.get(broadKey)
+    if (lastBroad && now - lastBroad < 30000) {
+      return true
+    }
+    recentDispatches.set(broadKey, now)
+  }
+
+  // Broad key for project assignments to the same user and project within 30 seconds
+  if (type === 'project_assigned') {
+    const broadProjKey = `project_assigned:${userId}:${projectId}`
+    const lastProj = recentDispatches.get(broadProjKey)
+    if (lastProj && now - lastProj < 30000) {
+      return true
+    }
+    recentDispatches.set(broadProjKey, now)
+  }
+
+  // Housekeeping: purge entries older than 60s
+  if (recentDispatches.size > 300) {
+    for (const [k, v] of recentDispatches.entries()) {
+      if (now - v > 60000) recentDispatches.delete(k)
+    }
+  }
+  return false
+}
+
 /**
  * Dispatch a notification to Telegram if enabled
  */
 export async function dispatchTelegramNotification(notification) {
   try {
+    if (isRecentDuplicate(notification)) {
+      return { skipped: true, reason: 'Duplicate notification suppressed within debounce window' }
+    }
+
     const localConfig = getTelegramConfig()
     const dbSettings = await getSystemTelegramSettings()
 
@@ -632,11 +750,22 @@ export async function dispatchTelegramNotification(notification) {
     // Collect target chat IDs (deduplicated)
     const targetChatIds = new Set()
 
+    // 0. Try direct target chat ID if explicitly specified
+    if (notification.target_chat_id && String(notification.target_chat_id).trim()) {
+      targetChatIds.add(String(notification.target_chat_id).trim())
+    }
+
     // 1. Try recipient user's personal telegram_chat_id first
-    if (notification.user_id && isTelegramChatIdColumnAvailable) {
-      const userChatId = await getUserTelegramChatId(notification.user_id)
-      if (userChatId && String(userChatId).trim()) {
-        targetChatIds.add(String(userChatId).trim())
+    const recipientUserIds = []
+    if (notification.user_id) recipientUserIds.push(notification.user_id)
+    if (Array.isArray(notification.user_ids)) recipientUserIds.push(...notification.user_ids)
+
+    for (const uid of recipientUserIds) {
+      if (isTelegramChatIdColumnAvailable && uid) {
+        const userChatId = await getUserTelegramChatId(uid)
+        if (userChatId && String(userChatId).trim()) {
+          targetChatIds.add(String(userChatId).trim())
+        }
       }
     }
 
@@ -1004,3 +1133,220 @@ export async function notifyTelegramProjectCompleted({ projectId, projectName, c
     console.error('notifyTelegramProjectCompleted error:', err)
   }
 }
+
+/**
+ * Direct Event Dispatcher: User Assigned to Project (Creative Lead or Designer)
+ */
+export async function notifyTelegramProjectAssigned({
+  projectId,
+  projectName,
+  userId,
+  userName,
+  userRole = 'Creative Lead',
+  assignedById = null,
+  assignedByName = 'Admin',
+}) {
+  try {
+    let targetUserId = userId
+    let role = userRole || 'Creative Lead'
+
+    // 1. Resolve user ID if only name was provided
+    if (!targetUserId && userName) {
+      const { data: userRow } = await supabase
+        .from('users')
+        .select('user_id, role')
+        .eq('name', userName)
+        .maybeSingle()
+      if (userRow) {
+        targetUserId = userRow.user_id
+        if (userRow.role) role = userRow.role
+      }
+    }
+
+    // 2. Resolve project name if missing
+    let pName = projectName
+    if (!pName && projectId) {
+      const { data: proj } = await supabase
+        .from('projects')
+        .select('project_name')
+        .eq('project_id', projectId)
+        .maybeSingle()
+      if (proj?.project_name) pName = proj.project_name
+    }
+
+    // 3. Resolve assigner name if assignedById provided
+    let assigner = assignedByName || 'Admin'
+    if (assignedById && (!assignedByName || assignedByName === 'Admin')) {
+      const { data: u } = await supabase
+        .from('users')
+        .select('name')
+        .eq('user_id', assignedById)
+        .maybeSingle()
+      if (u?.name) assigner = u.name
+    }
+
+    // 4. Ensure in-app notification exists for target user
+    if (targetUserId) {
+      try {
+        const tenSecondsAgo = new Date(Date.now() - 10000).toISOString()
+        const { data: existing } = await supabase
+          .from('notifications')
+          .select('notification_id')
+          .eq('user_id', targetUserId)
+          .eq('project_id', projectId)
+          .eq('type', 'project_assigned')
+          .gte('created_at', tenSecondsAgo)
+          .limit(1)
+
+        if (!existing || existing.length === 0) {
+          await supabase.from('notifications').insert({
+            user_id: targetUserId,
+            project_id: projectId,
+            title: 'Project Assigned',
+            message: `You have been assigned as ${role} for project "${pName || 'Project'}" by ${assigner}.`,
+            type: 'project_assigned',
+          })
+        }
+      } catch (err) {
+        console.warn('Error verifying in-app notification for project assignment:', err)
+      }
+    }
+
+    const notification = {
+      type: 'project_assigned',
+      user_id: targetUserId,
+      project_id: projectId,
+      actor_name: assigner,
+      actor_role: 'Admin',
+      title: 'New Project Assigned',
+      message: `You have been assigned as ${role} for project "${pName || 'Project'}" by ${assigner}.`,
+    }
+
+    return await dispatchTelegramNotification(notification)
+  } catch (err) {
+    console.error('notifyTelegramProjectAssigned error:', err)
+  }
+}
+
+/**
+ * Direct Event Dispatcher: Task Assigned to Designer
+ */
+export async function notifyTelegramTaskAssigned({
+  taskId,
+  taskName,
+  projectId,
+  projectName,
+  designerId,
+  designerName,
+  assignedById = null,
+  assignedByName = null,
+}) {
+  try {
+    let targetUserId = designerId
+
+    // 1. Resolve designer ID if only name was provided
+    if (!targetUserId && designerName) {
+      const { data: userRow } = await supabase
+        .from('users')
+        .select('user_id')
+        .eq('name', designerName)
+        .maybeSingle()
+      if (userRow) targetUserId = userRow.user_id
+    }
+
+    // 2. Resolve task name & project ID if missing
+    let tName = taskName
+    let pId = projectId
+    if (taskId && (!tName || !pId)) {
+      const { data: tData } = await supabase
+        .from('project_tasks')
+        .select('task_name, project_id')
+        .eq('task_id', taskId)
+        .maybeSingle()
+      if (tData) {
+        if (!tName) tName = tData.task_name
+        if (!pId) pId = tData.project_id
+      }
+    }
+
+    // 3. Resolve project name if missing
+    let pName = projectName
+    if (pId && !pName) {
+      const { data: pData } = await supabase
+        .from('projects')
+        .select('project_name')
+        .eq('project_id', pId)
+        .maybeSingle()
+      if (pData) pName = pData.project_name
+    }
+
+    // 4. Resolve assigner name
+    let assigner = assignedByName
+    if (assignedById && !assigner) {
+      const { data: u } = await supabase
+        .from('users')
+        .select('name, role')
+        .eq('user_id', assignedById)
+        .maybeSingle()
+      if (u?.name) assigner = u.name
+    }
+
+    // 5. Ensure in-app notification exists for designer
+    if (targetUserId) {
+      try {
+        const thirtySecondsAgo = new Date(Date.now() - 30000).toISOString()
+        const { data: existing } = await supabase
+          .from('notifications')
+          .select('notification_id, type, message')
+          .eq('user_id', targetUserId)
+          .eq('project_id', pId)
+          .gte('created_at', thirtySecondsAgo)
+          .limit(5)
+
+        const matchingNotif = (existing || []).find(
+          (n) =>
+            n.type === 'task_assigned' ||
+            (n.type === 'project_assigned' && n.message && n.message.includes('assigned to task'))
+        )
+
+        if (!matchingNotif) {
+          await supabase.from('notifications').insert({
+            user_id: targetUserId,
+            project_id: pId,
+            title: 'Task Assigned',
+            message: `You have been assigned to task "${tName || 'Task'}" in project "${pName || 'Project'}"${assigner ? ` by ${assigner}` : ''}.`,
+            type: 'task_assigned',
+          })
+        } else if (matchingNotif.type === 'project_assigned') {
+          // Normalize mislabeled trigger row so UI pill badge displays "Task Assigned" instead of "Project Assigned"
+          await supabase
+            .from('notifications')
+            .update({ type: 'task_assigned', title: 'Task Assigned' })
+            .eq('notification_id', matchingNotif.notification_id)
+        }
+      } catch (err) {
+        console.warn('Error verifying in-app notification for task assignment:', err)
+      }
+    }
+
+    const baseUrl = getAppBaseUrl()
+    const notification = {
+      type: 'task_assigned',
+      user_id: targetUserId,
+      project_id: pId,
+      task_id: taskId,
+      task_name: tName,
+      actor_name: assigner || 'Creative Lead',
+      actor_role: 'Creative Lead',
+      title: 'New Task Assigned',
+      message: `You have been assigned to task "${tName || 'Task'}" in project "${pName || 'Project'}"${assigner ? ` by ${assigner}` : ''}.`,
+      action_link: pId ? `${baseUrl}/designer/projects?projectId=${pId}` : null,
+      action_text: 'Open Task & Project Workspace',
+    }
+
+    return await dispatchTelegramNotification(notification)
+  } catch (err) {
+    console.error('notifyTelegramTaskAssigned error:', err)
+  }
+}
+

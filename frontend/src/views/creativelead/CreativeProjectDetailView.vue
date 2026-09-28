@@ -21,7 +21,10 @@ const project = ref(null)
 const loading = ref(true)
 
 const breadcrumbs = computed(() => [
-  { label: 'Project Management', to: '/creativelead/projects' },
+  { 
+    label: 'Project Management', 
+    to: route.path.startsWith('/admin') ? '/admin/projects' : '/creativelead/projects' 
+  },
   { label: project.value?.name || project.value?.project_name || 'Project Details' }
 ])
 const taskViewMode = ref('list')
@@ -85,7 +88,18 @@ const derivedProjectStatus = computed(() => {
 const filteredTasks = computed(() => {
   let tasks = creativeStore.activeProjectTasks || []
   if (taskStatusFilter.value !== 'All') {
-    tasks = tasks.filter(t => t.status === taskStatusFilter.value)
+    tasks = tasks.filter(t => {
+      if (taskStatusFilter.value === 'Approved') {
+        return t.status === 'Approval' || t.status === 'Approved' || t.status === 'Completed'
+      }
+      if (taskStatusFilter.value === 'Submitted') {
+        return t.status === 'Submitted'
+      }
+      if (taskStatusFilter.value === 'Pending') {
+        return t.status === 'Pending' || t.status === 'On Hold'
+      }
+      return t.status === taskStatusFilter.value
+    })
   }
   if (taskSearch.value.trim()) {
     const q = taskSearch.value.toLowerCase()
@@ -99,11 +113,29 @@ const filteredTasks = computed(() => {
   return tasks
 })
 
+function formatTaskStatus(status) {
+  if (status === 'Completed' || status === 'Approval' || status === 'Approved') return 'Approved'
+  return status
+}
+
+function getTasksForKanbanCol(col) {
+  if (col === 'Approved') {
+    return filteredTasks.value.filter(t => t.status === 'Approval' || t.status === 'Approved' || t.status === 'Completed')
+  }
+  if (col === 'Submitted') {
+    return filteredTasks.value.filter(t => t.status === 'Submitted')
+  }
+  if (col === 'Pending') {
+    return filteredTasks.value.filter(t => t.status === 'Pending' || t.status === 'On Hold')
+  }
+  return filteredTasks.value.filter(t => t.status === col)
+}
+
 // Task stats
 const taskStats = computed(() => {
   const all = creativeStore.activeProjectTasks || []
   const total = all.length
-  const completed = all.filter(t => t.status === 'Completed').length
+  const completed = all.filter(t => t.status === 'Approval' || t.status === 'Approved' || t.status === 'Completed').length
   const inProgress = all.filter(t => t.status === 'In Progress').length
   const pending = all.filter(t => t.status === 'Pending' || t.status === 'On Hold').length
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0
@@ -153,6 +185,9 @@ function getTaskStatusClass(status) {
   const map = {
     'Pending': 'planning',
     'In Progress': 'progress',
+    'Submitted': 'submitted',
+    'Approved': 'completed',
+    'Approved': 'completed',
     'Completed': 'completed',
     'On Hold': 'planning',
   }
@@ -221,11 +256,19 @@ function getStatusClassFromAssets(status) {
 }
 
 function goBack() {
-  router.push({ name: 'creativelead-projects' })
+  if (route.path.startsWith('/admin')) {
+    router.push({ name: 'admin-projects' })
+  } else {
+    router.push({ name: 'creativelead-projects' })
+  }
 }
 
 function viewAssetDetail(asset) {
-  router.push({ name: 'creativelead-asset-detail', params: { assetId: asset.asset_id } })
+  if (route.path.startsWith('/admin')) {
+    router.push({ name: 'admin-asset-detail', params: { assetId: asset.asset_id } })
+  } else {
+    router.push({ name: 'creativelead-asset-detail', params: { assetId: asset.asset_id } })
+  }
 }
 
 function openFileInNewTab(url) {
@@ -508,6 +551,9 @@ onMounted(() => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks', filter: `project_id=eq.${pId}` }, () => {
         creativeStore.fetchProjectTasks(pId)
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => {
+        creativeStore.fetchProjectTasks(pId)
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'assets', filter: `project_id=eq.${pId}` }, () => {
         creativeStore.fetchProjectAssets(pId, authStore.user?.id)
       })
@@ -644,17 +690,17 @@ watch(() => route.params.projectId, (newId) => {
             </div>
           </div>
 
-          <!-- Lead & Assigned Team -->
+          <!-- Lead & Supervision -->
           <div class="stat-card">
             <div class="stat-icon-box amber">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             </div>
             <div class="stat-content">
-              <span class="stat-label">Team Allocation</span>
+              <span class="stat-label">Creative Lead</span>
               <div class="stat-value-row">
-                <span class="stat-meta-name" :title="project.manager">Lead: {{ project.manager }}</span>
+                <span class="stat-meta-name" :title="project.manager">{{ project.manager || 'Unassigned' }}</span>
               </div>
-              <span class="stat-sub-text">Designer: {{ project.designer || 'Not assigned' }}</span>
+              <span v-if="project.designer" class="stat-sub-text">Designer: {{ project.designer }}</span>
             </div>
           </div>
 
@@ -745,7 +791,7 @@ watch(() => route.params.projectId, (newId) => {
 
                 <div class="task-filter-pills">
                   <button 
-                    v-for="status in ['All', 'Pending', 'In Progress', 'Completed']" 
+                    v-for="status in ['All', 'Pending', 'In Progress', 'Submitted', 'Approved']" 
                     :key="status"
                     class="filter-pill-btn"
                     :class="{ active: taskStatusFilter === status }"
@@ -788,14 +834,14 @@ watch(() => route.params.projectId, (newId) => {
                       <div class="task-main-info">
                         <div class="task-header-line">
                           <h4 class="task-title-text">{{ task.task_name }}</h4>
-                          <span class="task-status-pill" :class="getTaskStatusClass(task.status)">{{ task.status }}</span>
+                          <span class="task-status-pill" :class="getTaskStatusClass(task.status)">{{ formatTaskStatus(task.status) }}</span>
                         </div>
                         <p v-if="task.description" class="task-description-text">{{ task.description }}</p>
                         
                         <div class="task-footer-meta">
                           <div class="task-dates-group">
                             <span v-if="task.start_date" class="date-chip">Start: {{ formatDate(task.start_date) }}</span>
-                            <span v-if="task.due_date" class="date-chip due" :class="{ 'is-overdue': new Date(task.due_date) < new Date() && task.status !== 'Completed' }">
+                            <span v-if="task.due_date" class="date-chip due" :class="{ 'is-overdue': new Date(task.due_date) < new Date() && task.status !== 'Completed' && task.status !== 'Submitted' }">
                               📅 Due: {{ formatDate(task.due_date) }}
                             </span>
                           </div>
@@ -832,7 +878,7 @@ watch(() => route.params.projectId, (newId) => {
                 <div v-else-if="taskViewMode === 'kanban'" class="kanban-wrapper">
                   <div class="kanban-grid">
                     <div 
-                      v-for="col in ['Pending', 'In Progress', 'Completed']" 
+                      v-for="col in ['Pending', 'In Progress', 'Submitted', 'Approved']" 
                       :key="col" 
                       class="kanban-column"
                       @dragover.prevent
@@ -844,20 +890,20 @@ watch(() => route.params.projectId, (newId) => {
                           <span class="col-name">{{ col }}</span>
                         </div>
                         <span class="col-count-pill">
-                          {{ filteredTasks.filter(t => t.status === col).length }}
+                          {{ getTasksForKanbanCol(col).length }}
                         </span>
                       </div>
 
                       <div class="kanban-col-body">
                         <div 
-                          v-if="filteredTasks.filter(t => t.status === col).length === 0" 
+                          v-if="getTasksForKanbanCol(col).length === 0" 
                           class="kanban-col-empty"
                         >
                           Drag tasks here
                         </div>
 
                         <div 
-                          v-for="task in filteredTasks.filter(t => t.status === col)" 
+                          v-for="task in getTasksForKanbanCol(col)" 
                           :key="task.task_id"
                           class="kanban-task-card"
                           draggable="true"
@@ -892,7 +938,7 @@ watch(() => route.params.projectId, (newId) => {
                   <ProjectGantt 
                     :tasks="creativeStore.activeProjectTasks"
                     :designers-map="creativeStore.activeTaskDesignersMap"
-                    @update-dates="handleTaskDatesUpdate"
+                    :read-only="true"
                   />
                 </div>
               </div>
@@ -1034,10 +1080,6 @@ watch(() => route.params.projectId, (newId) => {
                   <div class="meta-field-item">
                     <span class="field-label">Creative Lead</span>
                     <span class="field-value-strong">{{ project.manager }}</span>
-                  </div>
-                  <div class="meta-field-item">
-                    <span class="field-label">Assigned Designer</span>
-                    <span class="field-value-strong">{{ project.designer || 'Not assigned' }}</span>
                   </div>
                   <div class="meta-field-item">
                     <span class="field-label">Start Date</span>
@@ -1258,7 +1300,7 @@ watch(() => route.params.projectId, (newId) => {
           <!-- Modal Composer Footer -->
           <div class="discussion-modal-composer">
             <div class="composer-author-hint">
-              <span>Posting as <strong>{{ authStore.user?.user_metadata?.name || 'Creative Lead' }}</strong></span>
+              <span>Posting as <strong>{{ authStore.user?.user_metadata?.name || (route.path.startsWith('/admin') ? 'Admin' : 'Creative Lead') }}</strong></span>
               <span class="composer-shortcut-hint">Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to send</span>
             </div>
             <div class="composer-input-row">
@@ -1959,6 +2001,7 @@ watch(() => route.params.projectId, (newId) => {
 }
 .status-indicator-dot.planning { background: #94a3b8; }
 .status-indicator-dot.progress { background: #0152cc; }
+.status-indicator-dot.submitted { background: #8b5cf6; }
 .status-indicator-dot.completed { background: #10b981; }
 
 .task-main-info {
@@ -1988,6 +2031,7 @@ watch(() => route.params.projectId, (newId) => {
 }
 .task-status-pill.planning { background: #f1f5f9; color: #64748b; }
 .task-status-pill.progress { background: #eff6ff; color: #0152cc; }
+.task-status-pill.submitted { background: #f5f3ff; color: #7c3aed; }
 .task-status-pill.completed { background: #f0fdf4; color: #16a34a; }
 
 .task-description-text {
@@ -2087,9 +2131,9 @@ watch(() => route.params.projectId, (newId) => {
 }
 .kanban-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
-  min-width: 650px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  min-width: 860px;
 }
 .kanban-column {
   background: #f8fafc;
@@ -2118,6 +2162,9 @@ watch(() => route.params.projectId, (newId) => {
 }
 .col-dot.pending { background: #94a3b8; }
 .col-dot.in-progress { background: #0152cc; }
+.col-dot.submitted { background: #8b5cf6; }
+.col-dot.approved,
+.col-dot.approved,
 .col-dot.completed { background: #10b981; }
 .col-name {
   font-size: 13px;

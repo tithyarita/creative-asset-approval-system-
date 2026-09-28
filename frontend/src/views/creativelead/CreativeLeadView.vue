@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth.js'
+import { resolveProjectStatus } from '../../utils/projectStatus.js'
 import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested, notifyTelegramProjectCompleted, notifyTelegramCommentAdded } from '../../services/telegramService'
 
 const route = useRoute()
@@ -465,17 +466,19 @@ function formatAssetStatusLabel(status) {
 }
 
 // Project Status Synchronization
-function getDerivedProjectStatusFromAssets(assetsList, existingProjectStatus = null) {
-  if (!assetsList || assetsList.length === 0) return 'Planning'
+function getDerivedProjectStatusFromAssets(assetsList, existingProjectStatus = null, startDate = null) {
+  if (existingProjectStatus === 'Completed') return 'Completed'
+  if (!assetsList || assetsList.length === 0) {
+    return resolveProjectStatus(existingProjectStatus || 'Planning', startDate)
+  }
   const statuses = assetsList.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
 
-  if (existingProjectStatus === 'Completed') return 'Completed'
   if (allApproved) return 'Approved'
   if (anyRevision || anyPending) return 'In Progress'
-  return 'Planning'
+  return 'In Progress'
 }
 
 async function syncProjectStatus(projectId) {
@@ -489,11 +492,11 @@ async function syncProjectStatus(projectId) {
 
     const { data: currentProj } = await supabase
       .from('projects')
-      .select('status, completed_date')
+      .select('status, completed_date, start_date')
       .eq('project_id', projectId)
       .single()
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(assetsData || [], currentProj?.status)
+    const derivedStatus = getDerivedProjectStatusFromAssets(assetsData || [], currentProj?.status, currentProj?.start_date)
     const updatePayload = { status: derivedStatus }
     if (derivedStatus === 'Completed' && !currentProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
@@ -566,6 +569,38 @@ async function updateStatus(asset, newStatus, e) {
     }
 
     await syncProjectStatus(asset.project_id)
+
+    // Sync matching project_tasks status
+    try {
+      const taskStatusToSet = newStatus === 'Approved' ? 'Approved' : (newStatus === 'Revision' ? 'Revise' : 'Submitted')
+      const { data: matchedTasks } = await supabase
+        .from('project_tasks')
+        .select('task_id, task_name')
+        .eq('project_id', asset.project_id)
+
+      if (matchedTasks && matchedTasks.length > 0) {
+        const target = matchedTasks.find(t =>
+          (t.task_name && asset.asset_name && t.task_name.toLowerCase().trim() === asset.asset_name.toLowerCase().trim()) ||
+          (t.task_name && asset.asset_name && t.task_name.toLowerCase().includes(asset.asset_name.toLowerCase())) ||
+          (t.task_name && asset.asset_name && asset.asset_name.toLowerCase().includes(t.task_name.toLowerCase()))
+        ) || (matchedTasks.length === 1 ? matchedTasks[0] : null)
+
+        if (target) {
+          const { error: taskErr } = await supabase
+            .from('project_tasks')
+            .update({ status: taskStatusToSet })
+            .eq('task_id', target.task_id)
+
+          if (taskErr && taskErr.message?.includes('check constraint')) {
+            const fallback = (taskStatusToSet === 'Approved' || taskStatusToSet === 'Submitted') ? 'Completed' : 'In Progress'
+            await supabase.from('project_tasks').update({ status: fallback }).eq('task_id', target.task_id)
+          }
+        }
+      }
+    } catch (taskSyncErr) {
+      console.warn('Sync project_tasks warning in CreativeLeadView:', taskSyncErr)
+    }
+
     await fetchAssets()
   } catch (err) {
     console.error('updateStatus error', err)
@@ -605,6 +640,15 @@ onMounted(() => {
       { event: '*', schema: 'public', table: 'projects' },
       () => {
         fetchProjects()
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'comments' },
+      () => {
+        if (viewingAsset.value?.asset_id) {
+          fetchComments(viewingAsset.value.asset_id)
+        }
       }
     )
     .subscribe()
@@ -891,63 +935,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- Card Action Review Bar -->
-          <div class="card-action-bar" @click.stop>
-            <div class="quick-review-actions">
-              <!-- Approve button -->
-              <button
-                class="btn-review-act approve-act"
-                :class="{ active: asset.status === 'Approved' }"
-                title="Approve Asset"
-                @click="updateStatus(asset, 'Approved', $event)"
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5">
-                  <polyline points="20 6 9 17 4 12"/>
-                </svg>
-                <span>{{ asset.status === 'Approved' ? 'Approved' : 'Approve' }}</span>
-              </button>
 
-              <!-- Revision button -->
-              <button
-                class="btn-review-act revise-act"
-                :class="{ active: asset.status === 'Revision' }"
-                title="Request Revision"
-                @click="updateStatus(asset, 'Revision', $event)"
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M1 4v6h6M23 20v-6h-6"/>
-                  <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
-                </svg>
-                <span>Revise</span>
-              </button>
-            </div>
-
-            <div class="secondary-actions">
-              <!-- Feedback Comment -->
-              <button
-                class="icon-action-btn"
-                title="Add Review Comment"
-                @click="openCommentModal(asset, $event)"
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                </svg>
-              </button>
-
-              <!-- Open Raw File -->
-              <button
-                class="icon-action-btn"
-                title="Open original file in new tab"
-                @click="openFileInNewTab(asset.file_path)"
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-                  <polyline points="15 3 21 3 21 9"/>
-                  <line x1="10" y1="14" x2="21" y2="3"/>
-                </svg>
-              </button>
-            </div>
-          </div>
         </div>
       </div>
 
@@ -1028,27 +1016,7 @@ onBeforeUnmount(() => {
                 <!-- Actions -->
                 <td class="text-right" @click.stop>
                   <div class="tbl-actions-wrap">
-                    <button
-                      class="tbl-icon-btn approve-tbl-btn"
-                      :class="{ active: asset.status === 'Approved' }"
-                      title="Approve"
-                      @click="updateStatus(asset, 'Approved', $event)"
-                    >
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
-                        <polyline points="20 6 9 17 4 12"/>
-                      </svg>
-                    </button>
-                    <button
-                      class="tbl-icon-btn revise-tbl-btn"
-                      :class="{ active: asset.status === 'Revision' }"
-                      title="Request Revision"
-                      @click="updateStatus(asset, 'Revision', $event)"
-                    >
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M1 4v6h6M23 20v-6h-6"/>
-                        <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
-                      </svg>
-                    </button>
+
                     <button
                       class="tbl-icon-btn"
                       title="Comment"
@@ -1931,7 +1899,7 @@ onBeforeUnmount(() => {
 
 /* Card Body */
 .card-info-body {
-  padding: 14px 16px 10px;
+  padding: 14px 16px 16px;
 }
 
 .card-project-tag {
@@ -2017,6 +1985,26 @@ onBeforeUnmount(() => {
   padding: 10px 14px 12px;
   border-top: 1px solid #f1f5f9;
   background: #fafbfc;
+}
+
+.btn-card-detail {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.btn-card-detail:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
 }
 
 .quick-review-actions {

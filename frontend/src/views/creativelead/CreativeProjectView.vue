@@ -22,7 +22,6 @@ const viewMode = ref('grid') // 'grid' | 'list' | 'kanban'
 const isRefreshing = ref(false)
 
 // Modals
-const showCreateModal = ref(false)
 const showEditModal = ref(false)
 const editingProject = ref(null)
 const showDeleteModal = ref(false)
@@ -196,11 +195,6 @@ function getProgressColor(percent, status) {
 }
 
 // User Actions
-function openCreateModal() {
-  editingProject.value = null
-  showCreateModal.value = true
-}
-
 function openEditModal(proj, event) {
   if (event) event.stopPropagation()
   editingProject.value = proj
@@ -285,6 +279,36 @@ onMounted(async () => {
           creativeStore.fetchProjects(userId)
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'project_tasks' },
+        () => {
+          creativeStore.fetchProjects(userId)
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'assets' },
+        () => {
+          creativeStore.fetchProjects(userId)
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'task_assignments' },
+        () => {
+          creativeStore.fetchProjects(userId)
+          creativeStore.fetchDesigners()
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'users' },
+        () => {
+          creativeStore.fetchUsers()
+          creativeStore.fetchDesigners()
+        }
+      )
       .subscribe()
   }
 })
@@ -324,14 +348,6 @@ onBeforeUnmount(() => {
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
             </svg>
             <span>Refresh</span>
-          </button>
-
-          <button class="btn-primary-create" @click="openCreateModal">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5">
-              <line x1="12" y1="5" x2="12" y2="19"/>
-              <line x1="5" y1="12" x2="19" y2="12"/>
-            </svg>
-            <span>New Project</span>
           </button>
         </div>
       </div>
@@ -472,14 +488,11 @@ onBeforeUnmount(() => {
         </div>
         <h3 class="empty-title">No matching projects found</h3>
         <p class="empty-subtext">
-          {{ searchQuery ? `No results match your search "${searchQuery}". Try a different keyword or reset filters.` : 'You do not have any projects assigned in this category.' }}
+          {{ searchQuery ? `No results match your search "${searchQuery}". Try a different keyword or reset filters.` : 'You do not have any projects assigned. Projects are created and assigned by an Administrator.' }}
         </p>
-        <div class="empty-actions">
-          <button v-if="activeFilterCount > 0" class="btn-secondary" @click="clearFilters">
+        <div v-if="activeFilterCount > 0" class="empty-actions">
+          <button class="btn-secondary" @click="clearFilters">
             Reset Filters
-          </button>
-          <button class="btn-primary-create" @click="openCreateModal">
-            + Create New Project
           </button>
         </div>
       </div>
@@ -759,14 +772,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- ====== FORM MODAL (Create/Edit) ====== -->
-      <CreativeProjectFormModal
-        :show="showCreateModal"
-        :users-list="creativeStore.usersList"
-        @close="showCreateModal = false"
-        @saved="refreshData"
-      />
-
+      <!-- ====== FORM MODAL (Edit Only) ====== -->
       <CreativeProjectFormModal
         :show="showEditModal"
         :project="editingProject"

@@ -1,6 +1,8 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
 import { supabase } from '../../../lib/supabase'
+import { resolveProjectStatus } from '../../../utils/projectStatus'
+import { notifyTelegramProjectAssigned } from '../../../services/telegramService'
 
 const props = defineProps({
   show: {
@@ -25,9 +27,20 @@ const newProject = ref({
   description: '',
   manager_lead_name: '',
   designer_name: '',
-  status: 'Pending',
+  status: 'Planning',
   start_date: '',
 })
+
+watch(
+  () => newProject.value.start_date,
+  (newDate) => {
+    if (!newDate) {
+      newProject.value.status = 'Planning'
+      return
+    }
+    newProject.value.status = resolveProjectStatus('Planning', newDate)
+  }
+)
 
 async function fetchUsersForModal() {
   try {
@@ -102,6 +115,7 @@ async function createProject() {
       }
     }
 
+    const resolvedStatus = resolveProjectStatus('Planning', newProject.value.start_date)
     const payload = {
       project_name: newProject.value.project_name,
       client_name: newProject.value.client_name || 'Internal Client',
@@ -109,7 +123,7 @@ async function createProject() {
       manager_lead_name: newProject.value.manager_lead_name || null,
       creative_lead_id: creativeLeadId,
       designer_name: newProject.value.designer_name || null,
-      status: newProject.value.status || 'Pending',
+      status: resolvedStatus,
       start_date: newProject.value.start_date || null,
     }
 
@@ -126,6 +140,32 @@ async function createProject() {
       if (urls.length > 0) {
         await supabase.from('projects').update({ projects_file: JSON.stringify(urls) }).eq('project_id', projectId)
       }
+    }
+
+    // Dispatch Telegram Notifications for assignments
+    if (creativeLeadId) {
+      notifyTelegramProjectAssigned({
+        projectId,
+        projectName: payload.project_name,
+        userId: creativeLeadId,
+        userName: newProject.value.manager_lead_name,
+        userRole: 'Creative Lead',
+        assignedByName: 'Admin',
+      }).catch((err) => console.warn('notifyTelegramProjectAssigned (lead) error:', err))
+    }
+
+    if (newProject.value.designer_name && newProject.value.designer_name !== 'Unassigned') {
+      const matchedDesigner = designersList.value.find(
+        (d) => d.name?.toLowerCase().trim() === newProject.value.designer_name.toLowerCase().trim()
+      )
+      notifyTelegramProjectAssigned({
+        projectId,
+        projectName: payload.project_name,
+        userId: matchedDesigner?.user_id,
+        userName: newProject.value.designer_name,
+        userRole: 'Designer',
+        assignedByName: 'Admin',
+      }).catch((err) => console.warn('notifyTelegramProjectAssigned (designer) error:', err))
     }
 
     emit('success')
@@ -166,46 +206,29 @@ onMounted(() => {
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Status</label>
-            <select v-model="newProject.status">
-              <option value="Pending">Pending</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Completed">Completed</option>
-            </select>
-          </div>
-          <div class="form-group">
             <label>Creative Lead</label>
             <select v-model="newProject.manager_lead_name">
               <option value="">-- Select --</option>
               <option v-for="u in creativeLeadsList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
             </select>
           </div>
-        </div>
-        <div class="form-group" style="max-width: 280px;">
-          <label>Start Date</label>
-          <input v-model="newProject.start_date" type="date" />
-        </div>
-        <div class="form-row">
           <div class="form-group">
-            <label>Assign Designer</label>
-            <select v-model="newProject.designer_name">
-              <option value="">-- Select --</option>
-              <option v-for="u in designersList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
-            </select>
+            <label>Start Date</label>
+            <input v-model="newProject.start_date" type="date" />
           </div>
-          <div class="form-group">
-            <label>Project Files (Image/Video/Doc)</label>
-            <div class="file-upload-wrapper">
-              <input type="file" multiple accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleProjectFilesChange" class="file-input" id="createFiles" />
-              <label for="createFiles" class="file-upload-label">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
-                {{ projectFiles.length > 0 ? projectFiles.length + ' file(s) selected' : 'Choose files' }}
-              </label>
-              <div v-if="projectFiles.length > 0" class="file-list">
-                <div v-for="(f, idx) in projectFiles" :key="idx" class="file-list-item">
-                  <span>{{ f.name }}</span>
-                  <button type="button" class="file-remove-btn" @click="removeNewCreateFile(idx)">✕</button>
-                </div>
+        </div>
+        <div class="form-group">
+          <label>Project Files (Image/Video/Doc)</label>
+          <div class="file-upload-wrapper">
+            <input type="file" multiple accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleProjectFilesChange" class="file-input" id="createFiles" />
+            <label for="createFiles" class="file-upload-label">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
+              {{ projectFiles.length > 0 ? projectFiles.length + ' file(s) selected' : 'Choose files' }}
+            </label>
+            <div v-if="projectFiles.length > 0" class="file-list">
+              <div v-for="(f, idx) in projectFiles" :key="idx" class="file-list-item">
+                <span>{{ f.name }}</span>
+                <button type="button" class="file-remove-btn" @click="removeNewCreateFile(idx)">✕</button>
               </div>
             </div>
           </div>

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { resolveProjectStatus } from '../../utils/projectStatus'
 import { notifyTelegramAssetUploaded, notifyTelegramCommentAdded } from '../../services/telegramService'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
 import VersionComparer from '../../components/VersionComparer.vue'
@@ -74,6 +75,29 @@ function getStatusClass(status) {
   return map[status] || 'pending'
 }
 
+function getVersionStatusInfo(ver) {
+  if (!asset.value || !ver) return { label: 'Unknown', class: 'pending', icon: '⏳', code: 'pending' }
+  const vNum = Number(ver.version_number) || 1
+  const curVerNum = Number(asset.value.current_version) || 1
+  const assetStatus = asset.value.status
+
+  if (vNum === curVerNum) {
+    if (assetStatus === 'Approved') {
+      return { label: 'Approved Final', class: 'approved', icon: '✓', code: 'approved' }
+    }
+    if (assetStatus === 'Revision') {
+      return { label: 'Needs Revision', class: 'revision', icon: '⚠️', code: 'revision' }
+    }
+    return { label: 'Waiting for Feedback', class: 'pending', icon: '⏳', code: 'pending' }
+  }
+
+  if (vNum < curVerNum) {
+    return { label: 'Previous (Revised)', class: 'superseded', icon: '↺', code: 'superseded' }
+  }
+
+  return { label: 'In Review (Newer)', class: 'pending', icon: '⏳', code: 'pending' }
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return 'N/A'
   return new Date(dateStr).toLocaleDateString('en-US', {
@@ -136,19 +160,21 @@ function formatAssetStatusLabel(status) {
 }
 
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
-  if (!assets || assets.length === 0) return 'Planning'
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null, startDate = null) {
+  if (existingStatus === 'Completed') return 'Completed'
+  if (!assets || assets.length === 0) {
+    return resolveProjectStatus(existingStatus || 'Planning', startDate)
+  }
   
   const statuses = assets.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (existingStatus === 'Completed') return 'Completed'
   if (allApproved) return 'Approved'
   if (anyRevision) return 'In Progress'
   if (anyPending) return 'In Progress'
-  return 'Planning'
+  return 'In Progress'
 }
 
 // Sync project status in the database based on all assets in the project
@@ -163,11 +189,11 @@ async function syncProjectStatus(projectId) {
     
     const { data: curProj } = await supabase
       .from('projects')
-      .select('status, completed_date')
+      .select('status, completed_date, start_date')
       .eq('project_id', projectId)
       .single()
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
+    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status, curProj?.start_date)
     const updatePayload = { status: derivedStatus }
     if (derivedStatus === 'Completed' && !curProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
@@ -239,16 +265,77 @@ async function fetchAsset() {
 async function fetchVersions(assetId) {
   versionsLoading.value = true
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('asset_versions')
       .select('*, users!asset_versions_uploaded_by_fkey(name)')
       .eq('asset_id', assetId)
       .order('version_number', { ascending: false })
     if (error) throw error
-    assetVersions.value = (data || []).map(v => ({
-      ...v,
-      author: v.users?.name || 'Unknown',
-    }))
+
+    // Auto-backfill version 1 if asset_versions has no records yet
+    if ((!data || data.length === 0) && asset.value) {
+      try {
+        const { error: insErr } = await supabase.from('asset_versions').insert({
+          asset_id: assetId,
+          version_number: asset.value.current_version || 1,
+          uploaded_by: asset.value.uploaded_by,
+          file_name: asset.value.file_name,
+          file_path: asset.value.file_path,
+          file_type: asset.value.file_type,
+          file_size: asset.value.file_size,
+        })
+        if (!insErr) {
+          const { data: refetched } = await supabase
+            .from('asset_versions')
+            .select('*, users!asset_versions_uploaded_by_fkey(name)')
+            .eq('asset_id', assetId)
+            .order('version_number', { ascending: false })
+          data = refetched || []
+        }
+      } catch (backfillErr) {
+        console.warn('Auto backfill version notice:', backfillErr)
+      }
+    }
+
+    let list = (data || []).map(v => {
+      const vNum = Number(v.version_number) || 1
+      const curAssetNum = Number(asset.value?.current_version) || 1
+      return {
+        ...v,
+        version_number: vNum,
+        author: v.users?.name || 'Unknown',
+        isActive: vNum === curAssetNum,
+        isApproved: asset.value?.status === 'Approved' && vNum === curAssetNum,
+      }
+    })
+
+    const curVerNum = Number(asset.value?.current_version) || 1
+    if (asset.value && !list.some(v => Number(v.version_number) === curVerNum)) {
+      list.push({
+        version_id: `curr-${curVerNum}`,
+        asset_id: assetId,
+        version_number: curVerNum,
+        file_name: asset.value.file_name,
+        file_path: asset.value.file_path,
+        file_type: asset.value.file_type,
+        file_size: asset.value.file_size,
+        author: asset.value.author || 'Unknown',
+        created_at: asset.value.created_at || new Date().toISOString(),
+        isActive: true,
+        isApproved: asset.value.status === 'Approved',
+      })
+    }
+
+    const uniqueMap = new Map()
+    for (const v of list) {
+      if (!uniqueMap.has(v.version_number)) {
+        uniqueMap.set(v.version_number, v)
+      }
+    }
+    const finalVersions = Array.from(uniqueMap.values())
+    finalVersions.sort((a, b) => b.version_number - a.version_number)
+
+    assetVersions.value = finalVersions
   } catch (err) {
     console.error('fetchVersions error', err)
   } finally {
@@ -336,15 +423,18 @@ async function uploadNewVersion() {
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    const currentVersion = asset.value.current_version || 1
-    const newVersionNumber = currentVersion + 1
+    const existingNums = (assetVersions.value || []).map(v => Number(v.version_number) || 0)
+    if (asset.value?.current_version) existingNums.push(Number(asset.value.current_version))
+    const maxVer = Math.max(0, ...existingNums)
+    const newVersionNumber = maxVer + 1
 
     // First, preserve the current version in asset_versions if not already there
+    const curNum = Number(asset.value.current_version) || 1
     const { data: existingVersions } = await supabase
       .from('asset_versions')
-      .select('version_number')
+      .select('version_id, version_number')
       .eq('asset_id', asset.value.asset_id)
-      .eq('version_number', currentVersion)
+      .eq('version_number', curNum)
 
     if (!existingVersions || existingVersions.length === 0) {
       // Save current asset data as the old version record
@@ -352,8 +442,8 @@ async function uploadNewVersion() {
         .from('asset_versions')
         .insert({
           asset_id: asset.value.asset_id,
-          version_number: currentVersion,
-          uploaded_by: asset.value.uploaded_by,
+          version_number: curNum,
+          uploaded_by: asset.value.uploaded_by || userId,
           file_name: asset.value.file_name,
           file_path: asset.value.file_path,
           file_type: asset.value.file_type,
@@ -680,13 +770,39 @@ onMounted(() => {
                   <div v-if="versionsLoading" class="versions-loading">Loading versions...</div>
                   <div v-else-if="computedVersions.length === 0" class="versions-empty">No version history available.</div>
                   <div v-else class="version-list">
-                    <div v-for="ver in computedVersions" :key="ver.version_id" class="version-item">
-                      <div class="version-number-badge" :style="ver.isActive ? 'background: #10b981;' : ''">v{{ ver.version_number }}</div>
+                    <div 
+                      v-for="ver in computedVersions" 
+                      :key="ver.version_id" 
+                      class="version-item"
+                      :class="{ 
+                        'is-approved-item': getVersionStatusInfo(ver).code === 'approved',
+                        'is-revision-item': getVersionStatusInfo(ver).code === 'revision',
+                        'is-superseded-item': getVersionStatusInfo(ver).code === 'superseded'
+                      }"
+                    >
+                      <div 
+                        class="version-number-badge" 
+                        :class="{ 
+                          'badge-approved-number': getVersionStatusInfo(ver).code === 'approved',
+                          'badge-revision-number': getVersionStatusInfo(ver).code === 'revision',
+                          'badge-superseded-number': getVersionStatusInfo(ver).code === 'superseded'
+                        }"
+                      >
+                        v{{ ver.version_number }}
+                      </div>
                       <div class="version-details">
-                        <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
-                          {{ ver.file_name }}
-                          <span v-if="ver.isActive" style="font-size: 10px; color: #10b981; margin-left: 4px; font-weight: 800;">(Active)</span>
-                        </a>
+                        <div class="version-title-row" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                          <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
+                            {{ ver.file_name }}
+                          </a>
+                          <!-- Clear Version Status Pill -->
+                          <span class="version-status-pill" :class="'pill-' + getVersionStatusInfo(ver).class">
+                            {{ getVersionStatusInfo(ver).icon }} {{ getVersionStatusInfo(ver).label }}
+                          </span>
+                          <span v-if="ver.isActive" class="badge-live-tag">
+                            Live
+                          </span>
+                        </div>
                         <div class="version-meta-row">
                           <span>{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
                           <span class="version-separator">·</span>
@@ -1442,5 +1558,77 @@ onMounted(() => {
 .confirm-subtext {
   font-size: 12px;
   color: #94a3b8;
+}
+
+.version-item.is-approved-item {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.version-item.is-revision-item {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.version-item.is-superseded-item {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+
+.version-number-badge.badge-approved-number {
+  background: #10b981;
+}
+
+.version-number-badge.badge-revision-number {
+  background: #d97706;
+}
+
+.version-number-badge.badge-superseded-number {
+  background: #94a3b8;
+}
+
+.version-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.version-status-pill.pill-approved {
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+}
+
+.version-status-pill.pill-revision {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.version-status-pill.pill-pending {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.version-status-pill.pill-superseded {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
+}
+
+.badge-live-tag {
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
 }
 </style>

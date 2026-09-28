@@ -97,40 +97,6 @@ async function handleLogin() {
     isLoading.value = false
   }
 }
-
-function openForgotPasswordModal() {
-  forgotEmail.value = form.email || ''
-  forgotError.value = ''
-  forgotSuccess.value = false
-  showForgotModal.value = true
-}
-
-async function handleForgotPasswordSubmit() {
-  if (!forgotEmail.value.trim()) {
-    forgotError.value = 'Please enter your email address.'
-    return
-  }
-
-  isForgotLoading.value = true
-  forgotError.value = ''
-
-  try {
-    const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail.value.trim(), {
-      redirectTo: window.location.origin + '/login',
-    })
-    if (error) throw error
-    forgotSuccess.value = true
-  } catch (err) {
-    console.error('Password reset error:', err)
-    forgotError.value = err.message || 'Unable to send password reset email.'
-  } finally {
-    isForgotLoading.value = false
-  }
-}
-
-onMounted(() => {
-  initTheme()
-})
 </script>
 
 <template>

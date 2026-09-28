@@ -367,6 +367,7 @@ onMounted(() => {
   realtimeChannel = supabase
     .channel('service-desk-live-dashboard')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => loadServiceDashboard())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => loadServiceDashboard())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => loadServiceDashboard())
     .subscribe()
 })

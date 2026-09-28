@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
@@ -444,8 +444,37 @@ watch(() => route.query.projectId, (newProjectId) => {
   }
 })
 
+let realtimeChannel = null
+
 onMounted(() => {
   fetchProjects()
+
+  realtimeChannel = supabase
+    .channel('service-approval-projects-channel')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchProjects()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      if (viewingProject.value) {
+        const pId = viewingProject.value.raw?.project_id || viewingProject.value.id
+        if (pId) fetchProjectAssets(pId)
+      }
+      fetchProjects()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => {
+      if (viewingProject.value) {
+        const pId = viewingProject.value.raw?.project_id || viewingProject.value.id
+        if (pId) fetchProjectComments(pId)
+      }
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (realtimeChannel) {
+    supabase.removeChannel(realtimeChannel)
+    realtimeChannel = null
+  }
 })
 </script>
 

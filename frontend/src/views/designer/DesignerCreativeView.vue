@@ -91,21 +91,44 @@ const deleteLoading = ref(false)
 const statusFilterTab = ref('All')
 
 function formatAssetStatusLabel(status) {
-  if (!status) return 'Pending'
-  const s = status.toLowerCase()
-  if (s === 'pending' || s === 'draft') return 'Pending'
+  const map = {
+    'Pending': 'Waiting for Feedback',
+    'Draft': 'Waiting for Feedback',
+    'Revision': 'Needs Revision',
+    'Approved': 'Approved',
+  }
+  if (status && map[status]) return map[status]
+  if (!status) return 'Waiting for Feedback'
+  const s = String(status).toLowerCase().trim()
+  if (s === 'pending' || s === 'draft' || s === 'waiting for feedback') return 'Waiting for Feedback'
   if (s === 'in progress' || s === 'progressing') return 'Progressing'
-  if (s === 'approved' || s === 'approval' || s === 'review required' || s === 'under review') return 'Approval'
+  if (s === 'approved' || s === 'approval' || s === 'review required' || s === 'under review') return 'Approved'
   if (s === 'revision' || s === 'revision requested' || s === 'needs revision' || s === 'feedback') return 'Feedback'
   if (s === 'completed' || s === 'complete') return 'Complete'
   return status
 }
 
+function getStatusDotColor(status) {
+  const map = {
+    'Approved': '#10b981',
+    'Pending': '#f59e0b',
+    'Revision': '#ef4444',
+    'Draft': '#94a3b8',
+    'Waiting for Feedback': '#f59e0b',
+  }
+  const s = String(status || '').toLowerCase().trim()
+  if (s === 'pending' || s === 'draft' || s === 'waiting for feedback') return '#f59e0b'
+  if (s === 'revision' || s === 'revision requested' || s === 'needs revision' || s === 'feedback') return '#ef4444'
+  if (s === 'approved' || s === 'complete' || s === 'completed') return '#10b981'
+  if (s === 'in progress' || s === 'progressing') return '#0284c7'
+  return map[status] || '#f59e0b'
+}
+
 function getStatusClass(status) {
   const s = (status || '').toLowerCase()
-  if (s === 'pending' || s === 'draft') return 'status-pending'
+  if (s === 'pending' || s === 'draft' || s === 'waiting for feedback') return 'status-pending'
   if (s === 'in progress' || s === 'progressing') return 'status-progress'
-  if (s === 'approved' || s === 'approval' || s === 'review required' || s === 'under review') return 'status-approval'
+  if (s === 'approved' || s === 'approval' || s === 'review required' || s === 'under review') return 'status-approved'
   if (s === 'revision' || s === 'revision requested' || s === 'needs revision' || s === 'feedback') return 'status-feedback'
   if (s === 'completed' || s === 'complete') return 'status-completed'
   return 'status-pending'
@@ -120,11 +143,11 @@ const filteredAssets = computed(() => {
   }
 
   // 2. Filter by standardized workflow status tab
-  if (statusFilterTab.value === 'Pending') {
-    result = result.filter(a => ['Pending', 'Draft'].includes(a.status))
+  if (statusFilterTab.value === 'Pending' || statusFilterTab.value === 'Waiting for Feedback') {
+    result = result.filter(a => ['Pending', 'Draft', 'Waiting for Feedback'].includes(a.status))
   } else if (statusFilterTab.value === 'Progressing') {
     result = result.filter(a => ['In Progress', 'Progressing'].includes(a.status))
-  } else if (statusFilterTab.value === 'Approval') {
+  } else if (statusFilterTab.value === 'Approval' || statusFilterTab.value === 'Approved') {
     result = result.filter(a => ['Approved', 'Approval', 'Review Required', 'Under Review'].includes(a.status))
   } else if (statusFilterTab.value === 'Feedback') {
     result = result.filter(a => ['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(a.status))
@@ -254,13 +277,16 @@ async function fetchProjects() {
       if (a.project_id) idSet.add(a.project_id)
     })
 
-    const { data: directProjects } = await supabase
-      .from('projects')
-      .select('project_id')
-      .eq('designer_id', userId)
-    ;(directProjects || []).forEach(p => {
-      if (p.project_id) idSet.add(p.project_id)
-    })
+    const designerName = authStore.userName || authStore.user?.email?.split('@')[0]
+    if (designerName) {
+      const { data: directProjects } = await supabase
+        .from('projects')
+        .select('project_id')
+        .ilike('designer_name', `%${designerName.trim()}%`)
+      ;(directProjects || []).forEach(p => {
+        if (p.project_id) idSet.add(p.project_id)
+      })
+    }
 
     let query = supabase
       .from('projects')
@@ -578,7 +604,19 @@ async function uploadNewVersion() {
   try {
     const file = versionFile.value
     const asset = versionAsset.value
-    const newVersionNumber = (asset.current_version || 1) + 1
+    const currentVersion = Number(asset.current_version) || 1
+
+    // Query existing versions to find highest version number
+    const { data: existingVersions } = await supabase
+      .from('asset_versions')
+      .select('version_id, version_number')
+      .eq('asset_id', asset.asset_id)
+
+    const existingNums = (existingVersions || []).map(v => Number(v.version_number) || 0)
+    existingNums.push(currentVersion)
+    const maxVer = Math.max(0, ...existingNums)
+    const newVersionNumber = maxVer + 1
+
     const timestamp = Date.now()
     const storagePath = `assets/files/${timestamp}-${file.name}`
 
@@ -592,6 +630,22 @@ async function uploadNewVersion() {
 
     const filePath = storageData.path
     const userId = authStore.user?.id
+
+    // Ensure previous/current version is recorded in asset_versions if missing
+    const hasCur = (existingVersions || []).some(v => Number(v.version_number) === currentVersion)
+    if (!hasCur) {
+      await supabase
+        .from('asset_versions')
+        .insert({
+          asset_id: asset.asset_id,
+          version_number: currentVersion,
+          uploaded_by: asset.uploaded_by || userId,
+          file_name: asset.file_name,
+          file_path: asset.file_path,
+          file_type: asset.file_type,
+          file_size: asset.file_size,
+        })
+    }
 
     const { error: versionError } = await supabase
       .from('asset_versions')
@@ -687,11 +741,19 @@ onMounted(async () => {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
       fetchProjects()
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => {
+      fetchAssignedTasksForUpload(uploadForm.value?.project_id || null)
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => {
+      fetchAssignedTasksForUpload(uploadForm.value?.project_id || null)
+    })
     .subscribe()
+})
 
-  onBeforeUnmount(() => {
+onBeforeUnmount(() => {
+  if (assetsSubscription) {
     supabase.removeChannel(assetsSubscription)
-  })
+  }
 })
 </script>
 
@@ -777,7 +839,7 @@ onMounted(async () => {
                 </svg>
               </div>
               <div class="metric-info">
-                <span class="metric-label">Approvals</span>
+                <span class="metric-label">Approved</span>
                 <div class="metric-num-row">
                   <span class="metric-num">{{ totalApprovedCount }}</span>
                   <span class="metric-sub">Client approved</span>
@@ -847,9 +909,9 @@ onMounted(async () => {
               <button
                 v-for="tab in [
                   { id: 'All', label: 'All', count: assets.length },
-                  { id: 'Pending', label: 'Pending', count: assets.filter(a => ['Pending', 'Draft'].includes(a.status)).length },
+                  { id: 'Pending', label: 'Waiting for Feedback', count: assets.filter(a => ['Pending', 'Draft', 'Waiting for Feedback'].includes(a.status)).length },
                   { id: 'Progressing', label: 'Progressing', count: assets.filter(a => ['In Progress', 'Progressing'].includes(a.status)).length },
-                  { id: 'Approval', label: 'Approval', count: assets.filter(a => ['Approved', 'Approval', 'Review Required', 'Under Review'].includes(a.status)).length },
+                  { id: 'Approved', label: 'Approved', count: assets.filter(a => ['Approved', 'Approval', 'Review Required', 'Under Review'].includes(a.status)).length },
                   { id: 'Feedback', label: 'Feedback', count: assets.filter(a => ['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(a.status)).length },
                   { id: 'Complete', label: 'Complete', count: assets.filter(a => ['Completed', 'Complete'].includes(a.status)).length }
                 ]"
@@ -899,11 +961,11 @@ onMounted(async () => {
               :key="asset.asset_id"
               class="asset-item-card"
               :class="{ 'card-feedback-border': ['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(asset.status) }"
+              @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })"
             >
               <!-- Card Preview -->
               <div
                 class="card-media-box"
-                @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })"
               >
                 <img
                   v-if="asset.cover_url"
@@ -929,6 +991,7 @@ onMounted(async () => {
                 </div>
 
                 <span class="status-badge" :class="getStatusClass(asset.status)">
+                  <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(asset.status) }"></span>
                   {{ formatAssetStatusLabel(asset.status) }}
                 </span>
 
@@ -969,50 +1032,6 @@ onMounted(async () => {
                   <span>👤 {{ asset.author }}</span>
                 </div>
               </div>
-
-              <!-- Card Footer -->
-              <div class="card-footer-row">
-                <div class="card-footer-left">
-                  <button
-                    class="btn-action-outline"
-                    @click="router.push({ name: 'designer-asset-detail', params: { assetId: asset.asset_id } })"
-                  >
-                    Details
-                  </button>
-                  <button
-                    class="btn-action-solid"
-                    @click="openVersionModal(asset)"
-                    title="Upload new version"
-                  >
-                    + Version
-                  </button>
-                </div>
-
-                <div class="card-footer-right">
-                  <button
-                    class="btn-icon-link"
-                    title="Open file in new tab"
-                    @click="openFileInNewTab(asset.file_path)"
-                  >
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-                      <polyline points="15 3 21 3 21 9"/>
-                      <line x1="10" y1="14" x2="21" y2="3"/>
-                    </svg>
-                  </button>
-                  <button
-                    class="btn-icon-link del-link"
-                    title="Delete Asset"
-                    @click="confirmDelete(asset)"
-                  >
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-                      <polyline points="3 6 5 6 21 6"/>
-                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
-                    </svg>
-                  </button>
-                </div>
-              </div>
-
             </div>
           </div>
 
@@ -1059,6 +1078,7 @@ onMounted(async () => {
                   </td>
                   <td>
                     <span class="status-badge" :class="getStatusClass(asset.status)">
+                      <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(asset.status) }"></span>
                       {{ formatAssetStatusLabel(asset.status) }}
                     </span>
                   </td>
@@ -1706,6 +1726,11 @@ button, input, select, textarea {
   color: #ffffff;
 }
 
+.filter-pill.pill-approval.active,
+.filter-pill.pill-approved.active {
+  background: #10b981;
+}
+
 .filter-pill.pill-feedback.active {
   background: #ec4899;
 }
@@ -1745,6 +1770,7 @@ button, input, select, textarea {
   flex-direction: column;
   transition: all 0.18s ease;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+  cursor: pointer;
 }
 
 .asset-item-card:hover {
@@ -1834,11 +1860,24 @@ button, input, select, textarea {
   top: 8px;
   left: 8px;
   z-index: 2;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 5px;
-  text-transform: capitalize;
+  padding: 3px 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5.5px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  white-space: nowrap;
+}
+
+.status-badge .status-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
 }
 
 .status-badge.status-progress {
@@ -1847,23 +1886,30 @@ button, input, select, textarea {
 }
 
 .status-badge.status-pending {
-  background: #fef3c7;
-  color: #b45309;
+  background: rgba(254, 243, 199, 0.92);
+  color: #92400e;
 }
 
-.status-badge.status-approval {
-  background: #f5f3ff;
-  color: #7c3aed;
+.status-badge.status-approval,
+.status-badge.status-approved {
+  background: rgba(209, 250, 229, 0.92);
+  color: #065f46;
+  border: 1px solid rgba(187, 247, 208, 0.6);
 }
 
 .status-badge.status-feedback {
-  background: #fdf2f8;
-  color: #db2777;
+  background: rgba(254, 226, 226, 0.92);
+  color: #991b1b;
 }
 
 .status-badge.status-completed {
   background: #dcfce7;
   color: #15803d;
+}
+
+.assets-table .status-badge {
+  position: static;
+  display: inline-flex;
 }
 
 .file-format-chip {
@@ -1913,7 +1959,7 @@ button, input, select, textarea {
 
 /* Content Body */
 .card-content-body {
-  padding: 14px 14px 10px;
+  padding: 14px 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 6px;

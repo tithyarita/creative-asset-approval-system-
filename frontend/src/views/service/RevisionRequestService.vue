@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
@@ -8,6 +8,7 @@ import { useAssetStore } from '../../stores/assets'
 import { useCommentStore } from '../../stores/comments'
 import { useUserStore } from '../../stores/users'
 import { useAuthStore } from '../../stores/auth'
+import { supabase } from '../../lib/supabase'
 import { notifyTelegramRevisionRequested } from '../../services/telegramService'
 
 const router = useRouter()
@@ -341,8 +342,30 @@ const filteredRequests = computed(() => {
   })
 })
 
+let realtimeChannel = null
+
 onMounted(() => {
   fetchRevisionRequests()
+
+  realtimeChannel = supabase
+    .channel('service-revision-requests-channel')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => {
+      fetchRevisionRequests()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      fetchRevisionRequests()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchRevisionRequests()
+    })
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (realtimeChannel) {
+    supabase.removeChannel(realtimeChannel)
+    realtimeChannel = null
+  }
 })
 </script>
 

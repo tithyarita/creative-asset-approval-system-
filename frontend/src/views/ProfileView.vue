@@ -336,7 +336,32 @@ function goBack() {
   router.back()
 }
 
-onMounted(loadProfile)
+let userRealtimeChannel = null
+
+onMounted(() => {
+  loadProfile()
+
+  const userId = auth.user?.id
+  if (userId) {
+    userRealtimeChannel = supabase
+      .channel(`profile-sync-${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'users', filter: `user_id=eq.${userId}` }, () => {
+        loadProfile()
+      })
+      .subscribe()
+  }
+})
+
+onBeforeUnmount(() => {
+  if (userRealtimeChannel) {
+    supabase.removeChannel(userRealtimeChannel)
+    userRealtimeChannel = null
+  }
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+})
 </script>
 
 <template>

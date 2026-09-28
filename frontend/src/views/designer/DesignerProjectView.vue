@@ -5,6 +5,7 @@ import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth'
+import { resolveProjectStatus } from '../../utils/projectStatus.js'
 import { notifyTelegramAssetUploaded } from '../../services/telegramService'
 import ProjectGantt from '../../components/ProjectGantt.vue'
 
@@ -62,7 +63,7 @@ function formatProjectStatusLabel(status, hasFeedback = false) {
   const s = status.toLowerCase()
   if (s === 'pending' || s === 'planning') return 'Pending'
   if (s === 'in progress' || s === 'progressing' || s === 'in production') return 'Progressing'
-  if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'Approval'
+  if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'Approved'
   if (s === 'feedback' || s === 'needs feedback' || s === 'revision') return 'Feedback'
   if (s === 'completed' || s === 'complete' || s === 'delivered') return 'Complete'
   return status
@@ -74,7 +75,7 @@ const stats = computed(() => {
     all: all.length,
     pending: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Pending').length,
     progressing: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Progressing').length,
-    approval: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Approval').length,
+    approved: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Approved').length,
     feedback: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Feedback').length,
     complete: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Complete').length,
   }
@@ -125,11 +126,11 @@ const filteredProjects = computed(() => {
   return list
 })
 
-// Kanban Columns for Project Level View: Pending, Progressing, Approval, Feedback, Complete
+// Kanban Columns for Project Level View: Pending, Progressing, Approved, Feedback, Complete
 const kanbanProjectColumns = computed(() => [
   { id: 'Pending', label: 'Pending', icon: '⏳', color: '#f59e0b', bg: '#fffbeb' },
   { id: 'Progressing', label: 'Progressing', icon: '⚡', color: '#0284c7', bg: '#eff6ff' },
-  { id: 'Approval', label: 'Approval', icon: '🏆', color: '#8b5cf6', bg: '#f5f3ff' },
+  { id: 'Approved', label: 'Approved', icon: '🏆', color: '#8b5cf6', bg: '#f5f3ff' },
   { id: 'Feedback', label: 'Feedback', icon: '💬', color: '#ec4899', bg: '#fdf2f8' },
   { id: 'Complete', label: 'Complete', icon: '✅', color: '#10b981', bg: '#f0fdf4' }
 ])
@@ -311,20 +312,22 @@ async function fetchProjects() {
         ? Math.round((taskStats.completed / taskStats.total) * 100)
         : getProgressFromStatus(p.status)
 
+      const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
+
       return {
         id: p.project_id || p.id,
         project_id: p.project_id,
         name: p.project_name || 'Untitled Project',
         client: p.client_name || 'Direct Client',
         description: p.description || '',
-        status: p.status || 'Pending',
-        statusClass: getStatusClass(p.status),
+        status: resolvedStatus,
+        statusClass: getStatusClass(resolvedStatus),
         rawDueDate: earliestTaskDue,
         dueDate: earliestTaskDue ? formatDate(earliestTaskDue) : 'No deadline',
         dueDateBadge: getDueDateBadge(earliestTaskDue),
         startDate: p.start_date || null,
         progress: calculatedProgress,
-        barColor: getStatusColor(p.status),
+        barColor: getStatusColor(resolvedStatus),
         manager: p.manager_lead_name || 'Creative Lead',
         designer: p.designer_name || 'Assigned',
         projects_files: files,
@@ -332,7 +335,7 @@ async function fetchProjects() {
         assetCount: assetCountMap[pid] || 0,
         hasFeedback: feedbackProjectIds.has(pid),
         clientApproved: approvedProjectIds.has(p.project_id),
-        raw: p
+        raw: { ...p, status: resolvedStatus }
       }
     })
 
@@ -473,7 +476,14 @@ async function updateTaskStatus(task, newStatus) {
       .from('project_tasks')
       .update({ status: newStatus })
       .eq('task_id', task.task_id)
-    if (error) throw error
+    if (error) {
+      if (error.message?.includes('check constraint')) {
+        const fallback = (newStatus === 'Approved' || newStatus === 'Submitted') ? 'Completed' : 'In Progress'
+        await supabase.from('project_tasks').update({ status: fallback }).eq('task_id', task.task_id)
+      } else {
+        throw error
+      }
+    }
     task.status = newStatus
 
     const projectId = task.project_id
@@ -697,17 +707,34 @@ function getStatusClass(status) {
   const s = (status || '').toLowerCase()
   if (s === 'pending' || s === 'planning') return 'status-pending'
   if (s === 'in progress' || s === 'progressing' || s === 'in production') return 'status-progress'
-  if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'status-approval'
+  if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'status-approved'
   if (s === 'feedback' || s === 'needs feedback' || s === 'revision') return 'status-feedback'
   if (s === 'completed' || s === 'complete' || s === 'delivered') return 'status-completed'
   return 'status-pending'
+}
+
+function getStatusDotColor(status) {
+  const map = {
+    'Approved': '#10b981',
+    'Pending': '#f59e0b',
+    'Revision': '#ef4444',
+    'Draft': '#94a3b8',
+    'Waiting for Feedback': '#f59e0b',
+    'Needs Revision': '#ef4444',
+  }
+  const s = String(status || '').toLowerCase().trim()
+  if (s === 'pending' || s === 'draft' || s === 'planning' || s === 'waiting for feedback') return '#f59e0b'
+  if (s === 'revision' || s === 'revision requested' || s === 'needs revision' || s === 'feedback') return '#ef4444'
+  if (s === 'approved' || s === 'complete' || s === 'completed') return '#10b981'
+  if (s === 'in progress' || s === 'progressing') return '#0284c7'
+  return map[status] || '#f59e0b'
 }
 
 function getStatusColor(status) {
   const s = (status || '').toLowerCase()
   if (s === 'pending' || s === 'planning') return '#f59e0b'
   if (s === 'in progress' || s === 'progressing') return '#0284c7'
-  if (s === 'approval' || s === 'approved') return '#8b5cf6'
+  if (s === 'approval' || s === 'approved') return '#10b981'
   if (s === 'feedback') return '#ec4899'
   if (s === 'completed' || s === 'complete') return '#10b981'
   return '#64748b'
@@ -815,6 +842,18 @@ onMounted(() => {
   realtimeSubscription = supabase
     .channel('designer-project-sync')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchProjects()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => {
+      if (viewingProject.value) {
+        fetchProjectTasks(viewingProject.value.project_id)
+      }
+      fetchProjects()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => {
+      if (viewingProject.value) {
+        fetchProjectTasks(viewingProject.value.project_id)
+      }
       fetchProjects()
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
@@ -966,10 +1005,10 @@ onBeforeUnmount(() => {
           </button>
           <button
             class="filter-pill pill-approved"
-            :class="{ active: selectedStatusTab === 'Approval' }"
-            @click="selectedStatusTab = 'Approval'"
+            :class="{ active: selectedStatusTab === 'Approved' }"
+            @click="selectedStatusTab = 'Approved'"
           >
-            Approval <span class="pill-number">{{ stats.approval }}</span>
+            Approved <span class="pill-number">{{ stats.approved }}</span>
           </button>
           <button
             class="filter-pill pill-feedback"
@@ -1421,15 +1460,22 @@ onBeforeUnmount(() => {
                     <button class="btn-task-upload-shortcut" @click="openQuickAssetModal(task)" title="Submit Deliverable for this task">
                       <span>📤</span> Deliver
                     </button>
+                    <span v-if="task.status === 'Approved'" class="t-status-sel approved readonly-status">
+                      ✅ Approved
+                    </span>
+                    <span v-else-if="task.status === 'Revise'" class="t-status-sel revise readonly-status">
+                      🔄 Revise
+                    </span>
                     <select
+                      v-else
                       class="t-status-sel"
                       :value="task.status"
                       :class="task.status.toLowerCase().replace(' ', '-')"
                       @change="updateTaskStatus(task, $event.target.value)"
                     >
                       <option value="Pending">⏳ Pending</option>
-                      <option value="In Progress">🔄 In Progress</option>
-                      <option value="Completed">✅ Completed</option>
+                      <option value="In Progress">⚡ In Progress</option>
+                      <option value="Submitted">📤 Submitted</option>
                     </select>
                   </div>
                 </div>
@@ -1438,7 +1484,7 @@ onBeforeUnmount(() => {
               <!-- Tasks Kanban Mode -->
               <div v-else-if="taskViewMode === 'kanban'" class="t-kanban-board">
                 <div
-                  v-for="col in ['Pending', 'In Progress', 'Completed']"
+                  v-for="col in ['Pending', 'In Progress', 'Submitted', 'Revise', 'Approved']"
                   :key="col"
                   class="t-k-col"
                   @dragover.prevent
@@ -1542,6 +1588,7 @@ onBeforeUnmount(() => {
                       </span>
                     </div>
                     <span class="status-badge" :class="getStatusClass(asset.status)">
+                      <span class="status-dot" :style="{ backgroundColor: getStatusDotColor(asset.status) }"></span>
                       {{ formatAssetStatusLabel(asset.status) }}
                     </span>
                   </div>
@@ -2056,11 +2103,24 @@ button, input, select, textarea {
 }
 
 .status-badge {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 5px;
-  text-transform: capitalize;
+  padding: 3px 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5.5px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  white-space: nowrap;
+}
+
+.status-badge .status-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
 }
 
 .status-badge.status-progress {
@@ -2069,18 +2129,20 @@ button, input, select, textarea {
 }
 
 .status-badge.status-pending {
-  background: #fef3c7;
-  color: #b45309;
+  background: rgba(254, 243, 199, 0.92);
+  color: #92400e;
 }
 
-.status-badge.status-approval {
-  background: #f5f3ff;
-  color: #7c3aed;
+.status-badge.status-approval,
+.status-badge.status-approved {
+  background: rgba(209, 250, 229, 0.92);
+  color: #065f46;
+  border: 1px solid rgba(187, 247, 208, 0.6);
 }
 
 .status-badge.status-feedback {
-  background: #fdf2f8;
-  color: #db2777;
+  background: rgba(254, 226, 226, 0.92);
+  color: #991b1b;
 }
 
 .status-badge.status-completed {
@@ -2983,6 +3045,13 @@ button, input, select, textarea {
   color: #64748b;
 }
 
+.t-row-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .t-status-sel {
   height: 28px;
   padding: 0 8px;
@@ -2997,7 +3066,10 @@ button, input, select, textarea {
 
 .t-status-sel.in-progress { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; }
 .t-status-sel.pending { background: #fef3c7; color: #b45309; border-color: #fde68a; }
-.t-status-sel.completed { background: #dcfce7; color: #15803d; border-color: #bbf7d0; }
+.t-status-sel.submitted { background: #f0f9ff; color: #0284c7; border-color: #7dd3fc; }
+.t-status-sel.revise { background: #fff7ed; color: #c2410c; border-color: #fdba74; font-weight: 800; }
+.t-status-sel.approved, .t-status-sel.completed { background: #dcfce7; color: #15803d; border-color: #bbf7d0; font-weight: 800; }
+.t-status-sel.readonly-status { cursor: default !important; user-select: none; display: inline-flex; align-items: center; }
 
 .t-kanban-board {
   display: grid;
@@ -3517,7 +3589,8 @@ button, input, select, textarea {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 9px;
+  height: 28px;
+  padding: 0 10px;
   background: #eff6ff;
   border: 1px solid #bfdbfe;
   color: #2563eb;
@@ -3526,6 +3599,7 @@ button, input, select, textarea {
   font-weight: 700;
   cursor: pointer;
   transition: all 0.15s;
+  box-sizing: border-box;
 }
 .btn-task-upload-shortcut:hover {
   background: #2563eb;
@@ -3533,6 +3607,7 @@ button, input, select, textarea {
   border-color: #2563eb;
 }
 .btn-task-upload-shortcut.mini {
+  height: auto;
   padding: 2px 6px;
   font-size: 10px;
   margin-left: auto;

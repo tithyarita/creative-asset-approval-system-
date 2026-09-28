@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { resolveProjectStatus } from '../../utils/projectStatus'
 import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested, notifyTelegramCommentAdded } from '../../services/telegramService'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
 import VersionComparer from '../../components/VersionComparer.vue'
@@ -26,6 +27,22 @@ const showCompareModal = ref(false)
 const asset = ref(null)
 const loading = ref(true)
 const assetVersions = ref([])
+const selectedVersion = ref(null)
+
+const previewAsset = computed(() => {
+  if (!asset.value) return null
+  if (selectedVersion.value) {
+    return {
+      ...asset.value,
+      file_name: selectedVersion.value.file_name,
+      file_path: selectedVersion.value.file_path,
+      file_type: selectedVersion.value.file_type,
+      file_size: selectedVersion.value.file_size,
+      current_version: selectedVersion.value.version_number,
+    }
+  }
+  return asset.value
+})
 
 const computedVersions = computed(() => {
   if (assetVersions.value.length > 0) {
@@ -41,7 +58,8 @@ const computedVersions = computed(() => {
       file_size: asset.value.file_size,
       author: asset.value.author || 'Unknown',
       created_at: asset.value.created_at || new Date().toISOString(),
-      isActive: true
+      isActive: true,
+      isApproved: asset.value.status === 'Approved'
     }]
   }
   return []
@@ -49,6 +67,69 @@ const computedVersions = computed(() => {
 const versionsLoading = ref(false)
 const assetComments = ref([])
 const commentsLoading = ref(false)
+
+// Version Approval Modal
+const showApproveModal = ref(false)
+const versionToApprove = ref(null)
+const approveSubmitting = ref(false)
+
+// Version Revision Modal
+const showRevisionModal = ref(false)
+const versionToRevise = ref(null)
+const revisionFeedback = ref('')
+const revisionSubmitting = ref(false)
+const presetRevisionTags = [
+  'Fix Typos / Copy',
+  'Color / Palette Adjustment',
+  'Layout / Alignment',
+  'Logo / Branding Update',
+  'Re-export / Higher Resolution'
+]
+
+function openRevisionModal(ver = null) {
+  if (ver) {
+    versionToRevise.value = ver
+  } else if (selectedVersion.value) {
+    versionToRevise.value = selectedVersion.value
+  } else {
+    const curVerNum = Number(asset.value?.current_version) || 1
+    const activeVer = computedVersions.value.find(v => Number(v.version_number) === curVerNum) || computedVersions.value[0]
+    versionToRevise.value = activeVer || asset.value
+  }
+  revisionFeedback.value = ''
+  showRevisionModal.value = true
+}
+
+function addPresetTag(tag) {
+  if (!revisionFeedback.value.trim()) {
+    revisionFeedback.value = `[${tag}]: `
+  } else {
+    revisionFeedback.value = revisionFeedback.value.trim() + `\n[${tag}]: `
+  }
+}
+
+function getVersionStatusInfo(ver) {
+  if (!asset.value || !ver) return { label: 'Unknown', class: 'pending', icon: '⏳', code: 'pending' }
+  const vNum = Number(ver.version_number) || 1
+  const curVerNum = Number(asset.value.current_version) || 1
+  const assetStatus = asset.value.status
+
+  if (vNum === curVerNum) {
+    if (assetStatus === 'Approved') {
+      return { label: 'Approved Final', class: 'approved', icon: '✓', code: 'approved' }
+    }
+    if (assetStatus === 'Revision') {
+      return { label: 'Needs Revision', class: 'revision', icon: '⚠️', code: 'revision' }
+    }
+    return { label: 'Waiting for Feedback', class: 'pending', icon: '⏳', code: 'pending' }
+  }
+
+  if (vNum < curVerNum) {
+    return { label: 'Previous (Revised)', class: 'superseded', icon: '↺', code: 'superseded' }
+  }
+
+  return { label: 'In Review (Newer)', class: 'pending', icon: '⏳', code: 'pending' }
+}
 
 // Comment modal
 const showCommentModal = ref(false)
@@ -136,19 +217,21 @@ function formatAssetStatusLabel(status) {
 }
 
 // Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets, existingStatus = null) {
-  if (!assets || assets.length === 0) return 'Planning'
+function getDerivedProjectStatusFromAssets(assets, existingStatus = null, startDate = null) {
+  if (existingStatus === 'Completed') return 'Completed'
+  if (!assets || assets.length === 0) {
+    return resolveProjectStatus(existingStatus || 'Planning', startDate)
+  }
   
   const statuses = assets.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
   const anyRevision = statuses.some(s => s === 'Revision')
   const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
   
-  if (existingStatus === 'Completed') return 'Completed'
   if (allApproved) return 'Approved'
   if (anyRevision) return 'In Progress'
   if (anyPending) return 'In Progress'
-  return 'Planning'
+  return 'In Progress'
 }
 
 // Sync project status in the database based on all assets in the project
@@ -163,11 +246,11 @@ async function syncProjectStatus(projectId) {
     
     const { data: curProj } = await supabase
       .from('projects')
-      .select('status, completed_date')
+      .select('status, completed_date, start_date')
       .eq('project_id', projectId)
       .single()
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status)
+    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status, curProj?.start_date)
     const updatePayload = { status: derivedStatus }
     if (derivedStatus === 'Completed' && !curProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
@@ -239,20 +322,302 @@ async function fetchAsset() {
 async function fetchVersions(assetId) {
   versionsLoading.value = true
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('asset_versions')
       .select('*, users!asset_versions_uploaded_by_fkey(name)')
       .eq('asset_id', assetId)
-      .order('version_number', { ascending: false })
+      .order('created_at', { ascending: true })
     if (error) throw error
-    assetVersions.value = (data || []).map(v => ({
-      ...v,
-      author: v.users?.name || 'Unknown',
-    }))
+
+    let rawList = data || []
+
+    // If no versions exist in asset_versions table yet, backfill v1 from current asset
+    if (rawList.length === 0 && asset.value) {
+      try {
+        const { data: inserted, error: insErr } = await supabase.from('asset_versions').insert({
+          asset_id: assetId,
+          version_number: 1,
+          uploaded_by: asset.value.uploaded_by,
+          file_name: asset.value.file_name,
+          file_path: asset.value.file_path,
+          file_type: asset.value.file_type,
+          file_size: asset.value.file_size,
+        }).select('*, users!asset_versions_uploaded_by_fkey(name)')
+        if (!insErr && inserted && inserted.length > 0) {
+          rawList = inserted
+        }
+      } catch (backfillErr) {
+        console.warn('Auto backfill version notice:', backfillErr)
+      }
+    }
+
+    // CHECK FOR AND RESOLVE DUPLICATES IN DATABASE
+    if (rawList.length > 1) {
+      // 1. Detect and remove identical duplicate records (same file_path and same version_number)
+      const seenKey = new Set()
+      const toDeleteIds = []
+      const dedupedRaw = []
+
+      for (const item of rawList) {
+        const key = `${item.version_number}-${item.file_path}`
+        if (seenKey.has(key)) {
+          toDeleteIds.push(item.version_id)
+        } else {
+          seenKey.add(key)
+          dedupedRaw.push(item)
+        }
+      }
+
+      if (toDeleteIds.length > 0) {
+        supabase.from('asset_versions').delete().in('version_id', toDeleteIds)
+          .then(() => {})
+          .catch(e => console.warn('Clean duplicate records notice:', e))
+        rawList = dedupedRaw
+      }
+
+      // 2. Check if multiple rows still share the same version_number (e.g. two rows both labeled v2)
+      const numCount = {}
+      for (const item of rawList) {
+        const num = Number(item.version_number) || 1
+        numCount[num] = (numCount[num] || 0) + 1
+      }
+      const hasDupNum = Object.values(numCount).some(c => c > 1)
+      if (hasDupNum) {
+        // Re-sequence chronologically: 1, 2, 3...
+        rawList.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0))
+        for (let i = 0; i < rawList.length; i++) {
+          const expectedNum = i + 1
+          if (Number(rawList[i].version_number) !== expectedNum) {
+            const rowId = rawList[i].version_id
+            rawList[i].version_number = expectedNum
+            supabase.from('asset_versions')
+              .update({ version_number: expectedNum })
+              .eq('version_id', rowId)
+              .then(() => {})
+              .catch(err => console.warn('Resequence version notice:', err))
+          }
+        }
+      }
+    }
+
+    // Check audit_logs if v1 is missing and current_version >= 2
+    if (rawList.length === 1 && Number(rawList[0].version_number) >= 2) {
+      try {
+        const { data: auditLogs } = await supabase
+          .from('audit_logs')
+          .select('*')
+          .eq('table_name', 'assets')
+          .eq('record_id', assetId)
+          .order('created_at', { ascending: true })
+
+        if (auditLogs && auditLogs.length > 0) {
+          for (const log of auditLogs) {
+            const old = log.old_data
+            if (old && old.file_path && !rawList.some(r => r.file_path === old.file_path)) {
+              const oldNum = Number(old.current_version) || 1
+              if (!rawList.some(r => Number(r.version_number) === oldNum)) {
+                const { data: restored } = await supabase
+                  .from('asset_versions')
+                  .insert({
+                    asset_id: assetId,
+                    version_number: oldNum,
+                    uploaded_by: old.uploaded_by || log.changed_by,
+                    file_name: old.file_name,
+                    file_path: old.file_path,
+                    file_type: old.file_type,
+                    file_size: old.file_size,
+                  })
+                  .select('*, users!asset_versions_uploaded_by_fkey(name)')
+                if (restored && restored[0]) {
+                  rawList.push(restored[0])
+                }
+              }
+            }
+          }
+        }
+      } catch (logErr) {
+        console.warn('Audit logs check notice:', logErr)
+      }
+    }
+
+    // Map rows with active and approved indicators
+    let list = rawList.map(v => {
+      const vNum = Number(v.version_number) || 1
+      const activeNum = Number(selectedVersion.value?.version_number || asset.value?.current_version)
+      const curAssetNum = Number(asset.value?.current_version)
+      return {
+        ...v,
+        version_number: vNum,
+        author: v.users?.name || 'Unknown',
+        isActive: vNum === activeNum,
+        isApproved: asset.value?.status === 'Approved' && vNum === curAssetNum,
+      }
+    })
+
+    // If current asset version is not yet in list, include it
+    const curVerNum = Number(asset.value?.current_version) || 1
+    if (asset.value && !list.some(v => Number(v.version_number) === curVerNum)) {
+      list.push({
+        version_id: `curr-${curVerNum}`,
+        asset_id: assetId,
+        version_number: curVerNum,
+        file_name: asset.value.file_name,
+        file_path: asset.value.file_path,
+        file_type: asset.value.file_type,
+        file_size: asset.value.file_size,
+        author: asset.value.author || 'Unknown',
+        created_at: asset.value.created_at || new Date().toISOString(),
+        isActive: curVerNum === Number(selectedVersion.value?.version_number || asset.value?.current_version),
+        isApproved: asset.value?.status === 'Approved',
+      })
+    }
+
+    // Deduplicate strictly by version_number (unique entry per version number)
+    const uniqueMap = new Map()
+    for (const v of list) {
+      if (!uniqueMap.has(v.version_number)) {
+        uniqueMap.set(v.version_number, v)
+      }
+    }
+    const finalVersions = Array.from(uniqueMap.values())
+    finalVersions.sort((a, b) => b.version_number - a.version_number)
+
+    assetVersions.value = finalVersions
+
+    // Keep selectedVersion in sync with updated list
+    if (selectedVersion.value) {
+      const match = finalVersions.find(v => Number(v.version_number) === Number(selectedVersion.value.version_number))
+      selectedVersion.value = match || null
+    }
   } catch (err) {
     console.error('fetchVersions error', err)
   } finally {
     versionsLoading.value = false
+  }
+}
+
+function isVersionSelected(ver) {
+  if (selectedVersion.value) {
+    return ver.version_number === selectedVersion.value.version_number
+  }
+  return ver.version_number === asset.value?.current_version
+}
+
+function selectVersion(ver) {
+  if (selectedVersion.value?.version_number === ver.version_number) {
+    selectedVersion.value = null
+  } else {
+    selectedVersion.value = ver
+  }
+}
+
+function openApproveModal(ver = null) {
+  if (ver) {
+    versionToApprove.value = ver
+  } else if (selectedVersion.value) {
+    versionToApprove.value = selectedVersion.value
+  } else {
+    const activeVer = computedVersions.value.find(v => v.isActive) || computedVersions.value[0]
+    versionToApprove.value = activeVer || asset.value
+  }
+  showApproveModal.value = true
+}
+
+async function confirmApproveVersion() {
+  if (!asset.value || !versionToApprove.value) return
+  approveSubmitting.value = true
+  try {
+    const target = versionToApprove.value
+    const userId = authStore.user?.id
+
+    // 1. Update assets table with the approved version data
+    const updatePayload = {
+      status: 'Approved',
+      approved_by: userId || null,
+      file_name: target.file_name,
+      file_path: target.file_path,
+      file_type: target.file_type,
+      file_size: target.file_size,
+      current_version: Number(target.version_number),
+    }
+
+    const { error: assetErr } = await supabase
+      .from('assets')
+      .update(updatePayload)
+      .eq('asset_id', asset.value.asset_id)
+    if (assetErr) throw assetErr
+
+    // 2. Ensure target version exists in asset_versions table
+    const { data: existingApproved } = await supabase
+      .from('asset_versions')
+      .select('version_id')
+      .eq('asset_id', asset.value.asset_id)
+      .eq('version_number', Number(target.version_number))
+
+    if (!existingApproved || existingApproved.length === 0) {
+      await supabase.from('asset_versions').insert({
+        asset_id: asset.value.asset_id,
+        version_number: Number(target.version_number),
+        uploaded_by: target.uploaded_by || asset.value.uploaded_by || userId,
+        file_name: target.file_name,
+        file_path: target.file_path,
+        file_type: target.file_type,
+        file_size: target.file_size,
+      })
+    }
+
+    // Keep ALL versions intact (v1, v2, v3...) - do not delete other versions
+
+    // 3. Dispatch Telegram Notification
+    notifyTelegramAssetApproved({
+      assetId: asset.value.asset_id,
+      assetName: asset.value.asset_name,
+      projectId: asset.value.project_id,
+      approverId: userId,
+      approverName: authStore.userName || authStore.user?.email,
+      version: Number(target.version_number),
+    }).catch(e => console.warn('Telegram approval notification error:', e))
+
+    // 4. Synchronize Project Status & Tasks
+    await syncProjectStatus(asset.value.project_id)
+    try {
+      const { data: matchedTasks } = await supabase
+        .from('project_tasks')
+        .select('task_id, task_name')
+        .eq('project_id', asset.value.project_id)
+
+      if (matchedTasks && matchedTasks.length > 0) {
+        const tTarget = matchedTasks.find(t =>
+          (t.task_name && asset.value.asset_name && t.task_name.toLowerCase().trim() === asset.value.asset_name.toLowerCase().trim()) ||
+          (t.task_name && asset.value.asset_name && t.task_name.toLowerCase().includes(asset.value.asset_name.toLowerCase())) ||
+          (t.task_name && asset.value.asset_name && asset.value.asset_name.toLowerCase().includes(t.task_name.toLowerCase()))
+        ) || (matchedTasks.length === 1 ? matchedTasks[0] : null)
+
+        if (tTarget) {
+          const { error: taskErr } = await supabase
+            .from('project_tasks')
+            .update({ status: 'Approved' })
+            .eq('task_id', tTarget.task_id)
+
+          if (taskErr && taskErr.message?.includes('check constraint')) {
+            await supabase.from('project_tasks').update({ status: 'Completed' }).eq('task_id', tTarget.task_id)
+          }
+        }
+      }
+    } catch (taskSyncErr) {
+      console.warn('Sync project_tasks warning:', taskSyncErr)
+    }
+
+    showApproveModal.value = false
+    selectedVersion.value = null
+    versionToApprove.value = null
+
+    await fetchAsset()
+  } catch (err) {
+    console.error('confirmApproveVersion error:', err)
+    alert('Failed to approve version: ' + (err.message || err))
+  } finally {
+    approveSubmitting.value = false
   }
 }
 
@@ -276,46 +641,120 @@ async function fetchComments(assetId) {
   }
 }
 
-// === STATUS UPDATE ===
+// === STATUS UPDATE & REVISION ===
 async function updateStatus(newStatus) {
   if (!asset.value) return
+  if (newStatus === 'Approved') {
+    openApproveModal()
+    return
+  }
+  if (newStatus === 'Revision') {
+    openRevisionModal()
+    return
+  }
   try {
-    const userId = authStore.user?.id
     const updateData = { status: newStatus }
-    if (newStatus === 'Approved' && userId) {
-      updateData.approved_by = userId
-    }
     const { error } = await supabase
       .from('assets')
       .update(updateData)
       .eq('asset_id', asset.value.asset_id)
     if (error) throw error
-    
-    if (newStatus === 'Approved') {
-      notifyTelegramAssetApproved({
-        assetId: asset.value.asset_id,
-        assetName: asset.value.asset_name,
-        projectId: asset.value.project_id,
-        approverId: userId,
-        approverName: authStore.userName || authStore.user?.email,
-      }).catch(e => console.warn('Telegram approval notification error:', e))
-    } else if (newStatus === 'Revision') {
-      notifyTelegramRevisionRequested({
-        assetId: asset.value.asset_id,
-        assetName: asset.value.asset_name,
-        projectId: asset.value.project_id,
-        requesterId: userId,
-        requesterName: authStore.userName || authStore.user?.email,
-      }).catch(e => console.warn('Telegram revision notification error:', e))
-    }
 
-    // Sync project status based on all assets
     await syncProjectStatus(asset.value.project_id)
-    
     await fetchAsset()
   } catch (err) {
     console.error('updateStatus error', err)
     alert('Failed to update status: ' + (err.message || err))
+  }
+}
+
+async function confirmRevision() {
+  if (!asset.value || !versionToRevise.value) return
+  if (!revisionFeedback.value.trim()) {
+    alert('Please enter feedback explaining what changes are needed.')
+    return
+  }
+  revisionSubmitting.value = true
+  try {
+    const target = versionToRevise.value
+    const vNum = Number(target.version_number) || Number(asset.value.current_version) || 1
+    const userId = authStore.user?.id
+
+    // 1. Update asset status to 'Revision', reset approved_by
+    const updatePayload = {
+      status: 'Revision',
+      approved_by: null,
+      current_version: vNum,
+    }
+    const { error: updateErr } = await supabase
+      .from('assets')
+      .update(updatePayload)
+      .eq('asset_id', asset.value.asset_id)
+    if (updateErr) throw updateErr
+
+    // 2. Insert comment with revision feedback
+    const revisionCommentText = `[Revision Request · v${vNum}]: ${revisionFeedback.value.trim()}`
+    const { error: commentErr } = await supabase
+      .from('comments')
+      .insert({
+        asset_id: asset.value.asset_id,
+        project_id: asset.value.project_id,
+        comment_by: userId,
+        comment: revisionCommentText,
+      })
+    if (commentErr) console.warn('Revision comment insert warning:', commentErr)
+
+    // 3. Dispatch Telegram notification
+    notifyTelegramRevisionRequested({
+      assetId: asset.value.asset_id,
+      assetName: asset.value.asset_name,
+      projectId: asset.value.project_id,
+      requesterId: userId,
+      requesterName: authStore.userName || authStore.user?.email,
+      version: vNum,
+      feedback: revisionFeedback.value.trim(),
+    }).catch(e => console.warn('Telegram revision notification error:', e))
+
+    // 4. Synchronize project status and tasks
+    await syncProjectStatus(asset.value.project_id)
+    try {
+      const { data: matchedTasks } = await supabase
+        .from('project_tasks')
+        .select('task_id, task_name')
+        .eq('project_id', asset.value.project_id)
+
+      if (matchedTasks && matchedTasks.length > 0) {
+        const targetTask = matchedTasks.find(t =>
+          (t.task_name && asset.value.asset_name && t.task_name.toLowerCase().trim() === asset.value.asset_name.toLowerCase().trim()) ||
+          (t.task_name && asset.value.asset_name && t.task_name.toLowerCase().includes(asset.value.asset_name.toLowerCase())) ||
+          (t.task_name && asset.value.asset_name && asset.value.asset_name.toLowerCase().includes(t.task_name.toLowerCase()))
+        ) || (matchedTasks.length === 1 ? matchedTasks[0] : null)
+
+        if (targetTask) {
+          const { error: taskErr } = await supabase
+            .from('project_tasks')
+            .update({ status: 'Revise' })
+            .eq('task_id', targetTask.task_id)
+
+          if (taskErr && taskErr.message?.includes('check constraint')) {
+            await supabase.from('project_tasks').update({ status: 'In Progress' }).eq('task_id', targetTask.task_id)
+          }
+        }
+      }
+    } catch (taskSyncErr) {
+      console.warn('Sync project_tasks warning:', taskSyncErr)
+    }
+
+    showRevisionModal.value = false
+    versionToRevise.value = null
+    revisionFeedback.value = ''
+
+    await fetchAsset()
+  } catch (err) {
+    console.error('confirmRevision error:', err)
+    alert('Failed to request revision: ' + (err.message || err))
+  } finally {
+    revisionSubmitting.value = false
   }
 }
 
@@ -354,15 +793,18 @@ async function uploadNewVersion() {
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    const currentVersion = asset.value.current_version || 1
-    const newVersionNumber = currentVersion + 1
+    const existingNums = (assetVersions.value || []).map(v => Number(v.version_number) || 0)
+    if (asset.value?.current_version) existingNums.push(Number(asset.value.current_version))
+    const maxVer = Math.max(0, ...existingNums)
+    const newVersionNumber = maxVer + 1
 
     // First, preserve the current version in asset_versions if not already there
+    const curNum = Number(asset.value.current_version) || 1
     const { data: existingVersions } = await supabase
       .from('asset_versions')
-      .select('version_number')
+      .select('version_id, version_number')
       .eq('asset_id', asset.value.asset_id)
-      .eq('version_number', currentVersion)
+      .eq('version_number', curNum)
 
     if (!existingVersions || existingVersions.length === 0) {
       // Save current asset data as the old version record
@@ -370,8 +812,8 @@ async function uploadNewVersion() {
         .from('asset_versions')
         .insert({
           asset_id: asset.value.asset_id,
-          version_number: currentVersion,
-          uploaded_by: asset.value.uploaded_by,
+          version_number: curNum,
+          uploaded_by: asset.value.uploaded_by || userId,
           file_name: asset.value.file_name,
           file_path: asset.value.file_path,
           file_type: asset.value.file_type,
@@ -389,6 +831,8 @@ async function uploadNewVersion() {
         file_type: file.type || 'application/octet-stream',
         file_size: file.size,
         current_version: newVersionNumber,
+        status: 'Pending',
+        approved_by: null,
       })
       .eq('asset_id', asset.value.asset_id)
     if (updateError) throw updateError
@@ -582,11 +1026,6 @@ onMounted(() => {
                 Back to Assets
               </button>
               <div class="header-actions">
-                <button class="btn-secondary" @click="openFileInNewTab(asset.file_path)">Open File</button>
-                <button class="btn-secondary" @click="openVersionModal">New Version</button>
-                <button class="btn-secondary" @click="openCommentModal">Add Comment</button>
-                <button v-if="asset.status !== 'Approved'" class="btn-primary-sm" @click="updateStatus('Approved')">Approve</button>
-                <button v-if="asset.status !== 'Revision'" class="btn-secondary revise-btn-detail" @click="updateStatus('Revision')" style="color: #b91c1c; border-color: #fee2e2; background-color: #fff5f5; font-weight: 600;">Request Revision</button>
                 <button class="btn-danger" @click="confirmDelete">Delete</button>
               </div>
             </div>
@@ -596,37 +1035,49 @@ onMounted(() => {
               <div class="detail-left">
                 <!-- File preview -->
                 <div class="file-preview-card">
-                  <div v-if="isImage(asset.file_type)" class="file-preview-image">
+                  <div v-if="isImage(previewAsset.file_type)" class="file-preview-image">
                     <AssetAnnotator 
-                      :asset="asset" 
+                      :asset="previewAsset" 
                       :comments="assetComments" 
                       @comment-added="data => submitComment(data.commentText, data.annotation)" 
                     />
                   </div>
                   <div v-else class="file-preview-doc">
-                    <span class="file-icon-large">{{ getFileIcon(asset.file_type) }}</span>
+                    <span class="file-icon-large">{{ getFileIcon(previewAsset.file_type) }}</span>
                     <div class="file-info-text">
-                      <a :href="getPublicUrl(asset.file_path)" target="_blank" class="file-link">{{ asset.file_name }}</a>
-                      <span class="file-meta">{{ formatFileSize(asset.file_size) }} · {{ asset.file_type }}</span>
+                      <a :href="getPublicUrl(previewAsset.file_path)" target="_blank" class="file-link">{{ previewAsset.file_name }}</a>
+                      <span class="file-meta">{{ formatFileSize(previewAsset.file_size) }} · {{ previewAsset.file_type }}</span>
                     </div>
                   </div>
                 </div>
 
                 <!-- Details grid -->
                 <div class="details-card">
+                  <div v-if="selectedVersion && Number(selectedVersion.version_number) !== Number(asset.current_version)" class="details-preview-callout">
+                    <span class="callout-icon">ℹ️</span>
+                    <span class="callout-text">
+                      Currently inspecting archive <strong>Version v{{ selectedVersion.version_number }}</strong>. Official active asset is <strong>Version v{{ asset.current_version }}</strong> (Status: <strong>{{ formatAssetStatusLabel(asset.status) }}</strong>).
+                    </span>
+                  </div>
+
                   <h3 class="asset-title">{{ asset.asset_name }}</h3>
                   <div class="detail-grid">
                     <div class="detail-item">
-                      <span class="detail-label">Status</span>
+                      <span class="detail-label">{{ selectedVersion ? `Status (v${selectedVersion.version_number})` : 'Status' }}</span>
                       <span class="detail-value">
-                        <span class="status-badge-indicator" :class="getStatusClass(asset.status)">
-                          <span class="dot"></span>{{ formatAssetStatusLabel(asset.status) }}
+                        <span class="status-badge-indicator" :class="getStatusClass(selectedVersion ? (Number(selectedVersion.version_number) === Number(asset.current_version) ? asset.status : 'Draft') : asset.status)">
+                          <span class="dot"></span>{{ selectedVersion ? getVersionStatusInfo(selectedVersion).label : formatAssetStatusLabel(asset.status) }}
                         </span>
                       </span>
                     </div>
                     <div class="detail-item">
-                      <span class="detail-label">Version</span>
-                      <span class="detail-value">v{{ asset.current_version }}</span>
+                      <span class="detail-label">Inspecting Version</span>
+                      <span class="detail-value">
+                        <strong>v{{ selectedVersion ? selectedVersion.version_number : asset.current_version }}</strong>
+                        <span v-if="selectedVersion && Number(selectedVersion.version_number) !== Number(asset.current_version)" class="version-subtext-hint">
+                          (Archive · Live is v{{ asset.current_version }})
+                        </span>
+                      </span>
                     </div>
                     <div class="detail-item">
                       <span class="detail-label">Project</span>
@@ -634,19 +1085,19 @@ onMounted(() => {
                     </div>
                     <div class="detail-item">
                       <span class="detail-label">Uploaded By</span>
-                      <span class="detail-value">{{ asset.author }}</span>
+                      <span class="detail-value">{{ selectedVersion ? selectedVersion.author : asset.author }}</span>
                     </div>
                     <div class="detail-item">
-                      <span class="detail-label">Created</span>
-                      <span class="detail-value">{{ asset.date }}</span>
+                      <span class="detail-label">Date</span>
+                      <span class="detail-value">{{ selectedVersion ? formatDate(selectedVersion.created_at) : asset.date }}</span>
                     </div>
                     <div class="detail-item">
                       <span class="detail-label">File Size</span>
-                      <span class="detail-value">{{ formatFileSize(asset.file_size) }}</span>
+                      <span class="detail-value">{{ formatFileSize(previewAsset.file_size) }}</span>
                     </div>
                     <div v-if="asset.approved_by_name" class="detail-item">
                       <span class="detail-label">Approved By</span>
-                      <span class="detail-value approved-by-value">✅ {{ asset.approved_by_name }}</span>
+                      <span class="detail-value approved-by-value">✅ {{ asset.approved_by_name }} (for v{{ asset.current_version }})</span>
                     </div>
                     <div v-if="asset.approved_by" class="detail-item">
                       <span class="detail-label">Approved Date</span>
@@ -661,7 +1112,7 @@ onMounted(() => {
                 <!-- Comments Section -->
                 <div class="comments-section">
                   <div class="section-header">
-                    <h3>Comments</h3>
+                    <h3>Comments & Feedback</h3>
                     <button class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
                   </div>
                   <div v-if="commentsLoading" class="comments-loading">Loading comments...</div>
@@ -681,19 +1132,47 @@ onMounted(() => {
                 <!-- Version History -->
                 <div class="version-history-section">
                   <div class="section-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; margin-top: 24px;">
-                    <h3>Version History</h3>
+                    <div>
+                      <h3 style="margin: 0;">Version History</h3>
+                      <p style="margin: 2px 0 0; font-size: 12px; color: #64748b;">Review, approve, or request revisions per version</p>
+                    </div>
                     <button v-if="computedVersions.length > 1" class="btn-secondary btn-sm" @click="showCompareModal = true" style="padding: 4px 8px; font-size: 11px;">Compare Versions</button>
                   </div>
                   <div v-if="versionsLoading" class="versions-loading">Loading versions...</div>
                   <div v-else-if="computedVersions.length === 0" class="versions-empty">No version history available.</div>
                   <div v-else class="version-list">
-                    <div v-for="ver in computedVersions" :key="ver.version_id" class="version-item">
-                      <div class="version-number-badge" :style="ver.isActive ? 'background: #10b981;' : ''">v{{ ver.version_number }}</div>
+                    <div 
+                      v-for="ver in computedVersions" 
+                      :key="ver.version_id" 
+                      class="version-item"
+                      :class="{ 
+                        'is-selected': isVersionSelected(ver), 
+                        'is-approved-item': getVersionStatusInfo(ver).code === 'approved',
+                        'is-revision-item': getVersionStatusInfo(ver).code === 'revision',
+                        'is-superseded-item': getVersionStatusInfo(ver).code === 'superseded'
+                      }"
+                      @click="selectVersion(ver)"
+                    >
+                      <div 
+                        class="version-number-badge" 
+                        :class="{ 
+                          'badge-approved-number': getVersionStatusInfo(ver).code === 'approved',
+                          'badge-revision-number': getVersionStatusInfo(ver).code === 'revision',
+                          'badge-superseded-number': getVersionStatusInfo(ver).code === 'superseded'
+                        }"
+                      >
+                        v{{ ver.version_number }}
+                      </div>
                       <div class="version-details">
-                        <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
-                          {{ ver.file_name }}
-                          <span v-if="ver.isActive" style="font-size: 10px; color: #10b981; margin-left: 4px; font-weight: 800;">(Active)</span>
-                        </a>
+                        <div class="version-title-row">
+                          <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name" @click.stop>
+                            {{ ver.file_name }}
+                          </a>
+                          <!-- Clear Version Status Pill -->
+                          <span class="version-status-pill" :class="'pill-' + getVersionStatusInfo(ver).class">
+                            {{ getVersionStatusInfo(ver).icon }} {{ getVersionStatusInfo(ver).label }}
+                          </span>
+                        </div>
                         <div class="version-meta-row">
                           <span>{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
                           <span class="version-separator">·</span>
@@ -701,6 +1180,34 @@ onMounted(() => {
                           <span class="version-separator">·</span>
                           <span>{{ formatDate(ver.created_at) }}</span>
                         </div>
+                      </div>
+                      <div class="version-item-actions" @click.stop>
+                        <button 
+                          type="button"
+                          class="btn-ver-action btn-ver-preview" 
+                          :class="{ active: isVersionSelected(ver) }"
+                          @click="selectVersion(ver)"
+                          :title="isVersionSelected(ver) ? 'Currently previewing' : 'Preview this version'"
+                        >
+                          {{ isVersionSelected(ver) ? 'Viewing' : 'Preview' }}
+                        </button>
+                        <button 
+                          v-if="getVersionStatusInfo(ver).code !== 'approved'" 
+                          type="button"
+                          class="btn-ver-action btn-ver-approve" 
+                          @click="openApproveModal(ver)"
+                          :title="`Approve Version v${ver.version_number} as Final`"
+                        >
+                          ✓ Approve
+                        </button>
+                        <button 
+                          type="button"
+                          class="btn-ver-action btn-ver-revise" 
+                          @click="openRevisionModal(ver)"
+                          :title="`Request revision on Version v${ver.version_number}`"
+                        >
+                          ↺ Revise
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -793,11 +1300,123 @@ onMounted(() => {
             </div>
           </div>
 
+          <!-- ====== APPROVE VERSION CONFIRM MODAL ====== -->
+          <div v-if="showApproveModal && versionToApprove && asset" class="modal-overlay" @click.self="showApproveModal = false">
+            <div class="modal-card approve-card">
+              <div class="modal-header">
+                <h2>Approve Final Version</h2>
+                <button class="modal-close" @click="showApproveModal = false">✕</button>
+              </div>
+              <div class="approve-body">
+                <div class="approve-icon">✅</div>
+                <p class="approve-title">Approve <strong>Version v{{ versionToApprove.version_number }}</strong> as the final asset?</p>
+                <div class="approve-target-box">
+                  <span class="approve-target-icon">{{ getFileIcon(versionToApprove.file_type) }}</span>
+                  <div class="approve-target-info">
+                    <span class="approve-target-name">{{ versionToApprove.file_name }}</span>
+                    <span class="approve-target-size">{{ formatFileSize(versionToApprove.file_size) }} · Uploaded by {{ versionToApprove.author || asset.author }}</span>
+                  </div>
+                  <span class="approve-target-badge">v{{ versionToApprove.version_number }}</span>
+                </div>
+                <div class="approve-disappear-notice" style="background: #f0fdf4; border-color: #bbf7d0; color: #166534;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M20 6L9 17l-5-5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <span>
+                    <strong>Version v{{ versionToApprove.version_number }}</strong> will be certified as the <strong>Approved Final</strong> asset. All previous version iterations will be preserved in the archive.
+                  </span>
+                </div>
+                <div class="modal-actions">
+                  <button class="btn-cancel" @click="showApproveModal = false">Cancel</button>
+                  <button class="btn-approve-confirm" :disabled="approveSubmitting" @click="confirmApproveVersion">
+                    {{ approveSubmitting ? 'Approving...' : `✓ Certify v${versionToApprove.version_number} as Approved Final` }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ====== REVISION REQUEST CONFIRM MODAL ====== -->
+          <div v-if="showRevisionModal && versionToRevise && asset" class="modal-overlay" @click.self="showRevisionModal = false">
+            <div class="modal-card revision-card">
+              <div class="modal-header">
+                <h2>Request Revision</h2>
+                <button class="modal-close" @click="showRevisionModal = false">✕</button>
+              </div>
+              <div class="revision-body">
+                <div class="revision-icon">↺</div>
+                <p class="revision-title">
+                  Send <strong>Version v{{ versionToRevise.version_number || asset.current_version }}</strong> back for revisions
+                </p>
+                <div class="revision-target-box">
+                  <span class="revision-target-icon">{{ getFileIcon(versionToRevise.file_type || asset.file_type) }}</span>
+                  <div class="revision-target-info">
+                    <span class="revision-target-name">{{ versionToRevise.file_name || asset.file_name }}</span>
+                    <span class="revision-target-size">{{ formatFileSize(versionToRevise.file_size || asset.file_size) }} · Uploaded by {{ versionToRevise.author || asset.author }}</span>
+                  </div>
+                  <span class="revision-target-badge">v{{ versionToRevise.version_number || asset.current_version }}</span>
+                </div>
+
+                <div class="revision-form-group">
+                  <label class="revision-form-label">
+                    Quick Suggestion Tags <span class="tag-hint">(Click to insert)</span>
+                  </label>
+                  <div class="preset-tags-row">
+                    <button 
+                      v-for="tag in presetRevisionTags" 
+                      :key="tag" 
+                      type="button" 
+                      class="preset-tag-chip"
+                      @click="addPresetTag(tag)"
+                    >
+                      + {{ tag }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="revision-form-group">
+                  <label class="revision-form-label">
+                    Revision Feedback / Instructions <span class="req">*</span>
+                  </label>
+                  <textarea 
+                    v-model="revisionFeedback" 
+                    rows="4" 
+                    placeholder="Provide clear, specific notes for the designer on what needs to be changed..."
+                    class="revision-textarea"
+                    autofocus
+                  ></textarea>
+                </div>
+
+                <div class="revision-notice-box">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                  </svg>
+                  <span>
+                    Asset status will change to <strong>Needs Revision</strong>. Your notes will be added to the comments and sent to the designer via Telegram.
+                  </span>
+                </div>
+
+                <div class="modal-actions">
+                  <button class="btn-cancel" @click="showRevisionModal = false">Cancel</button>
+                  <button 
+                    class="btn-revision-confirm" 
+                    :disabled="revisionSubmitting || !revisionFeedback.trim()" 
+                    @click="confirmRevision"
+                  >
+                    {{ revisionSubmitting ? 'Submitting...' : `↺ Send Revision Request (v${versionToRevise.version_number || asset.current_version})` }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- ====== VERSION COMPARER MODAL ====== -->
           <VersionComparer 
             v-if="showCompareModal && asset" 
             :asset="asset" 
-            :versions="assetVersions" 
+            :versions="computedVersions" 
             @close="showCompareModal = false" 
           />
         </div>
@@ -1123,16 +1742,45 @@ onMounted(() => {
 .version-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .version-item {
   display: flex;
   gap: 12px;
-  padding: 12px;
+  padding: 12px 14px;
   background: #f8fafc;
-  border-radius: 8px;
-  align-items: flex-start;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  align-items: center;
+  transition: all 0.15s ease;
+  cursor: pointer;
+}
+
+.version-item:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+.version-item.is-selected {
+  background: #f0f7ff;
+  border-color: #93c5fd;
+  box-shadow: 0 0 0 1px #93c5fd;
+}
+
+.version-item.is-approved-item {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.version-item.is-revision-item {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.version-item.is-superseded-item {
+  background: #f8fafc;
+  border-color: #e2e8f0;
 }
 
 .version-number-badge {
@@ -1141,9 +1789,21 @@ onMounted(() => {
   font-size: 11px;
   font-weight: 700;
   padding: 4px 8px;
-  border-radius: 4px;
+  border-radius: 6px;
   white-space: nowrap;
   min-width: fit-content;
+}
+
+.version-number-badge.badge-approved-number {
+  background: #10b981;
+}
+
+.version-number-badge.badge-revision-number {
+  background: #d97706;
+}
+
+.version-number-badge.badge-superseded-number {
+  background: #94a3b8;
 }
 
 .version-details {
@@ -1151,30 +1811,448 @@ onMounted(() => {
   min-width: 0;
 }
 
+.version-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .version-file-name {
   font-size: 13px;
   font-weight: 600;
-  color: #0152cc;
+  color: #0f172a;
   text-decoration: none;
-  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 220px;
 }
-.version-file-name:hover { text-decoration: underline; }
+.version-file-name:hover { text-decoration: underline; color: #0152cc; }
+
+.version-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 99px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.version-status-pill.pill-approved {
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+}
+
+.version-status-pill.pill-revision {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.version-status-pill.pill-pending {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
+.version-status-pill.pill-superseded {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
+}
+
+.badge-approved-final {
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  letter-spacing: 0.2px;
+}
 
 .version-meta-row {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: #94a3b8;
+  color: #64748b;
   margin-top: 4px;
   flex-wrap: wrap;
 }
 
 .version-separator {
-  color: #d1d5db;
+  color: #cbd5e1;
+}
+
+.version-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-ver-action {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  border: 1px solid transparent;
+}
+
+.btn-ver-preview {
+  background: #ffffff;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+.btn-ver-preview:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+.btn-ver-preview.active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #0152cc;
+}
+
+.btn-ver-approve {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #059669;
+}
+.btn-ver-approve:hover {
+  background: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.btn-ver-revise {
+  background: #fff1f2;
+  border-color: #fecdd3;
+  color: #be123c;
+}
+.btn-ver-revise:hover {
+  background: #e11d48;
+  border-color: #e11d48;
+  color: #ffffff;
+}
+
+/* Details Card Preview Callout */
+.details-preview-callout {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #64748b;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  font-size: 12px;
+  color: #475569;
+}
+.callout-icon {
+  font-size: 14px;
+}
+.callout-text {
+  line-height: 1.4;
+}
+.version-subtext-hint {
+  font-size: 11px;
+  color: #64748b;
+  margin-left: 4px;
+  font-weight: 500;
+}
+
+/* Revision Modal Styles */
+.revision-card {
+  max-width: 520px;
+  width: 100%;
+}
+
+.revision-body {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.revision-icon {
+  font-size: 36px;
+  text-align: center;
+}
+
+.revision-title {
+  font-size: 16px;
+  color: #0f172a;
+  margin: 0;
+  text-align: center;
+}
+
+.revision-target-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  border-radius: 10px;
+  padding: 12px 16px;
+  width: 100%;
+  text-align: left;
+  box-sizing: border-box;
+}
+
+.revision-target-icon {
+  font-size: 24px;
+}
+
+.revision-target-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.revision-target-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #881337;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.revision-target-size {
+  font-size: 11px;
+  color: #9f1239;
+}
+
+.revision-target-badge {
+  background: #e11d48;
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.revision-form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.revision-form-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.tag-hint {
+  font-size: 11px;
+  font-weight: normal;
+  color: #94a3b8;
+}
+
+.preset-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset-tag-chip {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.preset-tag-chip:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+  border-color: #94a3b8;
+}
+
+.revision-textarea {
+  width: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: #0f172a;
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.revision-textarea:focus {
+  border-color: #e11d48;
+  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.1);
+}
+
+.revision-notice-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.revision-notice-box svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  stroke: #d97706;
+}
+
+.btn-revision-confirm {
+  background: #e11d48;
+  color: white;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.btn-revision-confirm:hover {
+  background: #be123c;
+}
+.btn-revision-confirm:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Approve Version Modal */
+.approve-card {
+  max-width: 480px;
+  width: 100%;
+}
+
+.approve-body {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+}
+
+.approve-icon {
+  font-size: 42px;
+}
+
+.approve-title {
+  font-size: 16px;
+  color: #0f172a;
+  margin: 0;
+}
+
+.approve-target-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 16px;
+  width: 100%;
+  text-align: left;
+}
+
+.approve-target-icon {
+  font-size: 24px;
+}
+
+.approve-target-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approve-target-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approve-target-size {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.approve-target-badge {
+  background: #10b981;
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.approve-disappear-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  width: 100%;
+}
+
+.approve-disappear-notice svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  stroke: #dc2626;
+}
+
+.btn-approve-confirm {
+  background: #10b981;
+  color: white;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.btn-approve-confirm:hover {
+  background: #059669;
+}
+.btn-approve-confirm:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* Status badge */

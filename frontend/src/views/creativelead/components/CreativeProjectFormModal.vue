@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useAuthStore } from '../../../stores/auth'
 import { useCreativeStore } from '../../../stores/creative'
+import { resolveProjectStatus, getLocalDateString } from '../../../utils/projectStatus'
 
 const props = defineProps({
   show: {
@@ -34,6 +35,18 @@ const form = ref({
   start_date: '',
 })
 
+// Auto-adjust status when start_date changes
+watch(
+  () => form.value.start_date,
+  (newDate) => {
+    if (!newDate) return
+    if (['Completed', 'Approved', 'On Hold', 'Rejected'].includes(form.value.status)) {
+      return
+    }
+    form.value.status = resolveProjectStatus(form.value.status, newDate)
+  }
+)
+
 const projectFiles = ref([])
 const projectFilePreviews = ref([])
 const existingFiles = ref([])
@@ -43,6 +56,9 @@ watch(
   (newVal) => {
     errorMessage.value = ''
     if (newVal) {
+      const rawStatus = newVal.status || 'Planning'
+      const rawStartDate = newVal.startDate || newVal.start_date || ''
+      const resolvedStatus = resolveProjectStatus(rawStatus, rawStartDate)
       form.value = {
         project_name: newVal.name || newVal.project_name || '',
         client_name: newVal.client || newVal.client_name || '',
@@ -52,22 +68,23 @@ watch(
             ? ''
             : (newVal.manager || newVal.manager_lead_name || ''),
         designer_name: newVal.designer || newVal.designer_name || '',
-        status: newVal.status || 'Planning',
-        start_date: newVal.startDate || newVal.start_date || '',
+        status: resolvedStatus,
+        start_date: rawStartDate ? rawStartDate.split('T')[0] : '',
       }
       existingFiles.value = [...(newVal.projects_files || [])]
     } else {
       // Default manager to current user name if available
       const currentUserName =
         authStore.user?.user_metadata?.name || authStore.user?.name || ''
+      const defaultStartDate = getLocalDateString()
       form.value = {
         project_name: '',
         client_name: '',
         description: '',
         manager_lead_name: currentUserName,
         designer_name: '',
-        status: 'Planning',
-        start_date: new Date().toISOString().split('T')[0],
+        status: resolveProjectStatus('Planning', defaultStartDate),
+        start_date: defaultStartDate,
       }
       existingFiles.value = []
     }
@@ -130,9 +147,16 @@ async function handleSubmit() {
   try {
     const userId = authStore.user?.id
     const isEdit = !!props.project
-    const projectId = isEdit
-      ? props.project.project_id || props.project.id
-      : null
+    if (!isEdit) {
+      errorMessage.value = 'Permission denied: Only administrators can create new projects.'
+      return
+    }
+    const projectId = props.project.project_id || props.project.id
+
+    const resolvedStatus = resolveProjectStatus(
+      form.value.status,
+      form.value.start_date
+    )
 
     const payload = {
       project_name: form.value.project_name.trim(),
@@ -140,25 +164,21 @@ async function handleSubmit() {
       description: form.value.description.trim() || null,
       manager_lead_name: form.value.manager_lead_name.trim() || null,
       designer_name: form.value.designer_name.trim() || null,
-      status: form.value.status || 'Planning',
+      status: resolvedStatus,
       start_date: form.value.start_date || null,
     }
 
-    if (form.value.status === 'Completed') {
+    if (resolvedStatus === 'Completed') {
       payload.completed_date = new Date().toISOString()
     }
 
-    if (isEdit) {
-      await creativeStore.updateProject(
-        projectId,
-        payload,
-        projectFiles.value,
-        existingFiles.value,
-        userId
-      )
-    } else {
-      await creativeStore.createProject(payload, projectFiles.value, userId)
-    }
+    await creativeStore.updateProject(
+      projectId,
+      payload,
+      projectFiles.value,
+      existingFiles.value,
+      userId
+    )
 
     emit('saved')
     emit('close')
@@ -184,9 +204,9 @@ async function handleSubmit() {
               </svg>
             </div>
             <div class="header-titles">
-              <h2 class="modal-title">{{ project ? 'Edit Creative Project' : 'Create New Project' }}</h2>
+              <h2 class="modal-title">Edit Creative Project</h2>
               <p class="modal-subtitle">
-                {{ project ? 'Update project scope, metadata, and assigned creative team.' : 'Define project details, schedule, client requirements, and team.' }}
+                Update project scope, metadata, and assigned creative team.
               </p>
             </div>
             <button class="modal-close-btn" @click="emit('close')" title="Close (Esc)">
@@ -235,20 +255,7 @@ async function handleSubmit() {
                 </div>
               </div>
 
-              <!-- Status -->
-              <div class="form-group">
-                <label class="form-label">Initial Status</label>
-                <div class="input-container">
-                  <select v-model="form.status" class="form-select">
-                    <option value="Planning">Planning</option>
-                    <option value="In Progress">In Progress</option>
-                    <option value="Review Required">Review Required</option>
-                    <option value="Urgent Attention">Urgent Attention</option>
-                    <option value="Completed">Completed</option>
-                    <option value="On Hold">On Hold</option>
-                  </select>
-                </div>
-              </div>
+
 
               <!-- Manager / Creative Lead -->
               <div class="form-group">
@@ -256,19 +263,6 @@ async function handleSubmit() {
                 <div class="input-container">
                   <select v-model="form.manager_lead_name" class="form-select">
                     <option value="">-- Select Creative Lead --</option>
-                    <option v-for="u in usersList" :key="u.user_id" :value="u.name">
-                      {{ u.name }} ({{ u.role || 'User' }})
-                    </option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- Designer Name -->
-              <div class="form-group">
-                <label class="form-label">Assigned Designer</label>
-                <div class="input-container">
-                  <select v-model="form.designer_name" class="form-select">
-                    <option value="">-- Unassigned --</option>
                     <option v-for="u in usersList" :key="u.user_id" :value="u.name">
                       {{ u.name }} ({{ u.role || 'User' }})
                     </option>
@@ -371,7 +365,7 @@ async function handleSubmit() {
               <button type="button" class="btn-secondary" @click="emit('close')">Cancel</button>
               <button type="submit" class="btn-primary" :disabled="loading">
                 <span v-if="loading" class="spinner-icon"></span>
-                <span v-else>{{ project ? 'Save Changes' : 'Create Project' }}</span>
+                <span v-else>Save Changes</span>
               </button>
             </div>
           </form>

@@ -74,6 +74,12 @@ const adminRoutes = [
     meta: { requiresAuth: true, role: 'Admin Group' },
   },
   {
+    path: '/admin/projects/:projectId',
+    name: 'admin-project-detail',
+    component: () => import('../views/creativelead/CreativeProjectDetailView.vue'),
+    meta: { requiresAuth: true, role: 'Admin Group' },
+  },
+  {
     path: '/admin/approval',
     name: 'admin-approval',
     component: () => import('../views/admin/CreativeView.vue'),

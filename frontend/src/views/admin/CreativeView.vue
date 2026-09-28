@@ -5,6 +5,7 @@ import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
+import { resolveProjectStatus } from '../../utils/projectStatus'
 import {
   notifyTelegramAssetApproved,
   notifyTelegramRevisionRequested,
@@ -432,17 +433,19 @@ async function refreshAll() {
 }
 
 // Project status sync
-function getDerivedProjectStatusFromAssets(assetsList, existingStatus = null) {
-  if (!assetsList || assetsList.length === 0) return 'Planning'
+function getDerivedProjectStatusFromAssets(assetsList, existingStatus = null, startDate = null) {
+  if (existingStatus === 'Completed') return 'Completed'
+  if (!assetsList || assetsList.length === 0) {
+    return resolveProjectStatus(existingStatus || 'Planning', startDate)
+  }
   const statuses = assetsList.map((a) => a.status)
   const allApproved = statuses.every((s) => s === 'Approved')
   const anyRevision = statuses.some((s) => s === 'Revision')
   const anyPending = statuses.some((s) => s === 'Pending' || s === 'Draft')
 
-  if (existingStatus === 'Completed') return 'Completed'
   if (allApproved) return 'Approved'
   if (anyRevision || anyPending) return 'In Progress'
-  return 'Planning'
+  return 'In Progress'
 }
 
 async function syncProjectStatus(projectId) {
@@ -456,11 +459,11 @@ async function syncProjectStatus(projectId) {
 
     const { data: curProj } = await supabase
       .from('projects')
-      .select('status, completed_date')
+      .select('status, completed_date, start_date')
       .eq('project_id', projectId)
       .single()
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(projectAssetsData || [], curProj?.status)
+    const derivedStatus = getDerivedProjectStatusFromAssets(projectAssetsData || [], curProj?.status, curProj?.start_date)
     const updatePayload = { status: derivedStatus }
     if (derivedStatus === 'Completed' && !curProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
@@ -726,6 +729,9 @@ onMounted(() => {
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
       fetchProjects()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => {
+      fetchAssets()
     })
     .subscribe()
 
@@ -1355,25 +1361,13 @@ onMounted(() => {
               </div>
             </div>
 
-            <div class="add-comment-box">
-              <textarea
-                v-model="newComment"
-                placeholder="Type actionable design feedback, revision notes, or approvals..."
-                rows="3"
-                class="creative-input"
-              ></textarea>
+            <div class="read-only-comment-note" style="padding: 12px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 12px; color: #64748b; text-align: center; margin-top: 12px;">
+              👁️ Discussion thread is view-only for Admin. Review feedback is posted by Creative Leads and Account Service.
             </div>
           </div>
 
           <div class="modal-footer-bar">
             <button class="btn-modal-secondary" @click="showCommentModal = false">Close</button>
-            <button
-              class="btn-primary-creative"
-              :disabled="commentLoading || !newComment.trim()"
-              @click="submitComment"
-            >
-              {{ commentLoading ? 'Posting...' : 'Post Comment' }}
-            </button>
           </div>
         </div>
       </div>
