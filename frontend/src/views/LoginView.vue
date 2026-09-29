@@ -1,10 +1,11 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { supabase } from '../lib/supabase'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 
 // State
@@ -41,6 +42,13 @@ function initTheme() {
     document.documentElement.classList.remove('dark')
   }
 }
+
+onMounted(() => {
+  initTheme()
+  if (route.query.forgot === 'true') {
+    openForgotPasswordModal()
+  }
+})
 
 function validateForm() {
   let isValid = true

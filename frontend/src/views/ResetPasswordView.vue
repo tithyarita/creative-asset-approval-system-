@@ -144,6 +144,10 @@ async function handleResetPassword() {
 function goToLogin() {
   router.push({ name: 'login' })
 }
+
+function requestNewLink() {
+  router.push({ path: '/login', query: { forgot: 'true' } })
+}
 </script>
 
 <template>
@@ -178,9 +182,14 @@ function goToLogin() {
           <h2 class="reset-card-title">Reset Link Expired</h2>
           <p class="reset-card-desc">{{ linkError }}</p>
 
-          <button class="btn-primary-reset" @click="goToLogin">
-            Back to Sign In
-          </button>
+          <div class="reset-btn-row">
+            <button class="btn-primary-reset" @click="requestNewLink">
+              Request New Link
+            </button>
+            <button class="btn-secondary-reset" @click="goToLogin">
+              Back to Sign In
+            </button>
+          </div>
         </div>
 
         <!-- 3. Success state -->
@@ -614,6 +623,46 @@ function goToLogin() {
   opacity: 0.6;
   cursor: not-allowed;
   transform: none;
+}
+
+.reset-btn-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.btn-secondary-reset {
+  width: 100%;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-secondary-reset:hover {
+  background: #f1f5f9;
+  color: #1e293b;
+  border-color: #cbd5e1;
+}
+
+.dark-mode .btn-secondary-reset {
+  background: #1e293b;
+  border-color: #334155;
+  color: #94a3b8;
+}
+
+.dark-mode .btn-secondary-reset:hover {
+  background: #334155;
+  color: #f8fafc;
 }
 
 .reset-bottom-link-row {
