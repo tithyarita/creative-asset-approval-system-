@@ -39,6 +39,7 @@ const creativeLeadCommentsExist = ref(new Set())
 // Tasks state
 const projectTasks = ref([])
 const taskDesignersMap = ref({})
+const taskAssignedUserIdsMap = ref({})
 const tasksLoading = ref(false)
 const taskViewMode = ref('list') // 'list' | 'kanban' | 'timeline'
 
@@ -387,6 +388,8 @@ async function fetchProjectAssets(projectId) {
       author: a.users?.name || 'Unknown',
       created_at: a.created_at,
       file_path: a.file_path,
+      uploaded_by: a.uploaded_by,
+      task_id: a.task_id,
     }))
   } catch (err) {
     console.error('fetchProjectAssets error', err)
@@ -400,12 +403,10 @@ async function fetchProjectTasks(projectId) {
   if (!projectId) return
   tasksLoading.value = true
   try {
-    const userId = authStore.user?.id
     const { data: tasks, error: tasksError } = await supabase
       .from('project_tasks')
-      .select('*, task_assignments!inner(*)')
+      .select('*, task_assignments(*)')
       .eq('project_id', projectId)
-      .eq('task_assignments.designer_id', userId)
       .order('created_at', { ascending: true })
     if (tasksError) throw tasksError
     projectTasks.value = tasks || []
@@ -419,11 +420,17 @@ async function fetchProjectTasks(projectId) {
       if (assignError) throw assignError
 
       const map = {}
+      const userIdsMap = {}
       for (const task of projectTasks.value) {
         const taskAssignments = (assignments || []).filter(a => a.task_id === task.task_id)
         map[task.task_id] = taskAssignments.map(a => a.users?.name || 'Assigned Designer')
+        userIdsMap[task.task_id] = taskAssignments.map(a => a.designer_id)
       }
       taskDesignersMap.value = map
+      taskAssignedUserIdsMap.value = userIdsMap
+    } else {
+      taskDesignersMap.value = {}
+      taskAssignedUserIdsMap.value = {}
     }
   } catch (err) {
     console.error('fetchProjectTasks error', err)
@@ -470,7 +477,42 @@ async function fetchAssetComments(projectId) {
   }
 }
 
+function isMyAssignedTask(task) {
+  if (!task) return false
+  const currentUserId = authStore.user?.id
+  if (!currentUserId) return false
+
+  const assignedIds = taskAssignedUserIdsMap.value[task.task_id] || []
+  if (assignedIds.includes(currentUserId)) return true
+
+  if (Array.isArray(task.task_assignments) && task.task_assignments.some(a => a.designer_id === currentUserId)) {
+    return true
+  }
+
+  if (task.designer_id === currentUserId || task.assigned_to === currentUserId) {
+    return true
+  }
+
+  return false
+}
+
+function formatTaskStatusBadge(status) {
+  const map = {
+    'Pending': '⏳ Pending',
+    'In Progress': '⚡ In Progress',
+    'Submitted': '📤 Submitted',
+    'Revise': '🔄 Revise',
+    'Approved': '✅ Approved',
+    'Completed': '✅ Completed'
+  }
+  return map[status] || status
+}
+
 async function updateTaskStatus(task, newStatus) {
+  if (!isMyAssignedTask(task)) {
+    console.warn('Cannot update status for tasks assigned to other designers')
+    return
+  }
   try {
     const { error } = await supabase
       .from('project_tasks')
@@ -489,12 +531,10 @@ async function updateTaskStatus(task, newStatus) {
     const projectId = task.project_id
     if (!projectId) return
 
-    const userId = authStore.user?.id
     const { data: allTasks, error: tasksError } = await supabase
       .from('project_tasks')
-      .select('status, task_assignments!inner(designer_id)')
+      .select('status')
       .eq('project_id', projectId)
-      .eq('task_assignments.designer_id', userId)
     if (tasksError) throw tasksError
 
     const taskStatuses = (allTasks || []).map(t => t.status)
@@ -524,6 +564,10 @@ async function updateTaskStatus(task, newStatus) {
 
 // Drag & drop handlers for Task Kanban inside modal
 function handleTaskDragStart(e, task) {
+  if (!isMyAssignedTask(task)) {
+    e.preventDefault()
+    return
+  }
   e.dataTransfer.setData('text/plain', JSON.stringify({ task_id: task.task_id }))
   e.dataTransfer.effectAllowed = 'move'
 }
@@ -535,7 +579,7 @@ async function handleTaskDrop(e, columnStatus) {
     if (!dataStr) return
     const { task_id } = JSON.parse(dataStr)
     const task = projectTasks.value.find(t => t.task_id === task_id)
-    if (task && task.status !== columnStatus) {
+    if (task && isMyAssignedTask(task) && task.status !== columnStatus) {
       await updateTaskStatus(task, columnStatus)
     }
   } catch (err) {
@@ -561,18 +605,24 @@ function viewAssetDetail(asset) {
 }
 
 // Quick Deliverable Upload
-// Quick Deliverable Upload
 function openQuickAssetModal(presetTask = null) {
+  if (presetTask && !isMyAssignedTask(presetTask)) {
+    console.warn('Cannot upload deliverables to other designers\' tasks')
+    return
+  }
   if (presetTask) {
     selectedTaskIdForQuick.value = presetTask.task_id
     selectedTaskObjectForQuick.value = presetTask
     quickAssetName.value = presetTask.task_name
-  } else if (projectTasks.value && projectTasks.value.length === 1) {
-    onSelectTaskForQuick(projectTasks.value[0].task_id)
   } else {
-    selectedTaskIdForQuick.value = ''
-    selectedTaskObjectForQuick.value = null
-    quickAssetName.value = ''
+    const myTasks = (projectTasks.value || []).filter(t => isMyAssignedTask(t))
+    if (myTasks.length === 1) {
+      onSelectTaskForQuick(myTasks[0].task_id)
+    } else {
+      selectedTaskIdForQuick.value = ''
+      selectedTaskObjectForQuick.value = null
+      quickAssetName.value = ''
+    }
   }
   quickAssetFile.value = null
   showQuickAssetModal.value = true
@@ -1357,10 +1407,6 @@ onBeforeUnmount(() => {
                         <span class="side-v">{{ viewingProject.manager }}</span>
                       </div>
                       <div class="side-row">
-                        <span class="side-k">Designer</span>
-                        <span class="side-v">{{ viewingProject.designer || 'You' }}</span>
-                      </div>
-                      <div class="side-row">
                         <span class="side-k">Start Date</span>
                         <span class="side-v">{{ formatDateFull(viewingProject.startDate) }}</span>
                       </div>
@@ -1392,8 +1438,8 @@ onBeforeUnmount(() => {
             <div v-if="activeDetailTab === 'tasks'" class="ws-pane-tasks">
               <div class="tasks-toolbar">
                 <div>
-                  <span class="tasks-main-lbl">Tasks Assigned to You</span>
-                  <span class="tasks-help-lbl">Update your task status or view the timeline.</span>
+                  <span class="tasks-main-lbl">Project Tasks ({{ projectTasks.length }})</span>
+                  <span class="tasks-help-lbl">View all tasks for this project. Tasks assigned to peer designers are view-only.</span>
                 </div>
 
                 <div class="task-mode-pills">
@@ -1426,21 +1472,31 @@ onBeforeUnmount(() => {
 
               <div v-if="tasksLoading" class="tasks-msg-box">
                 <div class="spinner-circle"></div>
-                <p>Loading assigned tasks...</p>
+                <p>Loading project tasks...</p>
               </div>
 
               <div v-else-if="projectTasks.length === 0" class="tasks-msg-box">
                 <span>📋</span>
-                <p>No tasks assigned to you for this project.</p>
+                <p>No tasks found for this project.</p>
               </div>
 
               <!-- Tasks List Mode -->
               <div v-else-if="taskViewMode === 'list'" class="task-rows-list">
-                <div v-for="task in projectTasks" :key="task.task_id" class="t-row">
+                <div
+                  v-for="task in projectTasks"
+                  :key="task.task_id"
+                  class="t-row"
+                  :class="{ 'is-peer-task': !isMyAssignedTask(task) }"
+                >
                   <div class="t-row-left">
                     <span class="t-dot" :class="task.status.toLowerCase().replace(' ', '-')"></span>
                     <div class="t-info">
-                      <h5 class="t-name">{{ task.task_name }}</h5>
+                      <h5 class="t-name">
+                        {{ task.task_name }}
+                        <span v-if="!isMyAssignedTask(task)" class="peer-task-badge">
+                          👁️ View Only
+                        </span>
+                      </h5>
                       <div class="t-sub">
                         <span class="t-pri-tag" :class="(task.priority || 'medium').toLowerCase()">
                           {{ task.priority || 'Medium' }}
@@ -1457,10 +1513,24 @@ onBeforeUnmount(() => {
                   </div>
 
                   <div class="t-row-right">
-                    <button class="btn-task-upload-shortcut" @click="openQuickAssetModal(task)" title="Submit Deliverable for this task">
+                    <button
+                      v-if="isMyAssignedTask(task)"
+                      class="btn-task-upload-shortcut"
+                      @click="openQuickAssetModal(task)"
+                      title="Submit Deliverable for this task"
+                    >
                       <span>📤</span> Deliver
                     </button>
-                    <span v-if="task.status === 'Approved'" class="t-status-sel approved readonly-status">
+                    <!-- Read-only status badge if not assigned to current designer -->
+                    <span
+                      v-if="!isMyAssignedTask(task)"
+                      class="t-status-sel readonly-status"
+                      :class="task.status.toLowerCase().replace(' ', '-')"
+                      title="Assigned to peer designer - View Only"
+                    >
+                      {{ formatTaskStatusBadge(task.status) }}
+                    </span>
+                    <span v-else-if="task.status === 'Approved'" class="t-status-sel approved readonly-status">
                       ✅ Approved
                     </span>
                     <span v-else-if="task.status === 'Revise'" class="t-status-sel revise readonly-status">
@@ -1504,10 +1574,16 @@ onBeforeUnmount(() => {
                       v-for="task in projectTasks.filter(t => t.status === col)"
                       :key="task.task_id"
                       class="t-k-card"
-                      draggable="true"
+                      :class="{ 'is-peer-card': !isMyAssignedTask(task) }"
+                      :draggable="isMyAssignedTask(task)"
                       @dragstart="handleTaskDragStart($event, task)"
                     >
-                      <div class="t-k-title">{{ task.task_name }}</div>
+                      <div class="t-k-title">
+                        {{ task.task_name }}
+                        <span v-if="!isMyAssignedTask(task)" class="peer-mini-badge" title="Assigned to peer designer - View Only">
+                          👁️ View Only
+                        </span>
+                      </div>
                       <p v-if="task.description" class="t-k-desc">{{ task.description }}</p>
                       <div class="t-k-foot">
                         <span class="t-pri-tag mini" :class="(task.priority || 'medium').toLowerCase()">
@@ -1516,7 +1592,12 @@ onBeforeUnmount(() => {
                         <span v-if="task.due_date" class="t-k-due">
                           📅 {{ formatDate(task.due_date) }}
                         </span>
-                        <button class="btn-task-upload-shortcut mini" @click.stop="openQuickAssetModal(task)" title="Submit Deliverable">
+                        <button
+                          v-if="isMyAssignedTask(task)"
+                          class="btn-task-upload-shortcut mini"
+                          @click.stop="openQuickAssetModal(task)"
+                          title="Submit Deliverable"
+                        >
                           📤
                         </button>
                       </div>
@@ -1570,7 +1651,10 @@ onBeforeUnmount(() => {
                   v-for="asset in projectAssets"
                   :key="asset.asset_id"
                   class="deliv-card"
-                  :class="{ 'has-feedback-flag': hasCreativeLeadComment(asset.asset_id) }"
+                  :class="{
+                    'has-feedback-flag': hasCreativeLeadComment(asset.asset_id),
+                    'is-peer-asset': asset.uploaded_by && asset.uploaded_by !== authStore.user?.id
+                  }"
                 >
                   <div class="deliv-top" @click="viewAssetDetail(asset)">
                     <div class="deliv-icon">
@@ -1579,6 +1663,9 @@ onBeforeUnmount(() => {
                     <div class="deliv-info">
                       <h5 class="deliv-name">
                         {{ asset.asset_name }}
+                        <span v-if="asset.uploaded_by && asset.uploaded_by !== authStore.user?.id" class="peer-asset-badge">
+                          👁️ View Only
+                        </span>
                         <span v-if="hasCreativeLeadComment(asset.asset_id)" class="feedback-badge">
                           💬 Review Feedback
                         </span>
@@ -3693,6 +3780,52 @@ button, input, select, textarea {
   color: #64748b;
   font-style: italic;
   margin-top: 4px;
+}
+
+/* Peer Designer View-Only Styling */
+.peer-task-badge,
+.peer-asset-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.peer-mini-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  padding: 1px 5px;
+  border-radius: 999px;
+  margin-left: 5px;
+  vertical-align: middle;
+}
+
+.t-row.is-peer-task {
+  background: #fafbfd;
+}
+
+.t-k-card.is-peer-card {
+  cursor: default !important;
+  background: #fbfcfe;
+  border-left: 3px solid #94a3b8;
+}
+
+.deliv-card.is-peer-asset {
+  background: #fbfcfe;
+  border-left: 3px solid #cbd5e1;
 }
 
 /* =========================================================================

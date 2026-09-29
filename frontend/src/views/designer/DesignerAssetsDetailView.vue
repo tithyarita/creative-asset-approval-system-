@@ -65,6 +65,18 @@ const versionFile = ref(null)
 const showDeleteConfirm = ref(false)
 const deleteLoading = ref(false)
 
+// Check if deliverable belongs to current designer
+const isOwnAsset = computed(() => {
+  const userId = authStore.user?.id
+  if (!userId || !asset.value) return false
+  return asset.value.uploaded_by === userId
+})
+
+const isOtherDesignerAsset = computed(() => {
+  if (!asset.value) return false
+  return !isOwnAsset.value
+})
+
 function getStatusClass(status) {
   const map = {
     'Approved': 'approved',
@@ -365,7 +377,7 @@ async function fetchComments(assetId) {
 
 // === STATUS UPDATE ===
 async function updateStatus(newStatus) {
-  if (!asset.value) return
+  if (!asset.value || isOtherDesignerAsset.value) return
   try {
     const userId = authStore.user?.id
     const updateData = { status: newStatus }
@@ -396,6 +408,7 @@ function handleVersionFileChange(e) {
 }
 
 function openVersionModal() {
+  if (isOtherDesignerAsset.value) return
   versionFile.value = null
   showVersionModal.value = true
 }
@@ -505,11 +518,19 @@ async function uploadNewVersion() {
 
 // === COMMENTS ===
 function openCommentModal() {
+  if (isOtherDesignerAsset.value) {
+    alert('This deliverable belongs to another designer in this project. You have view-only access.')
+    return
+  }
   newComment.value = ''
   showCommentModal.value = true
 }
 
 async function submitComment(commentText = '', annotation = null) {
+  if (isOtherDesignerAsset.value) {
+    alert('You cannot comment or give feedback on another designer\'s deliverable in this project. You have view-only access.')
+    return
+  }
   const text = typeof commentText === 'string' && commentText ? commentText : newComment.value
   if (!text.trim() || !asset.value) {
     alert('Please enter a comment.')
@@ -569,6 +590,7 @@ async function deleteComment(commentId) {
 
 // === DELETE ASSET ===
 function confirmDelete() {
+  if (isOtherDesignerAsset.value) return
   showDeleteConfirm.value = true
 }
 
@@ -669,8 +691,11 @@ onMounted(() => {
               </button>
               <div class="header-actions">
                 <button class="btn-secondary" @click="openFileInNewTab(asset.file_path)">Open File</button>
-                <button class="btn-secondary" @click="openVersionModal">New Version</button>
-                <button class="btn-danger" @click="confirmDelete">Delete</button>
+                <button v-if="!isOtherDesignerAsset" class="btn-secondary" @click="openVersionModal">New Version</button>
+                <button v-if="!isOtherDesignerAsset" class="btn-danger" @click="confirmDelete">Delete</button>
+                <span v-else class="header-view-only-tag" title="Deliverable assigned to another designer">
+                  👁️ View Only
+                </span>
               </div>
             </div>
 
@@ -683,6 +708,7 @@ onMounted(() => {
                     <AssetAnnotator 
                       :asset="asset" 
                       :comments="assetComments" 
+                      :read-only="isOtherDesignerAsset"
                       @comment-added="data => submitComment(data.commentText, data.annotation)" 
                     />
                   </div>
@@ -697,7 +723,12 @@ onMounted(() => {
 
                 <!-- Details grid -->
                 <div class="details-card">
-                  <h3 class="asset-title">{{ asset.asset_name }}</h3>
+                  <h3 class="asset-title">
+                    {{ asset.asset_name }}
+                    <span v-if="isOtherDesignerAsset" class="title-view-only-chip">
+                      👁️ View Only
+                    </span>
+                  </h3>
                   <div class="detail-grid">
                     <div class="detail-item">
                       <span class="detail-label">Status</span>
@@ -717,7 +748,10 @@ onMounted(() => {
                     </div>
                     <div class="detail-item">
                       <span class="detail-label">Uploaded By</span>
-                      <span class="detail-value">{{ asset.author }}</span>
+                      <span class="detail-value">
+                        {{ asset.author }}
+                        <span v-if="isOtherDesignerAsset" class="uploaded-peer-chip">(Team Member)</span>
+                      </span>
                     </div>
                     <div class="detail-item">
                       <span class="detail-label">Created</span>
@@ -745,8 +779,20 @@ onMounted(() => {
                 <div class="comments-section">
                   <div class="section-header">
                     <h3>Comments</h3>
-                    <button class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
+                    <button v-if="!isOtherDesignerAsset" class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
+                    <span v-else class="view-only-pill" title="You can only view other designers' deliverables in this project">
+                      👁️ View Only
+                    </span>
                   </div>
+
+                  <!-- Notice for other designer's deliverable -->
+                  <div v-if="isOtherDesignerAsset" class="other-designer-notice-box">
+                    <span class="notice-icon">👁️</span>
+                    <div class="notice-desc">
+                      <strong>Read-Only Deliverable:</strong> This asset was created by <b>{{ asset.author || 'another designer' }}</b> in this project. You can inspect the design and feedback history, but cannot post comments or upload revisions.
+                    </div>
+                  </div>
+
                   <div v-if="commentsLoading" class="comments-loading">Loading comments...</div>
                   <div v-else-if="assetComments.length === 0" class="comments-empty">No comments yet.</div>
                   <div v-else class="comments-list">
@@ -1630,5 +1676,78 @@ onMounted(() => {
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 4px;
+}
+
+/* Other Designer Deliverable View-Only Styles */
+.header-view-only-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  padding: 6px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.title-view-only-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+  margin-left: 8px;
+}
+
+.uploaded-peer-chip {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+  margin-left: 4px;
+}
+
+.view-only-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.other-designer-notice-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-left: 4px solid #3b82f6;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+
+.other-designer-notice-box .notice-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.other-designer-notice-box .notice-desc {
+  font-size: 12.5px;
+  color: #1e3a8a;
+  line-height: 1.5;
 }
 </style>

@@ -67,8 +67,7 @@ function getWorkloadBadge(status) {
 function normalizeTaskStatus(status) {
   const value = String(status || 'Pending').trim()
   if (['Planning', 'Draft'].includes(value)) return 'Pending'
-  if (['Completed', 'Complete'].includes(value)) return 'Submitted'
-  if (['Approval', 'Approved'].includes(value)) return 'Approved'
+  if (['Approval', 'Approved', 'Completed', 'Complete'].includes(value)) return 'Approved'
   if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(value)) return 'Revise'
   if (['Progressing', 'In Production'].includes(value)) return 'In Progress'
   return value
@@ -102,7 +101,18 @@ async function fetchDesigners() {
 
     if (usersError) throw usersError
 
-    // 2. Fetch Task Assignments with Task and Project Details
+    // 2. Fetch Assets to correlate task approval status with deliverables
+    let allAssets = []
+    try {
+      const { data: assetsData } = await supabase
+        .from('assets')
+        .select('asset_id, asset_name, status, project_id')
+      allAssets = assetsData || []
+    } catch (e) {
+      console.warn('assets fetch notice in DesignerView:', e)
+    }
+
+    // 3. Fetch Task Assignments with Task and Project Details
     const { data: assignData, error: assignError } = await supabase
       .from('task_assignments')
       .select(`
@@ -124,12 +134,34 @@ async function fetchDesigners() {
         const dId = item.designer_id
         if (!workloadMap[dId]) workloadMap[dId] = []
         if (item.project_tasks) {
+          const pt = item.project_tasks
+          const matchingAsset = allAssets.find(a =>
+            a.project_id === pt.project_id && (
+              (a.asset_name && pt.task_name && a.asset_name.toLowerCase().trim() === pt.task_name.toLowerCase().trim()) ||
+              (a.asset_name && pt.task_name && a.asset_name.toLowerCase().includes(pt.task_name.toLowerCase())) ||
+              (a.asset_name && pt.task_name && pt.task_name.toLowerCase().includes(a.asset_name.toLowerCase()))
+            )
+          )
+
+          let resolvedStatus = normalizeTaskStatus(pt.status)
+          if (matchingAsset) {
+            if (matchingAsset.status === 'Approved') {
+              resolvedStatus = 'Approved'
+            } else if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback', 'Revise'].includes(matchingAsset.status)) {
+              resolvedStatus = 'Revise'
+            } else if (matchingAsset.status === 'Pending') {
+              if (resolvedStatus !== 'Revise' && resolvedStatus !== 'Approved') {
+                resolvedStatus = 'Submitted'
+              }
+            }
+          }
+
           workloadMap[dId].push({
-            taskId: item.project_tasks.task_id,
-            taskName: item.project_tasks.task_name,
-            status: normalizeTaskStatus(item.project_tasks.status),
-            dueDate: item.project_tasks.due_date,
-            projectName: item.project_tasks.projects?.project_name || 'Project'
+            taskId: pt.task_id,
+            taskName: pt.task_name,
+            status: resolvedStatus,
+            dueDate: pt.due_date,
+            projectName: pt.projects?.project_name || 'Project'
           })
         }
       })

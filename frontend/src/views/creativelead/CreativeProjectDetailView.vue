@@ -700,7 +700,6 @@ watch(() => route.params.projectId, (newId) => {
               <div class="stat-value-row">
                 <span class="stat-meta-name" :title="project.manager">{{ project.manager || 'Unassigned' }}</span>
               </div>
-              <span v-if="project.designer" class="stat-sub-text">Designer: {{ project.designer }}</span>
             </div>
           </div>
 

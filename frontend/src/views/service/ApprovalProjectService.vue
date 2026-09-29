@@ -720,7 +720,6 @@ onBeforeUnmount(() => {
                   <td>
                     <div class="team-names-cell">
                       <span class="lead-tag">🎨 {{ project.raw?.manager_lead_name || 'Creative Lead' }}</span>
-                      <span class="designer-tag">✏️ {{ project.raw?.designer_name || 'Design Team' }}</span>
                     </div>
                   </td>
 
@@ -902,10 +901,6 @@ onBeforeUnmount(() => {
                 <div class="info-cell">
                   <span class="cell-lbl">Creative Lead</span>
                   <strong class="cell-val">🎨 {{ viewingProject.raw?.manager_lead_name || 'Creative Lead' }}</strong>
-                </div>
-                <div class="info-cell">
-                  <span class="cell-lbl">Designer</span>
-                  <strong class="cell-val">✏️ {{ viewingProject.raw?.designer_name || 'Design Team' }}</strong>
                 </div>
                 <div class="info-cell">
                   <span class="cell-lbl">Start Date</span>

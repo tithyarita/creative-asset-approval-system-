@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
+import DashboardLayout from '../components/DashboardLayout.vue'
 import { useAuthStore } from '../stores/auth'
 import { supabase } from '../lib/supabase'
 import {
@@ -49,7 +50,12 @@ const showEditModal = ref(false)
 
 function getInitials(name) {
   if (!name) return 'U'
-  return name.split(' ').map(s => s[0] || '').slice(0, 2).join('').toUpperCase()
+  return name
+    .split(' ')
+    .map(s => s[0] || '')
+    .slice(0, 2)
+    .join('')
+    .toUpperCase()
 }
 
 const avatarUrl = computed(() => {
@@ -57,22 +63,73 @@ const avatarUrl = computed(() => {
 })
 
 const initials = computed(() => {
-  return getInitials(profile.value.name || 'User')
+  return getInitials(profile.value.name || auth.userName || 'User')
 })
 
 const joinDate = computed(() => {
-  if (!profile.value.created_at) return 'N/A'
+  if (!profile.value.created_at) return 'Recently'
   return new Date(profile.value.created_at).toLocaleDateString('en-US', {
-    year: 'numeric', month: 'long', day: 'numeric'
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
   })
 })
 
 const lastSignIn = computed(() => {
-  if (!profile.value.last_sign_in_at) return 'N/A'
+  if (!profile.value.last_sign_in_at) return 'Active now'
   return new Date(profile.value.last_sign_in_at).toLocaleDateString('en-US', {
-    year: 'numeric', month: 'long', day: 'numeric',
-    hour: '2-digit', minute: '2-digit'
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
   })
+})
+
+const roleBadgeInfo = computed(() => {
+  const r = (profile.value.role || auth.userRole || 'User').toLowerCase()
+  if (r.includes('admin')) {
+    return {
+      name: 'Administrator',
+      color: '#4f46e5',
+      bg: '#eef2ff',
+      icon: '🛡️',
+      scope: 'Full workspace administration and security control',
+    }
+  }
+  if (r.includes('lead')) {
+    return {
+      name: 'Creative Lead',
+      color: '#0152cc',
+      bg: '#eff6ff',
+      icon: '🎯',
+      scope: 'Design review, client approvals, and task coordination',
+    }
+  }
+  if (r.includes('designer')) {
+    return {
+      name: 'Designer',
+      color: '#059669',
+      bg: '#ecfdf5',
+      icon: '🎨',
+      scope: 'Deliverable execution, asset creation, and versioning',
+    }
+  }
+  if (r.includes('service')) {
+    return {
+      name: 'Account Service',
+      color: '#d97706',
+      bg: '#fffbeb',
+      icon: '💼',
+      scope: 'Client management, project briefings, and feedback relay',
+    }
+  }
+  return {
+    name: profile.value.role || 'Team Member',
+    color: '#0284c7',
+    bg: '#f0f9ff',
+    icon: '👤',
+    scope: 'Workspace team collaborator',
+  }
 })
 
 async function loadProfile() {
@@ -96,7 +153,7 @@ async function loadProfile() {
       profile.value = {
         name: data.name || '',
         email: data.email || auth.user?.email || '',
-        role: data.role || 'User',
+        role: data.role || auth.userRole || 'User',
         avatar_url: data.avatar_url || '',
         active: data.active !== false,
         created_at: data.created_at || '',
@@ -220,10 +277,6 @@ async function testTelegramAlert() {
   }
 }
 
-onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer)
-})
-
 function openEditModal() {
   editForm.value = {
     name: profile.value.name,
@@ -264,7 +317,9 @@ async function saveProfile() {
     message.value = 'Profile updated successfully!'
     messageType.value = 'success'
 
-    setTimeout(() => { message.value = '' }, 3000)
+    setTimeout(() => {
+      message.value = ''
+    }, 3000)
   } catch (err) {
     console.error('saveProfile error', err)
     message.value = 'Failed to update profile: ' + (err.message || err)
@@ -322,7 +377,9 @@ async function handleAvatarUpload(e) {
     editForm.value.avatar_url = avatarUrl
     message.value = 'Avatar updated!'
     messageType.value = 'success'
-    setTimeout(() => { message.value = '' }, 3000)
+    setTimeout(() => {
+      message.value = ''
+    }, 3000)
   } catch (err) {
     console.error('avatar upload error', err)
     message.value = 'Failed to upload avatar: ' + (err.message || err)
@@ -345,9 +402,13 @@ onMounted(() => {
   if (userId) {
     userRealtimeChannel = supabase
       .channel(`profile-sync-${userId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'users', filter: `user_id=eq.${userId}` }, () => {
-        loadProfile()
-      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'users', filter: `user_id=eq.${userId}` },
+        () => {
+          loadProfile()
+        }
+      )
       .subscribe()
   }
 })
@@ -365,852 +426,1087 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="profile-page">
-    <div class="profile-container">
-      <!-- Header -->
-      <div class="profile-header">
-        <button class="back-btn" @click="goBack">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M19 12H5M12 19l-7-7 7-7"/>
-          </svg>
-          Back
-        </button>
-        <h1 class="page-title">My Profile</h1>
-      </div>
-
-      <!-- Message -->
-      <div v-if="message" class="message-banner" :class="messageType">
-        {{ message }}
-      </div>
-
-      <!-- Loading -->
-      <div v-if="loading" class="loading-state">
-        <div class="spinner"></div>
-        <p>Loading profile...</p>
-      </div>
-
-      <!-- Profile Card -->
-      <div v-else class="profile-card">
-        <!-- Avatar Section -->
-        <div class="avatar-section">
-          <div class="avatar-wrapper">
-            <img v-if="avatarUrl" :src="avatarUrl" :alt="profile.name" class="profile-avatar" />
-            <div v-else class="profile-avatar-fallback">{{ initials }}</div>
-            <label class="avatar-upload-btn" title="Change avatar">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
-                <circle cx="12" cy="13" r="4"/>
-              </svg>
-              <input type="file" accept="image/*" @change="handleAvatarUpload" class="avatar-input" />
-            </label>
+  <DashboardLayout>
+    <div class="profile-viewport">
+      <!-- 1. Header Bar -->
+      <div class="profile-top-header">
+        <div class="header-left">
+          <button class="btn-back-nav" @click="goBack" title="Go back to previous page">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5">
+              <path d="M19 12H5M12 19l-7-7 7-7" />
+            </svg>
+            <span>Back</span>
+          </button>
+          <div class="header-title-wrap">
+            <h1 class="header-title">User Profile</h1>
+            <span class="header-chip">Account & Preferences</span>
           </div>
-          <h2 class="profile-name">{{ profile.name || 'No Name' }}</h2>
-          <span class="profile-role-badge">{{ profile.role }}</span>
         </div>
 
-        <!-- Profile Details -->
-        <div class="profile-details">
-          <div class="detail-section">
-            <h3 class="section-title">Account Information</h3>
-            <div class="detail-grid">
-              <div class="detail-item">
-                <span class="detail-label">Full Name</span>
-                <span class="detail-value">{{ profile.name || 'Not set' }}</span>
+        <div class="header-right">
+          <button class="btn-quick-edit" @click="openEditModal">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+            </svg>
+            <span>Edit Profile</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Toast Feedback Message -->
+      <transition name="toast-slide">
+        <div v-if="message" class="toast-banner" :class="messageType">
+          <span class="toast-indicator"></span>
+          <span>{{ message }}</span>
+        </div>
+      </transition>
+
+      <!-- 2. Loading State -->
+      <div v-if="loading" class="profile-loading-panel">
+        <div class="modern-spinner"></div>
+        <p>Loading your profile...</p>
+      </div>
+
+      <!-- 3. Main Modern 2-Column Split Workspace (Zero Scrolling) -->
+      <div v-else class="profile-grid-layout">
+        <!-- LEFT COLUMN: User Identity Hero Card -->
+        <div class="identity-card">
+          <!-- Ambient Card Banner Header -->
+          <div class="card-ambient-banner">
+            <div class="ambient-glow"></div>
+          </div>
+
+          <!-- Avatar with Camera Upload Icon -->
+          <div class="identity-avatar-container">
+            <div class="avatar-ring-wrap">
+              <img v-if="avatarUrl" :src="avatarUrl" :alt="profile.name" class="avatar-photo" />
+              <div v-else class="avatar-initials-badge">{{ initials }}</div>
+
+              <label class="camera-upload-overlay" title="Upload new avatar image">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                  <circle cx="12" cy="13" r="4" />
+                </svg>
+                <input type="file" accept="image/*" @change="handleAvatarUpload" class="file-input-hidden" />
+              </label>
+            </div>
+          </div>
+
+          <!-- Name & Core Info -->
+          <div class="identity-main-info">
+            <h2 class="identity-name" :title="profile.name">{{ profile.name || 'Unnamed User' }}</h2>
+            <p class="identity-email" :title="profile.email">{{ profile.email }}</p>
+
+            <div class="identity-badges-row">
+              <span class="role-badge-pill" :style="{ backgroundColor: roleBadgeInfo.bg, color: roleBadgeInfo.color }">
+                <span class="role-emoji">{{ roleBadgeInfo.icon }}</span>
+                <span>{{ roleBadgeInfo.name }}</span>
+              </span>
+              <span class="status-badge-pill" :class="{ active: profile.active }">
+                <span class="status-pulse-dot"></span>
+                <span>{{ profile.active ? 'Active' : 'Inactive' }}</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- Timeline Metrics -->
+          <div class="identity-timeline-box">
+            <div class="timeline-metric-row">
+              <div class="metric-meta-label">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                  <line x1="16" y1="2" x2="16" y2="6" />
+                  <line x1="8" y1="2" x2="8" y2="6" />
+                  <line x1="3" y1="10" x2="21" y2="10" />
+                </svg>
+                <span>Joined Workspace</span>
               </div>
-              <div class="detail-item">
-                <span class="detail-label">Email</span>
-                <span class="detail-value">{{ profile.email || auth.user?.email || 'Not set' }}</span>
+              <span class="metric-meta-value">{{ joinDate }}</span>
+            </div>
+
+            <div class="timeline-metric-row">
+              <div class="metric-meta-label">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10" />
+                  <polyline points="12 6 12 12 16 14" />
+                </svg>
+                <span>Last Session</span>
               </div>
-              <div class="detail-item">
-                <span class="detail-label">Role</span>
-                <span class="detail-value">{{ profile.role }}</span>
+              <span class="metric-meta-value">{{ lastSignIn }}</span>
+            </div>
+          </div>
+
+          <!-- Quick Action -->
+          <div class="identity-bottom-action">
+            <button class="btn-primary-action-full" @click="openEditModal">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+              </svg>
+              <span>Edit Account Details</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Account Information + Telegram Notifications Cards -->
+        <div class="details-column">
+          <!-- CARD 1: Account Information & Scope -->
+          <div class="modern-surface-card">
+            <div class="surface-card-header">
+              <div class="header-icon-square blue">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                  <circle cx="12" cy="7" r="4" />
+                </svg>
               </div>
-              <div class="detail-item">
-                <span class="detail-label">Status</span>
-                <span class="detail-value">
-                  <span class="status-dot" :class="{ active: profile.active }"></span>
-                  {{ profile.active ? 'Active' : 'Inactive' }}
-                </span>
+              <div>
+                <h3 class="surface-card-title">Account Details</h3>
+                <p class="surface-card-sub">Your personal credentials and workspace role scope</p>
               </div>
-              <div class="detail-item">
-                <span class="detail-label">Member Since</span>
-                <span class="detail-value">{{ joinDate }}</span>
+            </div>
+
+            <div class="info-tiles-grid">
+              <div class="info-tile">
+                <span class="tile-label">Full Name</span>
+                <span class="tile-value">{{ profile.name || 'Not configured' }}</span>
               </div>
-              <div class="detail-item">
-                <span class="detail-label">Last Sign In</span>
-                <span class="detail-value">{{ lastSignIn }}</span>
+
+              <div class="info-tile">
+                <span class="tile-label">Email Address</span>
+                <div class="tile-value-wrap">
+                  <span class="tile-value text-ellipsis">{{ profile.email }}</span>
+                  <span class="verified-tag">Verified</span>
+                </div>
+              </div>
+
+              <div class="info-tile full-span">
+                <div class="tile-split-row">
+                  <div>
+                    <span class="tile-label">Assigned Role & Responsibilities</span>
+                    <span class="tile-value highlight">{{ roleBadgeInfo.name }}</span>
+                  </div>
+                  <span class="role-desc-chip">{{ roleBadgeInfo.scope }}</span>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Telegram Notification Integration Section -->
-          <div class="detail-section telegram-profile-section">
-            <div class="section-title-row">
-              <div class="tg-title-brand">
-                <div class="tg-mini-icon">
+          <!-- CARD 2: Telegram Notifications Integration -->
+          <div class="modern-surface-card telegram-surface">
+            <div class="surface-card-header space-between">
+              <div class="header-title-flex">
+                <div class="header-icon-square telegram">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+                    <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />
                   </svg>
                 </div>
-                <h3 class="section-title">Telegram Notifications</h3>
+                <div>
+                  <h3 class="surface-card-title">Telegram Notifications</h3>
+                  <p class="surface-card-sub">Receive instant mobile alerts for assignments, approvals & reviews</p>
+                </div>
               </div>
-              <span class="tg-status-tag" :class="{ connected: !!telegramChatId }">
-                <span class="dot"></span>
-                {{ telegramChatId ? 'Connected' : 'Not Linked' }}
+
+              <span class="tg-status-chip" :class="{ connected: !!telegramChatId }">
+                <span class="tg-status-dot"></span>
+                <span>{{ telegramChatId ? 'Connected' : 'Not Linked' }}</span>
               </span>
             </div>
 
-            <!-- If Connected -->
-            <div v-if="telegramChatId" class="tg-connected-box">
-              <div class="tg-connected-info">
-                <span class="tg-connected-txt">Connected: <code>{{ telegramChatId }}</code></span>
-                <p class="tg-sub-txt">You will receive instant alerts for your projects, assignments, and review feedback.</p>
+            <!-- Connected View -->
+            <div v-if="telegramChatId" class="tg-connected-content">
+              <div class="tg-chatid-pill">
+                <div class="tg-chatid-label">Chat ID:</div>
+                <code class="tg-code-value">{{ telegramChatId }}</code>
+                <span class="active-badge">Syncing alerts</span>
               </div>
-              <div class="tg-connected-btns">
-                <button type="button" class="btn-tg-test" :disabled="isTestingTelegram" @click="testTelegramAlert">
+
+              <div class="tg-action-buttons">
+                <button
+                  type="button"
+                  class="btn-tg-action test"
+                  :disabled="isTestingTelegram"
+                  @click="testTelegramAlert"
+                >
                   <span v-if="isTestingTelegram" class="btn-spinner-sm"></span>
-                  <span v-else>🔔 Test Alert</span>
+                  <svg v-else viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                  </svg>
+                  <span>{{ isTestingTelegram ? 'Sending Test...' : 'Send Test Alert' }}</span>
                 </button>
-                <button type="button" class="btn-tg-unlink" @click="unlinkTelegram">
-                  Disconnect
+
+                <button type="button" class="btn-tg-action disconnect" @click="unlinkTelegram">
+                  <span>Disconnect</span>
                 </button>
               </div>
             </div>
 
-            <!-- If Not Connected -->
-            <div v-else class="tg-connect-box">
-              <p class="tg-connect-desc">
-                Link your Telegram account in 1 click to get instant alerts on your phone whenever tasks or reviews are assigned to you.
-              </p>
-
-              <div class="tg-actions-row">
+            <!-- Not Connected View -->
+            <div v-else class="tg-unconnected-content">
+              <div class="tg-connect-actions-grid">
                 <button
                   type="button"
-                  class="btn-tg-connect-main"
+                  class="btn-tg-oneclick"
                   :class="{ polling: isPairingPolling }"
                   @click="openTelegramDeepLink"
                 >
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+                    <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />
                   </svg>
                   <span v-if="isPairingPolling" class="btn-spinner-sm"></span>
-                  <span>{{ isPairingPolling ? 'Waiting for START on Telegram...' : '⚡ 1-Click Connect Telegram' }}</span>
+                  <span>{{ isPairingPolling ? 'Waiting for /start in Telegram...' : '1-Click Connect Telegram' }}</span>
                 </button>
-              </div>
 
-              <!-- Manual Fallback -->
-              <div class="tg-manual-row">
-                <input
-                  v-model="manualTelegramInput"
-                  type="text"
-                  placeholder="Or enter @username or Chat ID"
-                  class="tg-manual-input"
-                  @keyup.enter="linkManualTelegram"
-                />
-                <button
-                  type="button"
-                  class="btn-tg-manual-link"
-                  :disabled="!manualTelegramInput.trim() || isManualLinking"
-                  @click="linkManualTelegram"
-                >
-                  {{ isManualLinking ? 'Linking...' : 'Link' }}
-                </button>
+                <div class="tg-manual-input-wrap">
+                  <input
+                    v-model="manualTelegramInput"
+                    type="text"
+                    placeholder="Or enter @username / Chat ID"
+                    class="tg-input"
+                    @keyup.enter="linkManualTelegram"
+                  />
+                  <button
+                    type="button"
+                    class="btn-tg-link-inline"
+                    :disabled="!manualTelegramInput.trim() || isManualLinking"
+                    @click="linkManualTelegram"
+                  >
+                    {{ isManualLinking ? '...' : 'Link' }}
+                  </button>
+                </div>
               </div>
             </div>
 
-            <!-- Result Feedback -->
-            <div v-if="telegramTestResult" class="tg-result-msg" :class="{ success: telegramTestResult.success, error: !telegramTestResult.success }">
-              {{ telegramTestResult.message }}
-            </div>
+            <!-- Result Feedback Toast -->
+            <transition name="fade">
+              <div v-if="telegramTestResult" class="tg-inline-alert" :class="{ success: telegramTestResult.success, error: !telegramTestResult.success }">
+                <span class="tg-alert-text">{{ telegramTestResult.message }}</span>
+              </div>
+            </transition>
           </div>
-        </div>
-
-        <!-- Actions -->
-        <div class="profile-actions">
-          <button class="btn-primary" @click="openEditModal">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-            </svg>
-            Edit Profile
-          </button>
         </div>
       </div>
     </div>
 
     <!-- ====== EDIT PROFILE MODAL ====== -->
-    <div v-if="showEditModal" class="modal-overlay" @click.self="showEditModal = false">
-      <div class="modal-card">
-        <div class="modal-header">
-          <h2>Edit Profile</h2>
-          <button class="modal-close" @click="showEditModal = false">✕</button>
+    <Teleport to="body">
+      <Transition name="modal-fade">
+        <div v-if="showEditModal" class="modal-backdrop-overlay" @click.self="showEditModal = false">
+          <div class="modal-compact-card">
+            <div class="modal-card-header">
+              <div class="modal-header-icon">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                </svg>
+              </div>
+              <div class="modal-header-text">
+                <h3>Edit Profile</h3>
+                <p>Update your display name and avatar photo</p>
+              </div>
+              <button class="btn-modal-close" @click="showEditModal = false">✕</button>
+            </div>
+
+            <form @submit.prevent="saveProfile" class="modal-form-content">
+              <div class="form-field-group">
+                <label class="field-label">Display Name <span class="required">*</span></label>
+                <input
+                  v-model="editForm.name"
+                  type="text"
+                  placeholder="Enter full display name"
+                  class="field-input"
+                  required
+                />
+              </div>
+
+              <div class="form-field-group">
+                <label class="field-label">Avatar Image URL</label>
+                <input
+                  v-model="editForm.avatar_url"
+                  type="url"
+                  placeholder="https://example.com/avatar.jpg"
+                  class="field-input"
+                />
+                <span class="field-hint">You can also upload an image directly via the camera icon on your avatar.</span>
+              </div>
+
+              <div class="form-field-row">
+                <div class="form-field-group flex-1">
+                  <label class="field-label">Email (Read Only)</label>
+                  <input :value="profile.email" type="email" disabled class="field-input disabled" />
+                </div>
+                <div class="form-field-group flex-1">
+                  <label class="field-label">Role (Assigned)</label>
+                  <input :value="roleBadgeInfo.name" type="text" disabled class="field-input disabled" />
+                </div>
+              </div>
+
+              <div class="modal-card-footer">
+                <button type="button" class="btn-modal-cancel" @click="showEditModal = false">Cancel</button>
+                <button type="submit" class="btn-modal-save" :disabled="saving">
+                  <span v-if="saving" class="btn-spinner-sm"></span>
+                  <span>{{ saving ? 'Saving Changes...' : 'Save Profile' }}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-        <form @submit.prevent="saveProfile" class="modal-body-form">
-          <div class="form-group">
-            <label>Full Name <span class="req">*</span></label>
-            <input v-model="editForm.name" type="text" placeholder="Enter your full name" required />
-          </div>
-          <div class="form-group">
-            <label>Avatar URL</label>
-            <input v-model="editForm.avatar_url" type="url" placeholder="https://example.com/avatar.jpg" />
-            <p class="form-hint">Or upload an image using the camera icon on your profile avatar.</p>
-          </div>
-          <div class="form-group">
-            <label>Email</label>
-            <input :value="profile.email || auth.user?.email || ''" type="email" disabled class="input-disabled" />
-            <p class="form-hint">Email cannot be changed here.</p>
-          </div>
-          <div class="form-group">
-            <label>Role</label>
-            <input :value="profile.role" type="text" disabled class="input-disabled" />
-            <p class="form-hint">Role is assigned by an administrator.</p>
-          </div>
-          <div class="modal-actions">
-            <button type="button" class="btn-cancel" @click="showEditModal = false">Cancel</button>
-            <button type="submit" class="btn-primary" :disabled="saving">
-              {{ saving ? 'Saving...' : 'Save Changes' }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  </div>
+      </Transition>
+    </Teleport>
+  </DashboardLayout>
 </template>
 
 <style scoped>
-.profile-page {
-  min-height: 100vh;
-  background: #f5f7fa;
+/* Viewport Layout: Strict 100vh constraint, no vertical scrollbar on desktop */
+.profile-viewport {
+  height: calc(100vh - 64px);
+  max-height: calc(100vh - 64px);
   display: flex;
-  justify-content: center;
-  padding: 40px 20px;
+  flex-direction: column;
+  padding: 16px 28px 20px;
+  background-color: #f8fafc;
+  box-sizing: border-box;
+  overflow: hidden;
   font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #0f172a;
 }
 
-.profile-container {
-  width: 100%;
-  max-width: 640px;
+/* 1. Header Bar */
+.profile-top-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+  flex-shrink: 0;
 }
 
-.profile-header {
+.header-left {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 14px;
 }
 
-.back-btn {
+.btn-back-nav {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: white;
-  border: 1px solid #e2e8f0;
-  padding: 8px 14px;
+  padding: 6px 12px;
   border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
   color: #475569;
+  font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
-  font-family: inherit;
-  transition: all 0.15s;
+  transition: all 0.15s ease;
 }
 
-.back-btn:hover {
-  background: #f8fafc;
+.btn-back-nav:hover {
+  background: #f1f5f9;
+  color: #0f172a;
   border-color: #cbd5e1;
 }
 
-.page-title {
-  font-size: 22px;
-  font-weight: 700;
+.header-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.header-title {
+  font-size: 21px;
+  font-weight: 800;
   color: #0f172a;
   margin: 0;
+  letter-spacing: -0.4px;
 }
 
-.message-banner {
-  padding: 12px 16px;
+.header-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #0152cc;
+}
+
+.btn-quick-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
   border-radius: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  margin-bottom: 20px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0152cc;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
-.message-banner.success {
-  background: #f0fdf4;
-  color: #16a34a;
-  border: 1px solid #bbf7d0;
+.btn-quick-edit:hover {
+  background: #0152cc;
+  color: #ffffff;
+  border-color: #0152cc;
 }
 
-.message-banner.error {
+/* Toast Message */
+.toast-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.toast-banner.success {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.toast-banner.error {
   background: #fef2f2;
-  color: #dc2626;
+  color: #991b1b;
   border: 1px solid #fecaca;
 }
 
-.loading-state {
-  text-align: center;
-  padding: 60px;
-  color: #64748b;
+.toast-indicator {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
-.spinner {
+.toast-slide-enter-active,
+.toast-slide-leave-active {
+  transition: all 0.2s ease;
+}
+
+.toast-slide-enter-from,
+.toast-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+/* Loading Panel */
+.profile-loading-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #64748b;
+  font-size: 13.5px;
+}
+
+.modern-spinner {
   width: 32px;
   height: 32px;
   border: 3px solid #e2e8f0;
   border-top-color: #0152cc;
   border-radius: 50%;
   animation: spin 0.6s linear infinite;
-  margin: 0 auto 12px;
 }
 
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
 
-.profile-card {
-  background: white;
-  border-radius: 16px;
+/* 2-Column Balanced Grid Layout (Zero Scrolling) */
+.profile-grid-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 20px;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+/* LEFT COLUMN: User Identity Card */
+.identity-card {
+  background: #ffffff;
   border: 1px solid #edf0f4;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-}
-
-.avatar-section {
-  text-align: center;
-  padding: 40px 24px 24px;
-  background: linear-gradient(180deg, #f0f7ff 0%, #ffffff 100%);
-  border-bottom: 1px solid #f1f5f9;
-}
-
-.avatar-wrapper {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02), 0 8px 24px rgba(15, 23, 42, 0.03);
   position: relative;
-  display: inline-block;
-  margin-bottom: 16px;
 }
 
-.profile-avatar {
-  width: 96px;
-  height: 96px;
+.card-ambient-banner {
+  height: 80px;
+  background: linear-gradient(135deg, #0152cc 0%, #4338ca 50%, #6366f1 100%);
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ambient-glow {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 80% 20%, rgba(255, 255, 255, 0.25) 0%, transparent 60%);
+}
+
+.identity-avatar-container {
+  display: flex;
+  justify-content: center;
+  margin-top: -46px;
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+}
+
+.avatar-ring-wrap {
+  position: relative;
+  width: 90px;
+  height: 90px;
+}
+
+.avatar-photo {
+  width: 90px;
+  height: 90px;
   border-radius: 50%;
   object-fit: cover;
-  border: 4px solid white;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+  border: 4px solid #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
 }
 
-.profile-avatar-fallback {
-  width: 96px;
-  height: 96px;
+.avatar-initials-badge {
+  width: 90px;
+  height: 90px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #0152cc, #4f46e5);
-  color: white;
+  background: linear-gradient(135deg, #0152cc 0%, #4338ca 100%);
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 32px;
-  font-weight: 700;
-  border: 4px solid white;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+  font-weight: 800;
+  border: 4px solid #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
 }
 
-.avatar-upload-btn {
+.camera-upload-overlay {
   position: absolute;
-  bottom: 4px;
-  right: 4px;
-  width: 32px;
-  height: 32px;
+  bottom: 0;
+  right: 0;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   background: #0152cc;
-  color: white;
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  border: 2px solid white;
-  box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-  transition: background 0.15s;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  transition: all 0.15s ease;
 }
 
-.avatar-upload-btn:hover {
-  background: #0043aa;
+.camera-upload-overlay:hover {
+  background: #0143a8;
+  transform: scale(1.08);
 }
 
-.avatar-input {
+.file-input-hidden {
   display: none;
 }
 
-.profile-name {
-  font-size: 20px;
-  font-weight: 700;
-  color: #0f172a;
-  margin: 0 0 8px;
+.identity-main-info {
+  text-align: center;
+  padding: 10px 18px 0;
+  flex-shrink: 0;
 }
 
-.profile-role-badge {
-  display: inline-block;
-  padding: 4px 12px;
-  border-radius: 12px;
-  background: #eff6ff;
-  color: #0152cc;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.profile-details {
-  padding: 24px;
-}
-
-.section-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: #0f172a;
-  margin: 0 0 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #f1f5f9;
-}
-
-.detail-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-}
-
-.detail-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.detail-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: #94a3b8;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.detail-value {
-  font-size: 14px;
-  font-weight: 500;
-  color: #334155;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #94a3b8;
-}
-
-.status-dot.active {
-  background: #22c55e;
-}
-
-.profile-actions {
-  padding: 0 24px 24px;
-  display: flex;
-  justify-content: center;
-}
-
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: #0152cc;
-  color: white;
-  border: none;
-  padding: 10px 20px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
-  transition: background 0.15s;
-}
-
-.btn-primary:hover {
-  background: #0043aa;
-}
-
-.btn-primary:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-/* ===== MODAL ===== */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.4);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-}
-
-.modal-card {
-  background: white;
-  border-radius: 14px;
-  width: 480px;
-  max-width: 90vw;
-  max-height: 85vh;
-  overflow-y: auto;
-  box-shadow: 0 25px 50px rgba(0,0,0,0.15);
-  animation: slideUp 0.25s ease;
-}
-
-@keyframes slideUp {
-  from { opacity: 0; transform: translateY(20px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 20px 24px;
-  border-bottom: 1px solid #f1f5f9;
-}
-
-.modal-header h2 {
-  font-size: 16px;
-  font-weight: 700;
+.identity-name {
+  font-size: 17px;
+  font-weight: 800;
   color: #0f172a;
   margin: 0;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.modal-close {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  border: none;
-  background: #f3f4f6;
-  color: #6b7280;
-  cursor: pointer;
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.modal-close:hover {
-  background: #e5e7eb;
-}
-
-.modal-body-form {
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.form-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.form-group label {
+.identity-email {
   font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-}
-
-.req {
-  color: #ef4444;
-}
-
-.form-group input {
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 10px 12px;
-  font-size: 13px;
-  outline: none;
-  font-family: inherit;
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.form-group input:focus {
-  border-color: #0152cc;
-}
-
-.input-disabled {
-  background: #f8fafc;
-  color: #94a3b8;
-  cursor: not-allowed;
-}
-
-.form-hint {
-  font-size: 11px;
-  color: #94a3b8;
-  margin: 0;
-}
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 8px;
-  padding-top: 16px;
-  border-top: 1px solid #f1f5f9;
-}
-
-.btn-cancel {
-  padding: 10px 20px;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  background: white;
   color: #64748b;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: inherit;
+  margin: 2px 0 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.btn-cancel:hover {
-  background: #f8fafc;
-}
-
-@media (max-width: 640px) {
-  .profile-page {
-    padding: 20px 16px;
-  }
-  .detail-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-/* Telegram Profile Section */
-.telegram-profile-section {
-  border-top: 1px solid #f1f5f9;
-  padding-top: 24px;
-  margin-top: 12px;
-}
-
-.section-title-row {
+.identity-badges-row {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-}
-
-.tg-title-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.tg-mini-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: #0088cc;
-  color: white;
-  display: flex;
-  align-items: center;
   justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.tg-status-tag {
+.role-badge-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 3px 10px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.status-badge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
   font-weight: 700;
   background: #f1f5f9;
   color: #64748b;
 }
 
-.tg-status-tag .dot {
+.status-badge-pill.active {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.status-pulse-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #94a3b8;
-}
-
-.tg-status-tag.connected {
-  background: #ecfdf5;
-  color: #065f46;
-}
-
-.tg-status-tag.connected .dot {
   background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
 }
 
-.tg-connected-box {
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
+.identity-timeline-box {
+  margin: 14px 16px 0;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border: 1px solid #edf0f4;
   border-radius: 12px;
-  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: 1;
+  justify-content: center;
+}
+
+.timeline-metric-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
+  font-size: 11.5px;
 }
 
-.tg-connected-txt {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: #065f46;
-}
-
-.tg-connected-txt code {
-  background: #dcfce7;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-family: monospace;
-}
-
-.tg-sub-txt {
-  font-size: 12px;
-  color: #047857;
-  margin: 4px 0 0;
-}
-
-.tg-connected-btns {
+.metric-meta-label {
   display: flex;
-  gap: 8px;
-}
-
-.btn-tg-test {
-  padding: 6px 14px;
-  border-radius: 8px;
-  border: 1px solid #a7f3d0;
-  background: white;
-  color: #065f46;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
   align-items: center;
   gap: 6px;
+  color: #64748b;
+  font-weight: 600;
 }
 
-.btn-tg-test:hover:not(:disabled) {
-  background: #dcfce7;
-}
-
-.btn-tg-unlink {
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: 1px solid #fecaca;
-  background: white;
-  color: #dc2626;
-  font-size: 12px;
+.metric-meta-value {
+  color: #0f172a;
   font-weight: 700;
-  cursor: pointer;
 }
 
-.btn-tg-unlink:hover {
-  background: #fee2e2;
+.identity-bottom-action {
+  padding: 14px 16px;
+  flex-shrink: 0;
 }
 
-.tg-connect-box {
-  background: #f0f9ff;
-  border: 1px solid #bae6fd;
-  border-radius: 12px;
-  padding: 18px 20px;
-}
-
-.tg-connect-desc {
-  font-size: 12.5px;
-  color: #0369a1;
-  margin: 0 0 14px;
-  line-height: 1.4;
-}
-
-.tg-actions-row {
-  margin-bottom: 12px;
-}
-
-.btn-tg-connect-main {
-  display: inline-flex;
+.btn-primary-action-full {
+  width: 100%;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 20px;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
   border-radius: 10px;
   border: none;
-  background: #0088cc;
-  color: white;
-  font-size: 13px;
+  background: #0152cc;
+  color: #ffffff;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 136, 204, 0.25);
+  transition: all 0.15s ease;
+  box-shadow: 0 2px 6px rgba(1, 82, 204, 0.2);
+}
+
+.btn-primary-action-full:hover {
+  background: #0143a8;
+}
+
+/* RIGHT COLUMN: Stack of 2 Compact Cards */
+.details-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+}
+
+.modern-surface-card {
+  background: #ffffff;
+  border: 1px solid #edf0f4;
+  border-radius: 16px;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02), 0 6px 18px rgba(15, 23, 42, 0.02);
+  flex: 1;
+  min-height: 0;
+  justify-content: space-between;
+}
+
+.surface-card-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.surface-card-header.space-between {
+  justify-content: space-between;
+}
+
+.header-title-flex {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.header-icon-square {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.header-icon-square.blue {
+  background: #eff6ff;
+  color: #0152cc;
+}
+
+.header-icon-square.telegram {
+  background: #f0f9ff;
+  color: #0284c7;
+}
+
+.surface-card-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+  line-height: 1.25;
+}
+
+.surface-card-sub {
+  font-size: 11.5px;
+  color: #64748b;
+  margin: 1px 0 0;
+}
+
+/* Info Tiles Grid */
+.info-tiles-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  flex: 1;
+}
+
+.info-tile {
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.info-tile.full-span {
+  grid-column: span 2;
+}
+
+.tile-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  margin-bottom: 3px;
+}
+
+.tile-value {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.tile-value.highlight {
+  color: #0152cc;
+}
+
+.tile-value-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.text-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.verified-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #dcfce7;
+  color: #15803d;
+  text-transform: uppercase;
+}
+
+.tile-split-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.role-desc-chip {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+
+/* Telegram Surface */
+.tg-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.tg-status-chip.connected {
+  background: #ecfdf5;
+  color: #059669;
+}
+
+.tg-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.tg-connected-content {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid #edf0f4;
+  border-radius: 12px;
+  flex: 1;
+}
+
+.tg-chatid-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tg-chatid-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.tg-code-value {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0152cc;
+  background: #eff6ff;
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
+.active-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #059669;
+}
+
+.tg-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-tg-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.btn-tg-connect-main:hover {
-  background: #0077b5;
-  transform: translateY(-1px);
+.btn-tg-action.test {
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #0152cc;
 }
 
-.btn-tg-connect-main.polling {
-  background: #0284c7;
+.btn-tg-action.test:hover {
+  background: #0152cc;
+  color: #ffffff;
+  border-color: #0152cc;
 }
 
-.tg-manual-row {
+.btn-tg-action.disconnect {
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+}
+
+.btn-tg-action.disconnect:hover {
+  background: #fee2e2;
+  color: #dc2626;
+  border-color: #fca5a5;
+}
+
+/* Telegram Unconnected View */
+.tg-unconnected-content {
   display: flex;
+  flex-direction: column;
   gap: 8px;
-}
-
-.tg-manual-input {
   flex: 1;
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid #cbd5e1;
-  background: white;
-  font-size: 12px;
-  font-family: inherit;
-  outline: none;
+  justify-content: center;
 }
 
-.tg-manual-input:focus {
-  border-color: #0088cc;
+.tg-connect-actions-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }
 
-.btn-tg-manual-link {
-  padding: 8px 14px;
-  border-radius: 8px;
+.btn-tg-oneclick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 9px;
   border: none;
-  background: #334155;
-  color: white;
+  background: #0284c7;
+  color: #ffffff;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  transition: all 0.15s ease;
+  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.2);
 }
 
-.btn-tg-manual-link:hover:not(:disabled) {
+.btn-tg-oneclick:hover {
+  background: #0369a1;
+}
+
+.btn-tg-oneclick.polling {
+  background: #0369a1;
+  opacity: 0.9;
+}
+
+.tg-manual-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  padding: 2px 4px 2px 10px;
+}
+
+.tg-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 11.5px;
+  color: #0f172a;
+  outline: none;
+  min-width: 0;
+}
+
+.btn-tg-link-inline {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: none;
   background: #0f172a;
-}
-
-.btn-tg-manual-link:disabled {
-  opacity: 0.6;
-}
-
-.tg-result-msg {
-  margin-top: 12px;
-  padding: 10px 14px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  color: #ffffff;
+  font-size: 11px;
   font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
 }
 
-.tg-result-msg.success {
-  background: #ecfdf5;
-  color: #065f46;
-  border: 1px solid #a7f3d0;
+.btn-tg-link-inline:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
-.tg-result-msg.error {
+.tg-inline-alert {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tg-inline-alert.success {
+  background: #f0fdf4;
+  color: #16a34a;
+  border: 1px solid #bbf7d0;
+}
+
+.tg-inline-alert.error {
   background: #fef2f2;
-  color: #991b1b;
+  color: #dc2626;
   border: 1px solid #fecaca;
 }
 
@@ -1218,12 +1514,227 @@ onBeforeUnmount(() => {
   width: 12px;
   height: 12px;
   border: 2px solid rgba(255, 255, 255, 0.3);
-  border-top-color: white;
+  border-top-color: #ffffff;
   border-radius: 50%;
   animation: spin 0.6s linear infinite;
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+/* ====== MODAL DIALOG ====== */
+.modal-backdrop-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: 1300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  font-family: 'Quicksand', system-ui, sans-serif;
+}
+
+.modal-compact-card {
+  background: #ffffff;
+  border-radius: 18px;
+  width: 100%;
+  max-width: 480px;
+  overflow: hidden;
+  box-shadow: 0 20px 40px -10px rgba(0, 0, 0, 0.25);
+  animation: modalScale 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes modalScale {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.modal-card-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 22px;
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  border-bottom: 1px solid #edf0f4;
+}
+
+.modal-header-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #0152cc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.modal-header-text {
+  flex: 1;
+}
+
+.modal-header-text h3 {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+}
+
+.modal-header-text p {
+  font-size: 11.5px;
+  color: #64748b;
+  margin: 1px 0 0;
+}
+
+.btn-modal-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+
+.btn-modal-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.modal-form-content {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.form-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.form-field-row {
+  display: flex;
+  gap: 12px;
+}
+
+.flex-1 {
+  flex: 1;
+}
+
+.field-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.required {
+  color: #ef4444;
+}
+
+.field-input {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #fcfdfe;
+  font-size: 12.5px;
+  color: #0f172a;
+  font-family: inherit;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.field-input:focus {
+  border-color: #0152cc;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(1, 82, 204, 0.1);
+}
+
+.field-input.disabled {
+  background: #f1f5f9;
+  color: #64748b;
+  cursor: not-allowed;
+}
+
+.field-hint {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.modal-card-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f5f9;
+  margin-top: 4px;
+}
+
+.btn-modal-cancel {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-modal-cancel:hover {
+  background: #f8fafc;
+}
+
+.btn-modal-save {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: none;
+  background: #0152cc;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-modal-save:hover:not(:disabled) {
+  background: #0143a8;
+}
+
+.btn-modal-save:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Modal Animations */
+.modal-fade-enter-active,
+.modal-fade-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.modal-fade-enter-from,
+.modal-fade-leave-to {
+  opacity: 0;
+}
+
+/* Responsive adjustment for small laptop/mobile */
+@media (max-height: 640px), (max-width: 900px) {
+  .profile-viewport {
+    height: auto !important;
+    max-height: none !important;
+    overflow-y: auto !important;
+  }
+  .profile-grid-layout {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

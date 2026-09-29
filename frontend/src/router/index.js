@@ -21,6 +21,11 @@ const publicRoutes = [
     component: () => import('../views/LoginView.vue'),
   },
   {
+    path: '/reset-password',
+    name: 'reset-password',
+    component: () => import('../views/ResetPasswordView.vue'),
+  },
+  {
     path: '/register',
     name: 'register',
     redirect: { name: 'login' },
@@ -52,7 +57,7 @@ const adminRoutes = [
   {
     path: '/admin/assets/:assetId',
     name: 'admin-asset-detail',
-    component: () => import('../views/admin/AssetDetailView.vue'),
+    component: () => import('../views/creativelead/CreativeAssetDetailView.vue'),
     meta: { requiresAuth: true, role: 'Admin Group' },
   },
   {

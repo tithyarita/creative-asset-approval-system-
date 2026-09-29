@@ -144,6 +144,16 @@ async function fetchCreativeLeads() {
       console.warn('task_assignments fetch notice in DashboardView:', e)
     }
 
+    let allAssets = []
+    try {
+      const { data: assetsData } = await supabase
+        .from('assets')
+        .select('asset_id, asset_name, status, project_id, uploaded_by, current_version')
+      allAssets = assetsData || []
+    } catch (e) {
+      console.warn('assets fetch notice in DashboardView:', e)
+    }
+
     // 1. Map Creative Leads (Projects)
     const leads = creativeLeadUsers.map(lead => {
       const idField = Object.keys(lead).find(k => /(^id$|users?_id$|user_id$|_id$)/i.test(k)) || 'id'
@@ -301,24 +311,53 @@ async function fetchCreativeLeads() {
                idDirect || nameDirect || assignedDirect
       }).map(t => {
         const parentProj = allProjects.find(p => p.project_id === t.project_id)
+        
+        // Find matching deliverable asset from assets table
+        const matchingAsset = allAssets.find(a =>
+          a.project_id === t.project_id && (
+            (a.asset_name && t.task_name && a.asset_name.toLowerCase().trim() === t.task_name.toLowerCase().trim()) ||
+            (a.asset_name && t.task_name && a.asset_name.toLowerCase().includes(t.task_name.toLowerCase())) ||
+            (a.asset_name && t.task_name && t.task_name.toLowerCase().includes(a.asset_name.toLowerCase()))
+          )
+        )
+
         const rawStatus = t.status || 'Pending'
+        let designerStatus = ['Planning', 'Draft'].includes(rawStatus)
+          ? 'Pending'
+          : ['Completed', 'Complete', 'Approved', 'Approval'].includes(rawStatus)
+            ? 'Approved'
+            : rawStatus
+
+        if (matchingAsset) {
+          if (matchingAsset.status === 'Approved') {
+            designerStatus = 'Approved'
+          } else if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback', 'Revise'].includes(matchingAsset.status)) {
+            designerStatus = 'Revise'
+          } else if (matchingAsset.status === 'Pending') {
+            if (designerStatus !== 'Revise' && designerStatus !== 'Approved') {
+              designerStatus = 'Submitted'
+            }
+          }
+        }
+
         let progress = 20
-        if (['Approved', 'Completed', 'Complete'].includes(rawStatus)) progress = 100
-        else if (rawStatus === 'Submitted') progress = 85
-        else if (['Revise', 'Revision'].includes(rawStatus)) progress = 60
-        else if (rawStatus === 'In Progress') progress = 50
+        if (['Approved', 'Completed', 'Complete'].includes(designerStatus)) progress = 100
+        else if (designerStatus === 'Submitted') progress = 85
+        else if (['Revise', 'Revision'].includes(designerStatus)) progress = 60
+        else if (designerStatus === 'In Progress') progress = 50
 
         return {
           id: t.task_id,
           name: t.task_name || 'Untitled Task',
           projectName: parentProj?.project_name || 'General Project',
           projectId: t.project_id,
-          status: rawStatus,
+          status: designerStatus,
           startDate: t.start_date ? formatDate(t.start_date) : null,
           deadline: (t.due_date || t.deadline) ? formatDate(t.due_date || t.deadline) : null,
           dueDate: (t.due_date || t.deadline) ? formatDate(t.due_date || t.deadline) : null,
           progress,
-          raw: t
+          raw: t,
+          matchingAsset
         }
       })
 

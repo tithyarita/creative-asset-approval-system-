@@ -24,9 +24,6 @@ const isRefreshing = ref(false)
 // Modals
 const showEditModal = ref(false)
 const editingProject = ref(null)
-const showDeleteModal = ref(false)
-const projectToDelete = ref(null)
-const isDeleting = ref(false)
 
 // Realtime
 let realtimeSubscription = null
@@ -201,27 +198,6 @@ function openEditModal(proj, event) {
   showEditModal.value = true
 }
 
-function openDeleteModal(proj, event) {
-  if (event) event.stopPropagation()
-  projectToDelete.value = proj
-  showDeleteModal.value = true
-}
-
-async function handleDeleteProject() {
-  if (!projectToDelete.value) return
-  isDeleting.value = true
-  try {
-    const pId = projectToDelete.value.project_id || projectToDelete.value.id
-    await creativeStore.deleteProject(pId, authStore.user?.id)
-    showDeleteModal.value = false
-    projectToDelete.value = null
-  } catch (err) {
-    alert('Failed to delete project: ' + (err.message || err))
-  } finally {
-    isDeleting.value = false
-  }
-}
-
 function goToProjectDetail(proj) {
   const pId = proj.project_id || proj.id
   router.push({ name: 'creativelead-project-detail', params: { projectId: pId } })
@@ -365,7 +341,7 @@ onBeforeUnmount(() => {
             <input
               v-model="searchQuery"
               type="text"
-              placeholder="Search projects, clients, designers, or status..."
+              placeholder="Search projects, clients, leads, or status..."
               class="search-input-element"
             />
             <button
@@ -517,18 +493,12 @@ onBeforeUnmount(() => {
               </span>
             </div>
 
-            <!-- Card Quick Action Menu -->
+            <!-- Card Quick Action Menu (Edit Only) -->
             <div class="card-action-menu" @click.stop>
               <button class="action-menu-btn" title="Edit Project" @click="openEditModal(proj, $event)">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
                   <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-                </svg>
-              </button>
-              <button class="action-menu-btn delete-btn" title="Delete Project" @click="openDeleteModal(proj, $event)">
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="3 6 5 6 21 6"/>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
                 </svg>
               </button>
             </div>
@@ -558,14 +528,6 @@ onBeforeUnmount(() => {
               <div class="user-meta-text">
                 <span class="user-role-label">Lead</span>
                 <span class="user-name-text">{{ proj.manager }}</span>
-              </div>
-            </div>
-
-            <div class="user-chip-wrap" title="Assigned Designer">
-              <div class="avatar-circle designer-avatar">{{ getInitials(proj.designer) }}</div>
-              <div class="user-meta-text">
-                <span class="user-role-label">Designer</span>
-                <span class="user-name-text">{{ proj.designer || 'Unassigned' }}</span>
               </div>
             </div>
           </div>
@@ -620,7 +582,6 @@ onBeforeUnmount(() => {
                 <th>Project & Client</th>
                 <th>Status</th>
                 <th>Creative Lead</th>
-                <th>Assigned Designer</th>
                 <th>Progress</th>
                 <th>Start Date</th>
                 <th class="text-right">Actions</th>
@@ -662,14 +623,6 @@ onBeforeUnmount(() => {
                   </div>
                 </td>
 
-                <!-- Designer -->
-                <td>
-                  <div class="tbl-avatar-cell">
-                    <div class="avatar-circle-sm designer-avatar">{{ getInitials(proj.designer) }}</div>
-                    <span>{{ proj.designer || 'Unassigned' }}</span>
-                  </div>
-                </td>
-
                 <!-- Progress -->
                 <td class="td-progress">
                   <div class="tbl-progress-box">
@@ -696,12 +649,6 @@ onBeforeUnmount(() => {
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
                         <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-                      </svg>
-                    </button>
-                    <button class="tbl-icon-btn delete-btn" title="Delete Project" @click="openDeleteModal(proj, $event)">
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                        <polyline points="3 6 5 6 21 6"/>
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
                       </svg>
                     </button>
                     <button class="tbl-open-btn" @click="goToProjectDetail(proj)">
@@ -780,40 +727,6 @@ onBeforeUnmount(() => {
         @close="showEditModal = false"
         @saved="refreshData"
       />
-
-      <!-- ====== DELETE CONFIRMATION MODAL ====== -->
-      <Teleport to="body">
-        <Transition name="modal-fade">
-          <div v-if="showDeleteModal" class="confirm-overlay" @click.self="showDeleteModal = false">
-            <div class="confirm-card">
-              <div class="confirm-icon-danger">
-                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="3 6 5 6 21 6"/>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                  <line x1="10" y1="11" x2="10" y2="17"/>
-                  <line x1="14" y1="11" x2="14" y2="17"/>
-                </svg>
-              </div>
-              <h3 class="confirm-title">Delete Project?</h3>
-              <p class="confirm-message">
-                Are you sure you want to permanently delete
-                <strong>"{{ projectToDelete?.name }}"</strong>?
-                All associated tasks, assets, and comment discussions will also be removed.
-              </p>
-              <div class="confirm-actions">
-                <button class="btn-cancel" @click="showDeleteModal = false" :disabled="isDeleting">
-                  Cancel
-                </button>
-                <button class="btn-danger-confirm" @click="handleDeleteProject" :disabled="isDeleting">
-                  <span v-if="isDeleting" class="spinner-sm"></span>
-                  <span v-else>Delete Project</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </Transition>
-      </Teleport>
-
     </div>
   </DashboardLayout>
 </template>
@@ -1387,10 +1300,9 @@ onBeforeUnmount(() => {
 
 /* Team row */
 .team-meta-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
   background: #f8fafc;
   border-radius: 12px;
   margin-bottom: 18px;

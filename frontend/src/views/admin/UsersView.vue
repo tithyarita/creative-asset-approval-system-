@@ -289,6 +289,18 @@ async function fetchUsers() {
       console.warn('task_assignments fetch notice:', e)
     }
 
+    let allAssets = []
+    try {
+      const { data: assetsData } = await supabase
+        .from('assets')
+        .select('asset_id, asset_name, status, project_id, uploaded_by, current_version')
+      allAssets = assetsData || []
+    } catch (e) {
+      console.warn('assets fetch notice:', e)
+    }
+
+    const tasksToSyncApproved = new Set()
+
     users.value = (data || []).map(r => {
       const idField =
         Object.keys(r).find(k => /(^id$|users?_id$|user_id$|_id$)/i.test(k)) || 'id'
@@ -369,12 +381,38 @@ async function fetchUsers() {
                idDirect || nameDirect || assignedDirect
       }).map(t => {
         const parentProj = allProjects.find(p => p.project_id === t.project_id)
+        
+        // Find matching deliverable asset from assets table (matching DesignerDashboardView correlation logic)
+        const matchingAsset = allAssets.find(a =>
+          a.project_id === t.project_id && (
+            (a.asset_name && t.task_name && a.asset_name.toLowerCase().trim() === t.task_name.toLowerCase().trim()) ||
+            (a.asset_name && t.task_name && a.asset_name.toLowerCase().includes(t.task_name.toLowerCase())) ||
+            (a.asset_name && t.task_name && t.task_name.toLowerCase().includes(a.asset_name.toLowerCase()))
+          )
+        )
+
         const rawStatus = t.status || 'Pending'
-        const designerStatus = ['Planning', 'Draft'].includes(rawStatus)
+        let designerStatus = ['Planning', 'Draft'].includes(rawStatus)
           ? 'Pending'
-          : ['Completed', 'Complete'].includes(rawStatus)
-            ? 'Submitted'
+          : ['Completed', 'Complete', 'Approved', 'Approval'].includes(rawStatus)
+            ? 'Approved'
             : rawStatus
+
+        // Correlate with real deliverable workflow status
+        if (matchingAsset) {
+          if (matchingAsset.status === 'Approved') {
+            designerStatus = 'Approved'
+            if (t.status !== 'Approved') {
+              tasksToSyncApproved.add(t.task_id)
+            }
+          } else if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback', 'Revise'].includes(matchingAsset.status)) {
+            designerStatus = 'Revise'
+          } else if (matchingAsset.status === 'Pending') {
+            if (designerStatus !== 'Revise' && designerStatus !== 'Approved') {
+              designerStatus = 'Submitted'
+            }
+          }
+        }
 
         let progress = 20
         if (['Approved', 'Completed', 'Complete'].includes(designerStatus)) progress = 100
@@ -392,7 +430,8 @@ async function fetchUsers() {
           deadline: (t.due_date || t.deadline) ? formatDate(t.due_date || t.deadline) : null,
           dueDate: (t.due_date || t.deadline) ? formatDate(t.due_date || t.deadline) : null,
           progress,
-          raw: t
+          raw: t,
+          matchingAsset
         }
       })
 
@@ -437,12 +476,33 @@ async function fetchUsers() {
         raw: r,
       }
     })
+
+    // Batch self-heal project_tasks in database asynchronously
+    if (tasksToSyncApproved.size > 0) {
+      const taskIds = Array.from(tasksToSyncApproved)
+      ;(async () => {
+        try {
+          await supabase.from('project_tasks').update({ status: 'Approved' }).in('task_id', taskIds)
+        } catch (syncErr) {
+          console.warn('Background sync project_tasks notice:', syncErr)
+        }
+      })()
+    }
   } catch (err) {
     console.error('fetchUsers error', err)
     showToast('Failed to load users: ' + (err.message || err), 'error')
   } finally {
     loading.value = false
     isRefreshing.value = false
+    if (selectedUserDetail.value) {
+      const refreshedUser = users.value.find(u => 
+        (u.id && u.id === selectedUserDetail.value.id) || 
+        (u.user_id && u.user_id === selectedUserDetail.value.user_id)
+      )
+      if (refreshedUser) {
+        selectedUserDetail.value = refreshedUser
+      }
+    }
     checkRouteUserDetail()
   }
 }
@@ -802,6 +862,12 @@ onMounted(() => {
       adminStore.fetchStats()
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+      fetchUsers()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => {
+      fetchUsers()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => {
       fetchUsers()
     })
     .subscribe()

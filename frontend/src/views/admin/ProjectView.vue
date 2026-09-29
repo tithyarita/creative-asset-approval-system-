@@ -926,7 +926,7 @@ onMounted(() => {
             <input
               v-model="searchQuery"
               type="text"
-              placeholder="Search projects, clients, leads, designers..."
+              placeholder="Search projects, clients, leads..."
               class="search-input-element"
             />
             <button
@@ -1116,13 +1116,6 @@ onMounted(() => {
                 <span class="name-text">{{ proj.manager }}</span>
               </div>
             </div>
-            <div class="assignment-chip">
-              <div class="chip-avatar designer">{{ getInitials(proj.designer) }}</div>
-              <div class="chip-names">
-                <span class="role-caption">Designer</span>
-                <span class="name-text">{{ proj.designer || 'Unassigned' }}</span>
-              </div>
-            </div>
           </div>
 
           <!-- Progress Section -->
@@ -1181,7 +1174,6 @@ onMounted(() => {
                 <th>Project & Client</th>
                 <th>Status</th>
                 <th>Creative Lead</th>
-                <th>Assigned Designer</th>
                 <th>Progress</th>
                 <th>Start Date</th>
                 <th>Actions</th>
@@ -1212,13 +1204,6 @@ onMounted(() => {
                   <div class="table-team-chip">
                     <div class="chip-avatar lead">{{ getInitials(proj.manager) }}</div>
                     <span>{{ proj.manager }}</span>
-                  </div>
-                </td>
-
-                <td>
-                  <div class="table-team-chip">
-                    <div class="chip-avatar designer">{{ getInitials(proj.designer) }}</div>
-                    <span>{{ proj.designer || 'Unassigned' }}</span>
                   </div>
                 </td>
 
@@ -1296,9 +1281,6 @@ onMounted(() => {
               <div class="kanban-team-row">
                 <div class="mini-avatar-stack">
                   <div class="mini-avatar" :title="'Lead: ' + proj.manager">{{ getInitials(proj.manager) }}</div>
-                  <div v-if="proj.designer" class="mini-avatar des" :title="'Designer: ' + proj.designer">
-                    {{ getInitials(proj.designer) }}
-                  </div>
                 </div>
                 <span class="kanban-progress-pill" :style="{ color: col.color }">
                   {{ proj.progress }}%
@@ -1484,16 +1466,6 @@ onMounted(() => {
                 </select>
               </div>
 
-              <div class="form-item">
-                <label class="item-label">Assigned Designer</label>
-                <select v-model="editForm.designer_name" class="creative-input">
-                  <option value="">Unassigned</option>
-                  <option v-for="u in designersList" :key="u.name" :value="u.name">
-                    {{ u.name }}
-                  </option>
-                </select>
-              </div>
-
               <div class="form-item full-span">
                 <label class="item-label">Start Date</label>
                 <input
@@ -1578,10 +1550,6 @@ onMounted(() => {
               <div class="detail-box">
                 <span class="box-label">Creative Lead</span>
                 <span class="box-val">{{ viewingProject.manager }}</span>
-              </div>
-              <div class="detail-box">
-                <span class="box-label">Designer</span>
-                <span class="box-val">{{ viewingProject.designer || 'Unassigned' }}</span>
               </div>
               <div class="detail-box">
                 <span class="box-label">Start Date</span>
@@ -2342,11 +2310,11 @@ onMounted(() => {
 
 /* Team Assignment */
 .team-assignment-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  align-items: center;
   gap: 8px;
   background: #f8fafc;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-radius: 10px;
   margin-bottom: 14px;
 }

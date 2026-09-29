@@ -97,6 +97,43 @@ async function handleLogin() {
     isLoading.value = false
   }
 }
+
+function openForgotPasswordModal() {
+  forgotEmail.value = form.email || ''
+  forgotError.value = ''
+  forgotSuccess.value = false
+  showForgotModal.value = true
+}
+
+async function handleForgotPasswordSubmit() {
+  if (!forgotEmail.value.trim()) {
+    forgotError.value = 'Please enter your email address'
+    return
+  }
+
+  isForgotLoading.value = true
+  forgotError.value = ''
+
+  try {
+    await authStore.resetPasswordForEmail(forgotEmail.value.trim())
+    forgotSuccess.value = true
+  } catch (err) {
+    console.error('Password reset request error:', err)
+    if (
+      err?.status === 500 ||
+      err?.name === 'AuthRetryableFetchError' ||
+      !err?.message ||
+      err?.message === '{}' ||
+      err?.message?.includes('500')
+    ) {
+      forgotError.value = 'Supabase email service error (HTTP 500). Please check your Supabase SMTP configuration or Auth Logs.'
+    } else {
+      forgotError.value = err.message || 'Failed to send reset link. Please try again.'
+    }
+  } finally {
+    isForgotLoading.value = false
+  }
+}
 </script>
 
 <template>
@@ -231,36 +268,62 @@ async function handleLogin() {
 
     </div>
 
-    <!-- Simple Forgot Password Modal -->
+    <!-- Forgot Password Modal -->
     <Teleport to="body">
       <div v-if="showForgotModal" class="fb-modal-backdrop" @click.self="showForgotModal = false">
         <div class="fb-modal-box" :class="{ 'dark-mode': isDark }">
           <div class="fb-modal-header">
-            <h3>Find Your Account</h3>
+            <div class="fb-modal-header-icon">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </div>
+            <div class="fb-modal-header-text">
+              <h3>Reset Password</h3>
+              <p>We'll send a secure password reset link to your email</p>
+            </div>
             <button type="button" class="fb-modal-x" @click="showForgotModal = false">✕</button>
           </div>
 
-          <p class="fb-modal-sub">
-            Please enter your organizational email to search for your account.
-          </p>
-
-          <div v-if="forgotSuccess" class="fb-modal-success">
-            ✓ Password recovery email has been sent. Please check your inbox.
+          <!-- Success State -->
+          <div v-if="forgotSuccess" class="fb-modal-success-box">
+            <div class="fb-success-icon-circle">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="#10b981" stroke-width="2.5">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            </div>
+            <h4>Check Your Email</h4>
+            <p>
+              We've sent a password reset link to <strong>{{ forgotEmail }}</strong>. Click the link in the email to set a new password.
+            </p>
+            <button type="button" class="fb-modal-btn-confirm" @click="showForgotModal = false">
+              Back to Sign In
+            </button>
           </div>
 
-          <div v-if="forgotError" class="fb-modal-error">
-            {{ forgotError }}
-          </div>
+          <!-- Form State -->
+          <form v-else @submit.prevent="handleForgotPasswordSubmit" class="fb-modal-form">
+            <div v-if="forgotError" class="fb-modal-error-banner">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="12" y1="8" x2="12" y2="12"/>
+                <line x1="12" y1="16" x2="12.01" y2="16"/>
+              </svg>
+              <span>{{ forgotError }}</span>
+            </div>
 
-          <form v-if="!forgotSuccess" @submit.prevent="handleForgotPasswordSubmit" class="fb-modal-form">
-            <input
-              v-model="forgotEmail"
-              type="email"
-              placeholder="Email address"
-              required
-              class="fb-input"
-              :disabled="isForgotLoading"
-            />
+            <div class="fb-modal-input-group">
+              <label class="fb-modal-input-label">Work Email Address</label>
+              <input
+                v-model="forgotEmail"
+                type="email"
+                placeholder="name@company.com"
+                required
+                class="fb-input"
+                :disabled="isForgotLoading"
+              />
+            </div>
 
             <div class="fb-modal-actions">
               <button
@@ -274,19 +337,13 @@ async function handleLogin() {
               <button
                 type="submit"
                 class="fb-modal-btn-search"
-                :disabled="isForgotLoading"
+                :disabled="isForgotLoading || !forgotEmail.trim()"
               >
-                <span v-if="!isForgotLoading">Search</span>
+                <span v-if="!isForgotLoading">Send Reset Link</span>
                 <span v-else class="fb-spinner-sm"></span>
               </button>
             </div>
           </form>
-
-          <div v-else class="fb-modal-actions">
-            <button type="button" class="fb-modal-btn-search" @click="showForgotModal = false">
-              Close
-            </button>
-          </div>
         </div>
       </div>
     </Teleport>
@@ -936,5 +993,275 @@ async function handleLogin() {
     padding-top: 30px;
     padding-bottom: 24px;
   }
+}
+
+/* ── FORGOT PASSWORD MODAL STYLES ──────────────────── */
+.fb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.6);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  font-family: 'Quicksand', system-ui, sans-serif;
+}
+
+.fb-modal-box {
+  background: #ffffff;
+  border-radius: 20px;
+  width: 100%;
+  max-width: 440px;
+  box-shadow: 0 20px 40px -10px rgba(0, 0, 0, 0.25);
+  border: 1px solid #edf0f4;
+  overflow: hidden;
+  animation: modalPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fb-modal-box.dark-mode {
+  background: #1e293b;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+@keyframes modalPop {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.fb-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 22px;
+  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+  border-bottom: 1px solid #edf0f4;
+}
+
+.fb-modal-box.dark-mode .fb-modal-header {
+  background: #0f172a;
+  border-color: #334155;
+}
+
+.fb-modal-header-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #0152cc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.fb-modal-box.dark-mode .fb-modal-header-icon {
+  background: #1e3a8a;
+  color: #60a5fa;
+}
+
+.fb-modal-header-text {
+  flex: 1;
+}
+
+.fb-modal-header-text h3 {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+}
+
+.fb-modal-box.dark-mode .fb-modal-header-text h3 {
+  color: #f8fafc;
+}
+
+.fb-modal-header-text p {
+  font-size: 12px;
+  color: #64748b;
+  margin: 2px 0 0;
+}
+
+.fb-modal-box.dark-mode .fb-modal-header-text p {
+  color: #94a3b8;
+}
+
+.fb-modal-x {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  transition: all 0.15s;
+}
+
+.fb-modal-x:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.fb-modal-box.dark-mode .fb-modal-x {
+  background: #1e293b;
+  border-color: #334155;
+  color: #94a3b8;
+}
+
+.fb-modal-form {
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fb-modal-input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fb-modal-input-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.fb-modal-box.dark-mode .fb-modal-input-label {
+  color: #cbd5e1;
+}
+
+.fb-modal-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #dc2626;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.fb-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.fb-modal-btn-cancel {
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.fb-modal-btn-cancel:hover {
+  background: #f8fafc;
+}
+
+.fb-modal-box.dark-mode .fb-modal-btn-cancel {
+  background: #0f172a;
+  border-color: #334155;
+  color: #cbd5e1;
+}
+
+.fb-modal-btn-search {
+  padding: 9px 20px;
+  border-radius: 9px;
+  border: none;
+  background: #0152cc;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.fb-modal-btn-search:hover:not(:disabled) {
+  background: #0143a8;
+}
+
+.fb-modal-btn-search:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.fb-modal-success-box {
+  padding: 32px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.fb-success-icon-circle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #ecfdf5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.fb-modal-success-box h4 {
+  font-size: 18px;
+  font-weight: 800;
+  color: #0f172a;
+  margin: 0;
+}
+
+.fb-modal-box.dark-mode .fb-modal-success-box h4 {
+  color: #f8fafc;
+}
+
+.fb-modal-success-box p {
+  font-size: 13px;
+  color: #64748b;
+  margin: 0;
+  line-height: 1.5;
+  max-width: 340px;
+}
+
+.fb-modal-box.dark-mode .fb-modal-success-box p {
+  color: #94a3b8;
+}
+
+.fb-modal-btn-confirm {
+  margin-top: 8px;
+  padding: 10px 24px;
+  border-radius: 9px;
+  border: none;
+  background: #0152cc;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.fb-modal-btn-confirm:hover {
+  background: #0143a8;
 }
 </style>

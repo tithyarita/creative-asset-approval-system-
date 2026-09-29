@@ -604,7 +604,6 @@ onBeforeUnmount(() => {
                       <td>
                         <div class="team-names-cell">
                           <span class="lead-tag" :title="`Creative Lead: ${project.leadName}`">🎨 {{ project.leadName }}</span>
-                          <span class="designer-tag" :title="`Designer: ${project.designerName}`">✏️ {{ project.designerName }}</span>
                         </div>
                       </td>
 

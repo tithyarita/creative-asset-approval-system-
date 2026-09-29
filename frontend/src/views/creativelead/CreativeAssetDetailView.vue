@@ -14,9 +14,20 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
+const isAdmin = computed(() => route.path.startsWith('/admin') || authStore.userRole === 'Admin')
+
 const breadcrumbs = computed(() => {
   if (!asset.value) return []
+  if (isAdmin.value) {
+    return [
+      { label: 'Admin', to: '/admin/dashboard' },
+      { label: 'Creative Assets', to: '/admin/assets' },
+      { label: asset.value.project_name || 'Project', to: `/admin/projects?projectId=${asset.value.project_id}` },
+      { label: asset.value.asset_name || 'Asset' }
+    ]
+  }
   return [
+    { label: 'Creative Lead', to: '/creativelead/dashboard' },
     { label: 'Creative Assets', to: '/creativelead/assets' },
     { label: asset.value.project_name || 'Project', to: `/creativelead/projects/${asset.value.project_id}` },
     { label: asset.value.asset_name || 'Asset' }
@@ -87,6 +98,7 @@ const presetRevisionTags = [
 ]
 
 function openRevisionModal(ver = null) {
+  if (isAdmin.value) return
   if (ver) {
     versionToRevise.value = ver
   } else if (selectedVersion.value) {
@@ -203,7 +215,11 @@ function openFileInNewTab(url) {
 }
 
 function goBack() {
-  router.push({ name: 'creativelead-assets' })
+  if (isAdmin.value) {
+    router.push({ name: 'admin-assets' })
+  } else {
+    router.push({ name: 'creativelead-assets' })
+  }
 }
 
 function formatAssetStatusLabel(status) {
@@ -512,6 +528,7 @@ function selectVersion(ver) {
 }
 
 function openApproveModal(ver = null) {
+  if (isAdmin.value) return
   if (ver) {
     versionToApprove.value = ver
   } else if (selectedVersion.value) {
@@ -524,7 +541,7 @@ function openApproveModal(ver = null) {
 }
 
 async function confirmApproveVersion() {
-  if (!asset.value || !versionToApprove.value) return
+  if (isAdmin.value || !asset.value || !versionToApprove.value) return
   approveSubmitting.value = true
   try {
     const target = versionToApprove.value
@@ -643,7 +660,7 @@ async function fetchComments(assetId) {
 
 // === STATUS UPDATE & REVISION ===
 async function updateStatus(newStatus) {
-  if (!asset.value) return
+  if (isAdmin.value || !asset.value) return
   if (newStatus === 'Approved') {
     openApproveModal()
     return
@@ -669,7 +686,7 @@ async function updateStatus(newStatus) {
 }
 
 async function confirmRevision() {
-  if (!asset.value || !versionToRevise.value) return
+  if (isAdmin.value || !asset.value || !versionToRevise.value) return
   if (!revisionFeedback.value.trim()) {
     alert('Please enter feedback explaining what changes are needed.')
     return
@@ -868,6 +885,7 @@ function openCommentModal() {
 }
 
 async function submitComment(commentText = '', annotation = null) {
+  if (isAdmin.value) return
   const text = typeof commentText === 'string' && commentText ? commentText : newComment.value
   if (!text.trim() || !asset.value) {
     alert('Please enter a comment.')
@@ -1039,6 +1057,7 @@ onMounted(() => {
                     <AssetAnnotator 
                       :asset="previewAsset" 
                       :comments="assetComments" 
+                      :read-only="isAdmin"
                       @comment-added="data => submitComment(data.commentText, data.annotation)" 
                     />
                   </div>
@@ -1113,7 +1132,7 @@ onMounted(() => {
                 <div class="comments-section">
                   <div class="section-header">
                     <h3>Comments & Feedback</h3>
-                    <button class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
+                    <button v-if="!isAdmin" class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
                   </div>
                   <div v-if="commentsLoading" class="comments-loading">Loading comments...</div>
                   <div v-else-if="assetComments.length === 0" class="comments-empty">No comments yet.</div>
@@ -1192,7 +1211,7 @@ onMounted(() => {
                           {{ isVersionSelected(ver) ? 'Viewing' : 'Preview' }}
                         </button>
                         <button 
-                          v-if="getVersionStatusInfo(ver).code !== 'approved'" 
+                          v-if="!isAdmin && getVersionStatusInfo(ver).code !== 'approved'" 
                           type="button"
                           class="btn-ver-action btn-ver-approve" 
                           @click="openApproveModal(ver)"
@@ -1201,6 +1220,7 @@ onMounted(() => {
                           ✓ Approve
                         </button>
                         <button 
+                          v-if="!isAdmin" 
                           type="button"
                           class="btn-ver-action btn-ver-revise" 
                           @click="openRevisionModal(ver)"

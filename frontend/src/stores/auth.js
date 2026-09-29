@@ -156,5 +156,35 @@ export const useAuthStore = defineStore('auth', () => {
     userRole.value = null
   }
 
-  return { user, session, loading, isAuthenticated, userRole, fetchUserRole, initialize, login, register, logout }
+  async function resetPasswordForEmail(email) {
+    const redirectTo = `${window.location.origin}/reset-password`
+    const { data, error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo,
+    })
+    if (error) throw error
+    return data
+  }
+
+  async function updatePassword(newPassword) {
+    const { data, error } = await supabase.auth.updateUser({
+      password: newPassword,
+    })
+    if (error) throw error
+    return data
+  }
+
+  return {
+    user,
+    session,
+    loading,
+    isAuthenticated,
+    userRole,
+    fetchUserRole,
+    initialize,
+    login,
+    register,
+    logout,
+    resetPasswordForEmail,
+    updatePassword,
+  }
 })
