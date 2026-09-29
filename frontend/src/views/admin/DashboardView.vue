@@ -1130,48 +1130,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 3. ADMIN WORKSPACE SHORTCUTS -->
-          <div class="panel-card sidebar-card">
-            <div class="sidebar-header-row">
-              <h3 class="panel-heading-sm">Workspace Shortcuts</h3>
-            </div>
-            <p class="panel-sub-sm">Frequently accessed management utilities.</p>
-
-            <div class="shortcuts-grid-clean">
-              <router-link to="/admin/users" class="shortcut-box">
-                <span class="shortcut-icon-sym" style="color: #4f46e5; background: #eef2ff;">👥</span>
-                <div class="shortcut-info">
-                  <span class="shortcut-name">User Accounts</span>
-                  <span class="shortcut-sub">Roles & Access</span>
-                </div>
-              </router-link>
-
-              <router-link to="/admin/audit-logs" class="shortcut-box">
-                <span class="shortcut-icon-sym" style="color: #0284c7; background: #f0f9ff;">📜</span>
-                <div class="shortcut-info">
-                  <span class="shortcut-name">Audit Trail</span>
-                  <span class="shortcut-sub">Security Logs</span>
-                </div>
-              </router-link>
-
-              <router-link to="/admin/settings" class="shortcut-box">
-                <span class="shortcut-icon-sym" style="color: #059669; background: #ecfdf5;">⚙️</span>
-                <div class="shortcut-info">
-                  <span class="shortcut-name">Settings</span>
-                  <span class="shortcut-sub">Bot & System</span>
-                </div>
-              </router-link>
-
-              <router-link to="/notes" class="shortcut-box">
-                <span class="shortcut-icon-sym" style="color: #d97706; background: #fffbeb;">📌</span>
-                <div class="shortcut-info">
-                  <span class="shortcut-name">Scratchpad</span>
-                  <span class="shortcut-sub">Personal Notes</span>
-                </div>
-              </router-link>
-            </div>
-          </div>
-
         </div>
 
       </div>

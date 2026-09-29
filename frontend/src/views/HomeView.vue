@@ -12,10 +12,6 @@ import { RouterLink } from 'vue-router'
           <small>Creative operations</small>
         </span>
       </router-link>
-      <nav class="site-nav" aria-label="Main navigation">
-        <router-link to="/about">About</router-link>
-        <router-link to="/login" class="nav-login">Sign in <span aria-hidden="true">-&gt;</span></router-link>
-      </nav>
     </header>
 
     <section class="hero">
@@ -27,7 +23,6 @@ import { RouterLink } from 'vue-router'
         </p>
         <div class="hero-actions">
           <router-link to="/login" class="btn-primary">Open your workspace <span aria-hidden="true">-&gt;</span></router-link>
-          <router-link to="/about" class="btn-secondary">See how it works</router-link>
         </div>
         <div class="hero-stats">
           <div class="stat">
@@ -111,7 +106,7 @@ import { RouterLink } from 'vue-router'
         <div class="cta-kicker">Your next review starts here</div>
         <h2>Make space for<br /><em>better work.</em></h2>
         <p>Step into a workspace designed for clarity, collaboration, and creative momentum.</p>
-        <router-link to="/login" class="btn-primary">Sign in to AssetFlow <span aria-hidden="true">-&gt;</span></router-link>
+        <router-link to="/login" class="btn-primary">Open your workspace <span aria-hidden="true">-&gt;</span></router-link>
       </div>
     </section>
   </div>
