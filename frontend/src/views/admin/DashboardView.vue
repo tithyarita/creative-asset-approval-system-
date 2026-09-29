@@ -368,6 +368,24 @@ async function fetchCreativeLeads() {
         ['Completed', 'Complete', 'Approved'].includes(t.status)
       )
 
+      // Calculate distinct active projects the designer is handling right now
+      const designerActiveProjectIds = new Set()
+      designerProjectIds.forEach(pId => {
+        const proj = allProjects.find(p => p.project_id === pId)
+        if (proj && !['Completed', 'Approved', 'Rejected'].includes(proj.status)) {
+          designerActiveProjectIds.add(pId)
+        }
+      })
+      activeTasks.forEach(t => {
+        if (t.projectId) {
+          const proj = allProjects.find(p => p.project_id === t.projectId)
+          if (proj && !['Completed', 'Approved', 'Rejected'].includes(proj.status)) {
+            designerActiveProjectIds.add(t.projectId)
+          }
+        }
+      })
+      const activeProjectsCount = designerActiveProjectIds.size
+
       const totalCount = desTasks.length
       const completionRate = totalCount > 0 ? Math.round((completedTasks.length / totalCount) * 100) : 0
 
@@ -389,6 +407,7 @@ async function fetchCreativeLeads() {
         activeTasks,
         completedTasks,
         activeCount: activeTasks.length,
+        activeProjectsCount,
         completedCount: completedTasks.length,
         totalCount,
         completionRate,
@@ -435,6 +454,8 @@ async function fetchCreativeLeads() {
       })
       const activeTasks = desTasks.filter(t => !['Completed', 'Complete', 'Approved'].includes(t.status))
       const completedTasks = desTasks.filter(t => ['Completed', 'Complete', 'Approved'].includes(t.status))
+      const activeProjects = ud.projects.filter(p => !['Completed', 'Approved', 'Rejected'].includes(p.status))
+      const activeProjectsCount = activeProjects.length
       const totalCount = desTasks.length
 
       mappedDesigners.push({
@@ -455,6 +476,7 @@ async function fetchCreativeLeads() {
         activeTasks,
         completedTasks,
         activeCount: activeTasks.length,
+        activeProjectsCount,
         completedCount: completedTasks.length,
         totalCount,
         completionRate: totalCount > 0 ? Math.round((completedTasks.length / totalCount) * 100) : 0,
@@ -507,28 +529,29 @@ const leadsHandlingCount = computed(() => activeHandlingCount.value)
 const leadsCompletedCount = computed(() => activeCompletedCount.value)
 const leadsAvailableCount = computed(() => activeAvailableCount.value)
 
-// Filtered leads/designers with search
+// Filtered Top 5 leads/designers handling the most projects right now
 const filteredTeamMembers = computed(() => {
   let list = currentTeamList.value || []
 
   if (leadFilter.value === 'active') {
-    list = list.filter(m => m.activeCount > 0)
+    list = list.filter(m => (m.activeProjectsCount !== undefined ? m.activeProjectsCount : m.activeCount) > 0)
   } else if (leadFilter.value === 'completed') {
     list = list.filter(m => m.completedCount > 0)
   } else if (leadFilter.value === 'available') {
-    list = list.filter(m => m.activeCount === 0)
+    list = list.filter(m => (m.activeProjectsCount !== undefined ? m.activeProjectsCount : m.activeCount) === 0)
   }
 
-  if (leadSearch.value.trim()) {
-    const q = leadSearch.value.toLowerCase().trim()
-    list = list.filter(m => 
-      (m.name && m.name.toLowerCase().includes(q)) ||
-      (m.email && m.email.toLowerCase().includes(q)) ||
-      (m.phone_number && m.phone_number.toLowerCase().includes(q))
-    )
-  }
+  // Sort descending: members handling the most active projects right now at the top
+  const sorted = [...list].sort((a, b) => {
+    const aProjects = a.activeProjectsCount !== undefined && a.activeProjectsCount > 0 ? a.activeProjectsCount : a.activeCount
+    const bProjects = b.activeProjectsCount !== undefined && b.activeProjectsCount > 0 ? b.activeProjectsCount : b.activeCount
+    const diff = (bProjects || 0) - (aProjects || 0)
+    if (diff !== 0) return diff
+    return (b.activeCount || 0) - (a.activeCount || 0)
+  })
 
-  return list
+  // Return Top 5 that handle many projects right now
+  return sorted.slice(0, 5)
 })
 
 const filteredCreativeLeads = computed(() => filteredTeamMembers.value)
@@ -751,10 +774,10 @@ onBeforeUnmount(() => {
           <div class="panel-title-wrap">
             <div class="title-with-badge">
               <h2 class="panel-heading">
-                {{ activeRoleTab === 'leads' ? 'Creative Leads & Workload Overview' : 'Designers & Active Tasks Overview' }}
+                Top 5 {{ activeRoleTab === 'leads' ? 'Creative Leads' : 'Designers' }} Handled Right Now
               </h2>
               <span class="counter-badge counter-badge-indigo">
-                {{ activeRoleTab === 'leads' ? `${creativeLeads.length} Leads Registered` : `${designers.length} Designers Registered` }}
+                Top 5 Workload
               </span>
               <span class="view-only-pill" title="Executive view only">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
@@ -765,13 +788,13 @@ onBeforeUnmount(() => {
             </div>
             <p class="panel-sub">
               {{ activeRoleTab === 'leads' 
-                ? 'Live executive tracking of projects handled right now and completed deliverables per creative lead. Click any lead to view complete details.' 
-                : 'Live executive tracking of all tasks handled right now and completed deliverables per designer. Click any designer to view complete details.' }}
+                ? 'Showing top 5 creative leads currently handling the most projects right now.' 
+                : 'Showing top 5 designers currently handling the most projects right now.' }}
             </p>
           </div>
 
-          <div class="panel-header-controls">
-            <!-- Quick Role Switcher -->
+          <div class="panel-header-controls" style="margin-left: auto;">
+            <!-- Quick Role Switcher (Positioned Right) -->
             <div class="role-segmented-control">
               <button 
                 class="role-segment-btn" 
@@ -779,7 +802,7 @@ onBeforeUnmount(() => {
                 @click="activeRoleTab = 'leads'; leadFilter = 'all'"
               >
                 <span class="role-icon">👑</span>
-                <span>Creative Leads ({{ creativeLeads.length }})</span>
+                <span>Creative Leads ({{ Math.min(creativeLeads.length, 5) }})</span>
               </button>
               <button 
                 class="role-segment-btn" 
@@ -787,29 +810,9 @@ onBeforeUnmount(() => {
                 @click="activeRoleTab = 'designers'; leadFilter = 'all'"
               >
                 <span class="role-icon">🎨</span>
-                <span>Designers ({{ designers.length }})</span>
+                <span>Designers ({{ Math.min(designers.length, 5) }})</span>
               </button>
             </div>
-
-            <div class="panel-search-box">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-              </svg>
-              <input
-                v-model="leadSearch"
-                type="text"
-                :placeholder="activeRoleTab === 'leads' ? 'Search lead name, phone, email...' : 'Search designer name, phone, email...'"
-                class="panel-search-input"
-              />
-              <button v-if="leadSearch" class="search-clear-btn-mini" title="Clear search" @click="leadSearch = ''">✕</button>
-            </div>
-
-            <router-link to="/admin/users" class="btn-users-directory-link" title="Open full User Management directory">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
-              </svg>
-              <span>User Directory</span>
-            </router-link>
           </div>
         </div>
 
@@ -895,9 +898,22 @@ onBeforeUnmount(() => {
                 <!-- Handled Right Now (Active) -->
                 <td>
                   <div class="workload-pill-wrap">
-                    <span class="workload-chip-badge" :class="member.activeCount > 0 ? 'chip-active-work' : 'chip-idle'">
+                    <span 
+                      class="workload-chip-badge" 
+                      :class="(member.isDesigner ? (member.activeProjectsCount > 0 ? member.activeProjectsCount : member.activeCount) : member.activeCount) > 0 ? 'chip-active-work' : 'chip-idle'"
+                    >
                       <span class="chip-icon">⚡</span>
-                      <strong>{{ member.activeCount }}</strong> {{ member.isDesigner ? (member.activeCount === 1 ? 'Active Task' : 'Active Tasks') : (member.activeCount === 1 ? 'Active Project' : 'Active Projects') }}
+                      <template v-if="member.isDesigner">
+                        <strong>{{ member.activeProjectsCount > 0 ? member.activeProjectsCount : member.activeCount }}</strong>
+                        <span>{{ (member.activeProjectsCount > 0 ? member.activeProjectsCount : member.activeCount) === 1 ? 'Active Project' : 'Active Projects' }}</span>
+                        <small v-if="member.activeTasks?.length" style="margin-left: 4px; opacity: 0.75; font-size: 11px;">
+                          ({{ member.activeTasks.length }} tasks)
+                        </small>
+                      </template>
+                      <template v-else>
+                        <strong>{{ member.activeCount }}</strong>
+                        <span>{{ member.activeCount === 1 ? 'Active Project' : 'Active Projects' }}</span>
+                      </template>
                     </span>
                   </div>
                 </td>
