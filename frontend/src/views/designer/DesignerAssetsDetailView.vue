@@ -77,6 +77,10 @@ const isOtherDesignerAsset = computed(() => {
   return !isOwnAsset.value
 })
 
+const isProjectCompleted = computed(() => {
+  return asset.value?.project_status === 'Completed'
+})
+
 function getStatusClass(status) {
   const map = {
     'Approved': 'approved',
@@ -132,6 +136,15 @@ function formatFileSize(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
 
+function handleHorizontalWheel(e) {
+  const container = e.currentTarget
+  if (container && container.scrollWidth > container.clientWidth) {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      container.scrollLeft += e.deltaY
+    }
+  }
+}
+
 function getFileIcon(fileType) {
   if (!fileType) return '📄'
   if (fileType.startsWith('image/')) return '🖼️'
@@ -175,7 +188,7 @@ function formatAssetStatusLabel(status) {
 function getDerivedProjectStatusFromAssets(assets, existingStatus = null, startDate = null) {
   if (existingStatus === 'Completed') return 'Completed'
   if (!assets || assets.length === 0) {
-    return resolveProjectStatus(existingStatus || 'Planning', startDate)
+    return resolveProjectStatus(existingStatus || 'Pending', startDate)
   }
   
   const statuses = assets.map(a => a.status)
@@ -231,7 +244,7 @@ async function fetchAsset() {
   try {
     const { data, error } = await supabase
       .from('assets')
-      .select('*, users!assets_uploaded_by_fkey(name), projects!assets_project_id_fkey(project_name), approvedBy:users!assets_approved_by_fkey(name)')
+      .select('*, users!assets_uploaded_by_fkey(name), projects!assets_project_id_fkey(project_name, status), approvedBy:users!assets_approved_by_fkey(name)')
       .eq('asset_id', assetId)
       .single()
 
@@ -246,6 +259,7 @@ async function fetchAsset() {
       asset_name: data.asset_name,
       project_id: data.project_id,
       project_name: data.projects?.project_name || 'Unknown Project',
+      project_status: data.projects?.status || null,
       uploaded_by: data.uploaded_by,
       file_name: data.file_name,
       file_path: data.file_path,
@@ -408,14 +422,18 @@ function handleVersionFileChange(e) {
 }
 
 function openVersionModal() {
-  if (isOtherDesignerAsset.value) return
+  if (isOtherDesignerAsset.value || isProjectCompleted.value) return
   versionFile.value = null
   showVersionModal.value = true
 }
 
 async function uploadNewVersion() {
-  if (!versionFile.value || !asset.value) {
-    alert('Please select a file to upload.')
+  if (isProjectCompleted.value || !versionFile.value || !asset.value) {
+    if (isProjectCompleted.value) {
+      alert('This project has been signed off and completed. No new versions can be uploaded.')
+    } else {
+      alert('Please select a file to upload.')
+    }
     return
   }
   versionUploadLoading.value = true
@@ -518,8 +536,12 @@ async function uploadNewVersion() {
 
 // === COMMENTS ===
 function openCommentModal() {
-  if (isOtherDesignerAsset.value) {
-    alert('This deliverable belongs to another designer in this project. You have view-only access.')
+  if (isOtherDesignerAsset.value || isProjectCompleted.value) {
+    if (isProjectCompleted.value) {
+      alert('This project has been signed off and completed. Comments are locked.')
+    } else {
+      alert('This deliverable belongs to another designer in this project. You have view-only access.')
+    }
     return
   }
   newComment.value = ''
@@ -527,6 +549,10 @@ function openCommentModal() {
 }
 
 async function submitComment(commentText = '', annotation = null) {
+  if (isProjectCompleted.value) {
+    alert('This project has been signed off and completed. Comments are locked.')
+    return
+  }
   if (isOtherDesignerAsset.value) {
     alert('You cannot comment or give feedback on another designer\'s deliverable in this project. You have view-only access.')
     return
@@ -575,6 +601,7 @@ async function submitComment(commentText = '', annotation = null) {
 }
 
 async function deleteComment(commentId) {
+  if (isProjectCompleted.value) return
   try {
     const { error } = await supabase
       .from('comments')
@@ -590,12 +617,12 @@ async function deleteComment(commentId) {
 
 // === DELETE ASSET ===
 function confirmDelete() {
-  if (isOtherDesignerAsset.value) return
+  if (isOtherDesignerAsset.value || isProjectCompleted.value) return
   showDeleteConfirm.value = true
 }
 
 async function deleteAsset() {
-  if (!asset.value) return
+  if (!asset.value || isProjectCompleted.value) return
   deleteLoading.value = true
   try {
     const { error: versionError } = await supabase
@@ -691,11 +718,25 @@ onMounted(() => {
               </button>
               <div class="header-actions">
                 <button class="btn-secondary" @click="openFileInNewTab(asset.file_path)">Open File</button>
-                <button v-if="!isOtherDesignerAsset" class="btn-secondary" @click="openVersionModal">New Version</button>
-                <button v-if="!isOtherDesignerAsset" class="btn-danger" @click="confirmDelete">Delete</button>
-                <span v-else class="header-view-only-tag" title="Deliverable assigned to another designer">
-                  👁️ View Only
+                <template v-if="!isProjectCompleted">
+                  <button v-if="!isOtherDesignerAsset" class="btn-secondary" @click="openVersionModal">New Version</button>
+                  <button v-if="!isOtherDesignerAsset" class="btn-danger" @click="confirmDelete">Delete</button>
+                  <span v-else class="header-view-only-tag" title="Deliverable assigned to another designer">
+                    👁️ View Only
+                  </span>
+                </template>
+                <span v-else class="header-locked-tag">
+                  🔒 Project Completed · Deliverable Finalized
                 </span>
+              </div>
+            </div>
+
+            <!-- Project Completed / Finalized Lock Banner -->
+            <div v-if="isProjectCompleted" class="project-completed-lock-banner">
+              <div class="lock-banner-icon">🔒</div>
+              <div class="lock-banner-text">
+                <div class="lock-banner-title">Project Completed & Deliverables Signed Off</div>
+                <div class="lock-banner-desc">This project has been signed off and completed. All creative assets and deliverables are permanently finalized and locked against revisions or modifications.</div>
               </div>
             </div>
 
@@ -708,14 +749,16 @@ onMounted(() => {
                     <AssetAnnotator 
                       :asset="asset" 
                       :comments="assetComments" 
-                      :read-only="isOtherDesignerAsset"
+                      :read-only="isOtherDesignerAsset || isProjectCompleted"
                       @comment-added="data => submitComment(data.commentText, data.annotation)" 
                     />
                   </div>
                   <div v-else class="file-preview-doc">
                     <span class="file-icon-large">{{ getFileIcon(asset.file_type) }}</span>
                     <div class="file-info-text">
-                      <a :href="getPublicUrl(asset.file_path)" target="_blank" class="file-link">{{ asset.file_name }}</a>
+                      <div class="file-name-scroll-box" @wheel.passive="handleHorizontalWheel" :title="asset.file_name">
+                        <a :href="getPublicUrl(asset.file_path)" target="_blank" class="file-link">{{ asset.file_name }}</a>
+                      </div>
                       <span class="file-meta">{{ formatFileSize(asset.file_size) }} · {{ asset.file_type }}</span>
                     </div>
                   </div>
@@ -779,7 +822,8 @@ onMounted(() => {
                 <div class="comments-section">
                   <div class="section-header">
                     <h3>Comments</h3>
-                    <button v-if="!isOtherDesignerAsset" class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
+                    <button v-if="!isOtherDesignerAsset && !isProjectCompleted" class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
+                    <span v-else-if="isProjectCompleted" class="view-only-pill">🔒 Archived</span>
                     <span v-else class="view-only-pill" title="You can only view other designers' deliverables in this project">
                       👁️ View Only
                     </span>
@@ -800,7 +844,7 @@ onMounted(() => {
                       <div class="comment-header">
                         <span class="comment-author">{{ c.author }}</span>
                         <span class="comment-date">{{ formatDateTime(c.created_at) }}</span>
-                        <button v-if="authStore.user?.id === c.comment_by" class="comment-delete-btn" @click="deleteComment(c.comment_id)" title="Delete comment">✕</button>
+                        <button v-if="authStore.user?.id === c.comment_by && !isProjectCompleted" class="comment-delete-btn" @click="deleteComment(c.comment_id)" title="Delete comment">✕</button>
                       </div>
                       <div class="comment-text">{{ c.comment }}</div>
                     </div>
@@ -838,9 +882,11 @@ onMounted(() => {
                       </div>
                       <div class="version-details">
                         <div class="version-title-row" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                          <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
-                            {{ ver.file_name }}
-                          </a>
+                          <div class="version-name-scroll-box" @wheel.passive="handleHorizontalWheel" :title="ver.file_name">
+                            <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
+                              {{ ver.file_name }}
+                            </a>
+                          </div>
                           <!-- Clear Version Status Pill -->
                           <span class="version-status-pill" :class="'pill-' + getVersionStatusInfo(ver).class">
                             {{ getVersionStatusInfo(ver).icon }} {{ getVersionStatusInfo(ver).label }}
@@ -964,6 +1010,9 @@ onMounted(() => {
   padding: 32px 40px 64px;
   background-color: #fafbfc;
   min-height: 100vh;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
 }
 
 .loading-state {
@@ -1019,9 +1068,12 @@ onMounted(() => {
 /* Content layout */
 .detail-content {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 24px;
   align-items: start;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 @media (max-width: 900px) {
@@ -1035,6 +1087,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .file-preview-card {
@@ -1042,6 +1096,8 @@ onMounted(() => {
   border: 1px solid #edf0f4;
   border-radius: 12px;
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .file-preview-image img {
@@ -1067,6 +1123,33 @@ onMounted(() => {
   gap: 4px;
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+}
+
+.file-name-scroll-box {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.file-name-scroll-box::-webkit-scrollbar {
+  height: 4px;
+}
+.file-name-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+.file-name-scroll-box::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 4px;
+}
+.file-name-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
 }
 
 .file-link {
@@ -1074,9 +1157,8 @@ onMounted(() => {
   color: #0152cc;
   font-weight: 600;
   text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  display: inline-block;
 }
 .file-link:hover { text-decoration: underline; }
 
@@ -1135,6 +1217,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .comments-section,
@@ -1288,6 +1372,8 @@ onMounted(() => {
   background: #f8fafc;
   border-radius: 8px;
   align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .version-number-badge {
@@ -1306,14 +1392,39 @@ onMounted(() => {
   min-width: 0;
 }
 
+.version-name-scroll-box {
+  flex: 1;
+  min-width: 110px;
+  max-width: 260px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.version-name-scroll-box::-webkit-scrollbar {
+  height: 3px;
+}
+.version-name-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+.version-name-scroll-box::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+}
+.version-name-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
+}
+
 .version-file-name {
   font-size: 13px;
   font-weight: 600;
   color: #0152cc;
   text-decoration: none;
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: inline-block;
   white-space: nowrap;
 }
 .version-file-name:hover { text-decoration: underline; }
@@ -1749,5 +1860,60 @@ onMounted(() => {
   font-size: 12.5px;
   color: #1e3a8a;
   line-height: 1.5;
+}
+
+.project-completed-lock-banner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(59, 130, 246, 0.08) 100%);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  border-radius: 12px;
+  padding: 14px 20px;
+  margin-bottom: 20px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+}
+
+.lock-banner-icon {
+  font-size: 24px;
+  flex-shrink: 0;
+  background: white;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+
+.lock-banner-text {
+  flex: 1;
+}
+
+.lock-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #065f46;
+  margin-bottom: 2px;
+}
+
+.lock-banner-desc {
+  font-size: 13px;
+  color: #334155;
+  line-height: 1.4;
+}
+
+.header-locked-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 6px 14px;
+  border-radius: 9999px;
 }
 </style>

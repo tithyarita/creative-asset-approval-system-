@@ -72,30 +72,28 @@ function getDeadlineBadge(days) {
 
 function getStatusClass(status) {
   const map = {
-    'Planning': 'planning',
     'Pending': 'planning',
+    'Planning': 'planning',
     'In Progress': 'progress',
     'Review Required': 'review',
     'Urgent Attention': 'urgent',
     'Approved': 'approved',
     'Completed': 'completed',
-    'On Hold': 'planning',
   }
   return map[status] || 'planning'
 }
 
 function getStatusColor(status) {
   const map = {
-    'Planning': '#64748b',
     'Pending': '#f59e0b',
+    'Planning': '#f59e0b',
     'In Progress': '#3b82f6',
     'Review Required': '#d97706',
     'Urgent Attention': '#dc2626',
     'Approved': '#8b5cf6',
     'Completed': '#10b981',
-    'On Hold': '#94a3b8',
   }
-  return map[status] || '#64748b'
+  return map[status] || '#f59e0b'
 }
 
 function getFileIconForType(fileType) {
@@ -504,7 +502,7 @@ onBeforeUnmount(() => {
               <!-- Status Filter -->
               <div class="status-filter-pills">
                 <button 
-                  v-for="st in ['All', 'In Progress', 'Approved', 'Planning', 'Completed']" 
+                  v-for="st in ['All', 'In Progress', 'Approved', 'Pending', 'Completed']" 
                   :key="st"
                   class="st-pill-btn"
                   :class="{ active: statusFilter === st }"

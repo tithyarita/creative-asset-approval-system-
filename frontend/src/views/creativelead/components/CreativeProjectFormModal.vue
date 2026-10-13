@@ -31,7 +31,7 @@ const form = ref({
   description: '',
   manager_lead_name: '',
   designer_name: '',
-  status: 'Planning',
+  status: 'Pending',
   start_date: '',
 })
 
@@ -40,7 +40,7 @@ watch(
   () => form.value.start_date,
   (newDate) => {
     if (!newDate) return
-    if (['Completed', 'Approved', 'On Hold', 'Rejected'].includes(form.value.status)) {
+    if (['Completed', 'Approved', 'Rejected'].includes(form.value.status)) {
       return
     }
     form.value.status = resolveProjectStatus(form.value.status, newDate)
@@ -56,7 +56,7 @@ watch(
   (newVal) => {
     errorMessage.value = ''
     if (newVal) {
-      const rawStatus = newVal.status || 'Planning'
+      const rawStatus = newVal.status || 'Pending'
       const rawStartDate = newVal.startDate || newVal.start_date || ''
       const resolvedStatus = resolveProjectStatus(rawStatus, rawStartDate)
       form.value = {
@@ -83,7 +83,7 @@ watch(
         description: '',
         manager_lead_name: currentUserName,
         designer_name: '',
-        status: resolveProjectStatus('Planning', defaultStartDate),
+        status: resolveProjectStatus('Pending', defaultStartDate),
         start_date: defaultStartDate,
       }
       existingFiles.value = []

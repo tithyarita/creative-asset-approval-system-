@@ -86,9 +86,7 @@ const adminRoutes = [
   },
   {
     path: '/admin/approval',
-    name: 'admin-approval',
-    component: () => import('../views/admin/CreativeView.vue'),
-    meta: { requiresAuth: true, role: 'Admin Group' },
+    redirect: { name: 'admin-assets' },
   },
   {
     path: '/admin/audit-logs',

@@ -13,7 +13,7 @@ export interface ProjectRow {
   project_name: string
   client_name: string
   description?: string
-  status: 'Pending' | 'In Progress' | 'Completed' | 'Planning'
+  status: 'Pending' | 'In Progress' | 'Completed' | 'Approved' | 'Rejected'
   start_date?: string
   completed_date?: string
   creative_lead_id?: string
@@ -35,6 +35,7 @@ export interface MappedProject {
   badge: string
   notes: string
   clientApproved: boolean
+  clientRejected?: boolean
 }
 
 export interface AssetRow {

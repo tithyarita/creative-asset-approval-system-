@@ -348,22 +348,23 @@ export const useAdminStore = defineStore('admin', () => {
         }
 
         const mapStatus = {
+          'Pending': 'planning',
           'Planning': 'planning',
           'In Progress': 'progress',
           'Review Required': 'review',
           'Urgent Attention': 'urgent',
           'Completed': 'completed',
-          'On Hold': 'planning',
         }
         const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
         const statusClass = mapStatus[resolvedStatus] || 'planning'
 
         const mapColor = {
+          'Pending': '#f59e0b',
           'Planning': '#475569',
           'In Progress': '#0152cc',
           'Completed': '#10b981',
         }
-        const barColor = mapColor[resolvedStatus] || '#475569'
+        const barColor = mapColor[resolvedStatus] || '#f59e0b'
 
         return {
           id: p.project_id || p.id,
@@ -380,7 +381,7 @@ export const useAdminStore = defineStore('admin', () => {
           dueDate: 'No Due Date',
           startDate: p.start_date || null,
           assets: '—',
-          progress: resolvedStatus === 'Completed' ? 100 : resolvedStatus === 'Planning' ? 15 : 50,
+          progress: resolvedStatus === 'Completed' ? 100 : (resolvedStatus === 'Pending' || resolvedStatus === 'Planning') ? 15 : 50,
         }
       })
     } catch (err) {

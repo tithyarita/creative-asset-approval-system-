@@ -530,7 +530,7 @@ const filteredAssignedTasks = computed(() => {
   if (filter === 'In Progress' || filter === 'Progressing') {
     list = list.filter(t => t.status === 'In Progress' || t.status === 'Progressing')
   } else if (filter === 'Pending') {
-    list = list.filter(t => t.status === 'Pending' || t.status === 'Planning')
+    list = list.filter(t => t.status === 'Pending')
   } else if (filter === 'Submitted') {
     list = list.filter(t => t.status === 'Submitted')
   } else if (filter === 'Revise' || filter === 'Feedback') {
@@ -561,7 +561,7 @@ const taskFilterCounts = computed(() => {
   const all = tasks.value.map(t => ({ ...t, timeline: getTaskTimelineInfo(t) }))
   return {
     all: all.length,
-    pending: all.filter(t => t.status === 'Pending' || t.status === 'Planning').length,
+    pending: all.filter(t => t.status === 'Pending').length,
     inProgress: all.filter(t => t.status === 'In Progress' || t.status === 'Progressing').length,
     submitted: all.filter(t => t.status === 'Submitted').length,
     revise: all.filter(t => ['Revise', 'Revision', 'Revision Requested', 'Feedback', 'Needs Revision'].includes(t.status)).length,
@@ -579,7 +579,7 @@ const timelineScheduleGroups = computed(() => {
   const overdue = list.filter(t => t.status !== 'Approved' && t.status !== 'Completed' && t.timeline.isOverdue)
   const dueSoon = list.filter(t => t.status !== 'Approved' && t.status !== 'Completed' && !t.timeline.isOverdue && t.timeline.daysLeft !== null && t.timeline.daysLeft <= 3)
   const inProgressAndSubmitted = list.filter(t => (t.status === 'In Progress' || t.status === 'Submitted') && (t.timeline.daysLeft === null || t.timeline.daysLeft > 3))
-  const upcoming = list.filter(t => (t.status === 'Pending' || t.status === 'Planning') && (t.timeline.daysLeft === null || t.timeline.daysLeft > 3))
+  const upcoming = list.filter(t => t.status === 'Pending' && (t.timeline.daysLeft === null || t.timeline.daysLeft > 3))
   const approved = list.filter(t => t.status === 'Approved' || t.status === 'Completed')
 
   return [

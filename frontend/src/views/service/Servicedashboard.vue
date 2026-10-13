@@ -30,6 +30,12 @@ const signOffNote = ref('')
 const signOffSubmitting = ref(false)
 const toastMessage = ref('')
 
+// Reject Modal State
+const showRejectModal = ref(false)
+const targetRejectProject = ref(null)
+const rejectNote = ref('')
+const rejectSubmitting = ref(false)
+
 // Data collections
 const serviceProjects = ref([])
 const clientApprovalLogs = ref([])
@@ -124,9 +130,11 @@ const filteredProjects = computed(() => {
     // Status filter
     let matchesStatus = true
     if (selectedStatusFilter.value === 'pending-signoff') {
-      matchesStatus = !project.isCompleted
+      matchesStatus = !project.isCompleted && !project.isRejected
     } else if (selectedStatusFilter.value === 'completed') {
       matchesStatus = project.isCompleted
+    } else if (selectedStatusFilter.value === 'rejected') {
+      matchesStatus = project.isRejected
     }
 
     // Client filter
@@ -223,6 +231,83 @@ async function confirmSignOff() {
   }
 }
 
+// Reject Modal Actions
+function openRejectModal(project) {
+  targetRejectProject.value = project
+  rejectNote.value = ''
+  showRejectModal.value = true
+}
+
+function closeRejectModal() {
+  showRejectModal.value = false
+  targetRejectProject.value = null
+  rejectNote.value = ''
+}
+
+async function confirmReject() {
+  if (!targetRejectProject.value) return
+  if (!rejectNote.value.trim()) {
+    alert('Please enter a rejection reason or feedback.')
+    return
+  }
+  rejectSubmitting.value = true
+  const project = targetRejectProject.value
+  const projectId = project.id
+
+  try {
+    const now = new Date().toISOString()
+    const userId = authStore.user?.id
+    const loggedBy = currentUserName.value || 'Account Service'
+
+    // 1. Update project status to Rejected
+    const { error: projErr } = await supabase
+      .from('projects')
+      .update({ status: 'Rejected', updated_at: now })
+      .eq('project_id', projectId)
+    if (projErr) throw projErr
+
+    // 2. Add Client Rejection Comment / Feedback
+    if (userId) {
+      await commentStore.insertComment({
+        asset_id: null,
+        project_id: projectId,
+        comment_by: userId,
+        comment: `[Client Rejection - Logged by ${loggedBy}] ${rejectNote.value.trim()}`,
+      })
+    }
+
+    // 3. Add Audit Log
+    await supabase.from('audit_logs').insert({
+      user_id: userId,
+      user_name: loggedBy,
+      user_role: 'Account Service',
+      action: 'REJECT',
+      table_name: 'projects',
+      record_id: projectId,
+      resource_name: project.name,
+      description: `Client rejected project "${project.name}". Feedback: ${rejectNote.value.trim()}`,
+    }).catch(e => console.warn('Audit log insert warning:', e))
+
+    // 4. Dispatch Telegram Notification
+    dispatchTelegramNotification({
+      type: 'project_rejected',
+      project_id: projectId,
+      title: 'Project Rejected by Client',
+      message: `Project "${project.name}" for client "${project.client}" has been rejected by client. Reason: ${rejectNote.value.trim()}`,
+    }).catch(e => console.warn('Telegram notification error:', e))
+
+    closeRejectModal()
+    showToast(`✓ "${project.name}" marked as Rejected!`)
+    await loadServiceDashboard()
+
+  } catch (err) {
+    console.error('Error executing project rejection:', err)
+    alert('Failed to log client rejection: ' + (err.message || err))
+  } finally {
+    rejectSubmitting.value = false
+  }
+}
+
 function showToast(msg) {
   toastMessage.value = msg
   setTimeout(() => {
@@ -259,7 +344,7 @@ async function loadServiceDashboard() {
         completed_date,
         assets!assets_project_id_fkey(asset_id, status)
       `)
-      .in('status', ['Approved', 'Completed'])
+      .in('status', ['Approved', 'Completed', 'Rejected'])
       .order('completed_date', { ascending: false, nullsFirst: false })
 
     if (projsErr) throw projsErr
@@ -275,8 +360,9 @@ async function loadServiceDashboard() {
       const totalAssets = p.assets ? p.assets.length : 0
       totalDeliverables += totalAssets
       const isCompleted = p.status === 'Completed'
+      const isRejected = p.status === 'Rejected'
       if (isCompleted) completedCount++
-      else pendingSignOffCount++
+      else if (!isRejected) pendingSignOffCount++
 
       const dateVal = p.completed_date || p.created_at
 
@@ -286,6 +372,7 @@ async function loadServiceDashboard() {
         client: p.client_name || 'Client',
         status: p.status,
         isCompleted,
+        isRejected,
         description: p.description || '',
         leadName: p.manager_lead_name || 'Creative Lead',
         designerName: p.designer_name || 'Design Team',
@@ -429,14 +516,6 @@ onBeforeUnmount(() => {
               <span>Filing Cabinets</span>
             </button>
 
-            <button class="btn-desk-secondary" @click="goToInbox">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
-                <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
-              </svg>
-              <span>Feedback Inbox</span>
-            </button>
-
             <button class="btn-desk-icon" title="Personal Notes" @click="goToNotes">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="3" width="18" height="18" rx="2"></rect>
@@ -514,6 +593,13 @@ onBeforeUnmount(() => {
                     @click="selectedStatusFilter = 'completed'"
                   >
                     Signed-Off ({{ stats[0].value }})
+                  </button>
+                  <button 
+                    class="filter-pill-btn" 
+                    :class="{ active: selectedStatusFilter === 'rejected' }"
+                    @click="selectedStatusFilter = 'rejected'"
+                  >
+                    Rejected ({{ serviceProjects.filter(p => p.isRejected).length }})
                   </button>
                 </div>
               </div>
@@ -615,33 +701,59 @@ onBeforeUnmount(() => {
                         </div>
                       </td>
 
-                      <!-- Replaced Open with Sign Off / Completed button -->
+                      <!-- Sign-Off & Reject Action Buttons -->
                       <td class="text-right" @click.stop>
-                        <!-- 1. If NOT completed: Sign Off Action Button -->
-                        <button 
-                          v-if="!project.isCompleted"
-                          class="btn-action-signoff"
-                          title="Log Official Client Sign-Off"
-                          @click="openSignOffModal(project)"
-                        >
-                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="20 6 9 17 4 12"></polyline>
-                          </svg>
-                          <span>Sign Off</span>
-                        </button>
+                        <div class="action-buttons-cell">
+                          <template v-if="!project.isCompleted && !project.isRejected">
+                            <button 
+                              class="btn-action-signoff"
+                              title="Log Official Client Sign-Off"
+                              @click="openSignOffModal(project)"
+                            >
+                              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="20 6 9 17 4 12"></polyline>
+                              </svg>
+                              <span>Sign Off</span>
+                            </button>
 
-                        <!-- 2. If ALREADY signed off: Completed Button -->
-                        <button 
-                          v-else
-                          class="btn-action-completed"
-                          title="Project Already Signed-Off & Completed"
-                          @click="goToCabinets(project.id)"
-                        >
-                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="20 6 9 17 4 12"></polyline>
-                          </svg>
-                          <span>Completed</span>
-                        </button>
+                            <button 
+                              class="btn-action-reject"
+                              title="Reject Project with Client Feedback"
+                              @click="openRejectModal(project)"
+                            >
+                              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                <line x1="18" y1="6" x2="6" y2="18"></line>
+                                <line x1="6" y1="6" x2="18" y2="18"></line>
+                              </svg>
+                              <span>Reject</span>
+                            </button>
+                          </template>
+
+                          <button 
+                            v-else-if="project.isCompleted"
+                            class="btn-action-completed"
+                            title="Project Already Signed-Off & Completed"
+                            @click="goToCabinets(project.id)"
+                          >
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                              <polyline points="20 6 9 17 4 12"></polyline>
+                            </svg>
+                            <span>Completed</span>
+                          </button>
+
+                          <button 
+                            v-else
+                            class="btn-action-rejected-pill"
+                            title="Project Rejected"
+                            @click="goToCabinets(project.id)"
+                          >
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                              <line x1="18" y1="6" x2="6" y2="18"></line>
+                              <line x1="6" y1="6" x2="18" y2="18"></line>
+                            </svg>
+                            <span>Rejected</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   </tbody>
@@ -808,6 +920,65 @@ onBeforeUnmount(() => {
             <button class="btn-modal-confirm" :disabled="signOffSubmitting" @click="confirmSignOff">
               <span v-if="signOffSubmitting">Logging Sign-Off...</span>
               <span v-else>Confirm Client Sign-Off</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= REJECT CONFIRMATION MODAL ================= -->
+      <div v-if="showRejectModal && targetRejectProject" class="modal-overlay" @click.self="closeRejectModal">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div class="modal-title-wrap">
+              <div class="modal-reject-ico">✕</div>
+              <div>
+                <h3 class="modal-heading">Reject Project</h3>
+                <p class="modal-sub">Record client rejection reasons and feedback directives</p>
+              </div>
+            </div>
+            <button class="modal-close-btn" @click="closeRejectModal">✕</button>
+          </div>
+
+          <div class="modal-body">
+            <div class="modal-project-box">
+              <div class="modal-proj-line">
+                <span class="lbl">Project:</span>
+                <strong>{{ targetRejectProject.name }}</strong>
+              </div>
+              <div class="modal-proj-line">
+                <span class="lbl">Client:</span>
+                <span>{{ targetRejectProject.client }}</span>
+              </div>
+              <div class="modal-proj-line">
+                <span class="lbl">Deliverables:</span>
+                <span>{{ targetRejectProject.totalAssets }} verified assets</span>
+              </div>
+            </div>
+
+            <!-- Rejection Reason Input -->
+            <div class="modal-form-group">
+              <label class="form-lbl">Client Rejection Feedback / Reason: <span style="color: #ef4444;">*</span></label>
+              <textarea 
+                v-model="rejectNote" 
+                rows="4" 
+                class="signoff-textarea reject-textarea"
+                placeholder="Explain clearly why the client rejected this project or deliverables..."
+              ></textarea>
+              <span class="form-hint">This feedback will be recorded in the audit trail and project memos.</span>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button class="btn-modal-cancel" :disabled="rejectSubmitting" @click="closeRejectModal">
+              Cancel
+            </button>
+            <button 
+              class="btn-modal-confirm-reject" 
+              :disabled="rejectSubmitting || !rejectNote.trim()" 
+              @click="confirmReject"
+            >
+              <span v-if="rejectSubmitting">Rejecting Project...</span>
+              <span v-else>Confirm Project Rejection</span>
             </button>
           </div>
         </div>
@@ -1602,6 +1773,54 @@ onBeforeUnmount(() => {
   transform: translateY(-1px);
 }
 
+.action-buttons-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.btn-action-reject {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fee2e2;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.btn-action-reject:hover {
+  background: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
+  transform: translateY(-1px);
+}
+
+.btn-action-rejected-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff1f2;
+  color: #e11d48;
+  border: 1px solid #ffe4e6;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
 .btn-action-completed {
   display: inline-flex;
   align-items: center;
@@ -2078,6 +2297,49 @@ onBeforeUnmount(() => {
 
 .btn-modal-confirm:hover {
   background: #02633a;
+}
+
+.btn-modal-confirm-reject {
+  background: #dc2626;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #ffffff;
+  cursor: pointer;
+  font-family: inherit;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.2);
+  transition: all 0.15s ease;
+}
+
+.btn-modal-confirm-reject:hover:not(:disabled) {
+  background: #b91c1c;
+  transform: translateY(-1px);
+}
+
+.btn-modal-confirm-reject:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.modal-reject-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #fee2e2;
+  color: #dc2626;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.reject-textarea:focus {
+  border-color: #f87171;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.15);
 }
 
 /* ================= RESPONSIVE BREAKPOINTS ================= */

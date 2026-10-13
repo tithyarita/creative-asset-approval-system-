@@ -289,7 +289,7 @@ async function fetchAssets() {
         approved_by,
         users!assets_uploaded_by_fkey ( name, email ),
         approved_by_user:users!assets_approved_by_fkey ( name ),
-        projects!inner ( project_name, client_name )
+        projects!inner ( project_name, client_name, status )
       `)
       .in('project_id', projectIds)
       .order('created_at', { ascending: false })
@@ -315,6 +315,7 @@ async function fetchAssets() {
       author: a.users?.name || a.users?.email || 'Unknown Designer',
       project_name: a.projects?.project_name || 'General Project',
       client_name: a.projects?.client_name || '',
+      project_status: a.projects?.status || null,
       approved_by: a.approved_by,
       approved_by_name: a.approved_by_user?.name || null,
       date: formatDate(a.created_at),
@@ -391,25 +392,28 @@ async function fetchComments(assetId) {
 
 function openCommentModal(asset, e) {
   if (e) e.stopPropagation()
+  if (asset?.project_status === 'Completed') return
   commentingAsset.value = asset
   newComment.value = ''
   showCommentModal.value = true
 }
 
 async function submitComment() {
-  if (!newComment.value.trim() || !commentingAsset.value) return
+  const targetAsset = commentingAsset.value || viewingAsset.value
+  if (!newComment.value.trim() || !targetAsset) return
+  if (targetAsset.project_status === 'Completed') return
   commentLoading.value = true
   try {
     const userId = authStore.user?.id
     if (!userId) throw new Error('User not authenticated')
 
-    const currentAssetId = commentingAsset.value.asset_id
+    const currentAssetId = targetAsset.asset_id
 
     const { data, error } = await supabase
       .from('comments')
       .insert({
         asset_id: currentAssetId,
-        project_id: commentingAsset.value.project_id,
+        project_id: targetAsset.project_id,
         comment_by: userId,
         comment: newComment.value.trim(),
       })
@@ -420,7 +424,7 @@ async function submitComment() {
     // Dispatch notification to Account Service, Designer, and Lead
     notifyTelegramCommentAdded({
       assetId: currentAssetId,
-      projectId: commentingAsset.value.project_id,
+      projectId: targetAsset.project_id,
       commentBy: userId,
       commenterName: data?.users?.name || authStore.userName,
       commentText: newComment.value.trim(),
@@ -442,6 +446,8 @@ async function submitComment() {
 }
 
 async function deleteComment(commentId) {
+  const targetAsset = commentingAsset.value || viewingAsset.value
+  if (targetAsset?.project_status === 'Completed') return
   try {
     const { error } = await supabase
       .from('comments')
@@ -469,7 +475,7 @@ function formatAssetStatusLabel(status) {
 function getDerivedProjectStatusFromAssets(assetsList, existingProjectStatus = null, startDate = null) {
   if (existingProjectStatus === 'Completed') return 'Completed'
   if (!assetsList || assetsList.length === 0) {
-    return resolveProjectStatus(existingProjectStatus || 'Planning', startDate)
+    return resolveProjectStatus(existingProjectStatus || 'Pending', startDate)
   }
   const statuses = assetsList.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
@@ -519,6 +525,10 @@ async function syncProjectStatus(projectId) {
 // Status Updates
 async function updateStatus(asset, newStatus, e) {
   if (e) e.stopPropagation()
+  if (asset?.project_status === 'Completed') {
+    alert('This deliverable belongs to a completed project and cannot be modified.')
+    return
+  }
   try {
     const userId = authStore.user?.id
     const updateData = { status: newStatus }
@@ -1018,6 +1028,7 @@ onBeforeUnmount(() => {
                   <div class="tbl-actions-wrap">
 
                     <button
+                      v-if="asset.project_status !== 'Completed'"
                       class="tbl-icon-btn"
                       title="Comment"
                       @click="openCommentModal(asset, $event)"
@@ -1133,27 +1144,32 @@ onBeforeUnmount(() => {
 
                   <!-- Quick Review Actions Bar inside Modal -->
                   <div class="detail-action-bar">
-                    <button
-                      class="btn-detail-act btn-detail-approve"
-                      :class="{ active: viewingAsset.status === 'Approved' }"
-                      @click="updateStatus(viewingAsset, 'Approved')"
-                    >
-                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5">
-                        <polyline points="20 6 9 17 4 12"/>
-                      </svg>
-                      <span>{{ viewingAsset.status === 'Approved' ? 'Approved' : 'Approve Asset' }}</span>
-                    </button>
-                    <button
-                      class="btn-detail-act btn-detail-revise"
-                      :class="{ active: viewingAsset.status === 'Revision' }"
-                      @click="updateStatus(viewingAsset, 'Revision')"
-                    >
-                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M1 4v6h6M23 20v-6h-6"/>
-                        <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
-                      </svg>
-                      <span>Request Revision</span>
-                    </button>
+                    <template v-if="viewingAsset.project_status !== 'Completed'">
+                      <button
+                        class="btn-detail-act btn-detail-approve"
+                        :class="{ active: viewingAsset.status === 'Approved' }"
+                        @click="updateStatus(viewingAsset, 'Approved')"
+                      >
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5">
+                          <polyline points="20 6 9 17 4 12"/>
+                        </svg>
+                        <span>{{ viewingAsset.status === 'Approved' ? 'Approved' : 'Approve Asset' }}</span>
+                      </button>
+                      <button
+                        class="btn-detail-act btn-detail-revise"
+                        :class="{ active: viewingAsset.status === 'Revision' }"
+                        @click="updateStatus(viewingAsset, 'Revision')"
+                      >
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                          <path d="M1 4v6h6M23 20v-6h-6"/>
+                          <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
+                        </svg>
+                        <span>Request Revision</span>
+                      </button>
+                    </template>
+                    <div v-else class="locked-asset-notice">
+                      🔒 Deliverable Signed Off (Project Completed)
+                    </div>
                     <button class="btn-detail-act btn-detail-open" @click="openFileInNewTab(viewingAsset.file_path)">
                       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
@@ -1217,7 +1233,7 @@ onBeforeUnmount(() => {
                     </div>
 
                     <!-- Quick inline comment composer -->
-                    <div class="inline-comment-composer">
+                    <div v-if="viewingAsset.project_status !== 'Completed'" class="inline-comment-composer">
                       <input
                         v-model="newComment"
                         type="text"
@@ -1232,6 +1248,9 @@ onBeforeUnmount(() => {
                       >
                         Send
                       </button>
+                    </div>
+                    <div v-else class="locked-asset-inline-notice">
+                      🔒 Comments and modifications are disabled because this project is completed.
                     </div>
                   </div>
 
@@ -2840,5 +2859,29 @@ onBeforeUnmount(() => {
   .search-field-wrapper {
     max-width: 100%;
   }
+}
+
+.locked-asset-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.locked-asset-inline-notice {
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 6px;
+  padding: 8px 12px;
+  text-align: center;
 }
 </style>

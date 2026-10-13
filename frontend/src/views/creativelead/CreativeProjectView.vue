@@ -35,7 +35,7 @@ const statusTabs = computed(() => {
     { label: 'All Projects', value: 'All', count: all.length },
     { label: 'In Progress', value: 'In Progress', count: all.filter((p) => p.status === 'In Progress').length },
     { label: 'Ready for Client', value: 'Approved', count: all.filter((p) => p.status === 'Approved').length },
-    { label: 'Planning', value: 'Planning', count: all.filter((p) => p.status === 'Planning' || p.status === 'Pending').length },
+    { label: 'Pending', value: 'Pending', count: all.filter((p) => p.status === 'Pending').length },
     { label: 'Completed', value: 'Completed', count: all.filter((p) => p.status === 'Completed').length },
   ]
 })
@@ -46,11 +46,7 @@ const filteredProjects = computed(() => {
 
   // 1. Status Tab filter
   if (selectedStatusFilter.value !== 'All') {
-    if (selectedStatusFilter.value === 'Planning') {
-      list = list.filter((p) => p.status === 'Planning' || p.status === 'Pending')
-    } else {
-      list = list.filter((p) => p.status === selectedStatusFilter.value)
-    }
+    list = list.filter((p) => p.status === selectedStatusFilter.value)
   }
 
   // 2. Search Query
@@ -99,19 +95,14 @@ const filteredProjects = computed(() => {
 // Kanban Groups
 const kanbanColumns = computed(() => {
   const groups = [
-    { key: 'Planning', label: 'Planning & Specs', color: '#64748b', bg: '#f8fafc' },
+    { key: 'Pending', label: 'Pending & Specs', color: '#64748b', bg: '#f8fafc' },
     { key: 'In Progress', label: 'In Production', color: '#0152cc', bg: '#eff6ff' },
     { key: 'Approved', label: 'Lead Approved (Client Review)', color: '#d97706', bg: '#fffbeb' },
     { key: 'Completed', label: 'Completed & Delivered', color: '#10b981', bg: '#f0fdf4' },
   ]
 
   return groups.map((col) => {
-    let items = (creativeStore.projects || []).filter((p) => {
-      if (col.key === 'Planning') {
-        return p.status === 'Planning' || p.status === 'Pending'
-      }
-      return p.status === col.key
-    })
+    let items = (creativeStore.projects || []).filter((p) => p.status === col.key)
 
     if (searchQuery.value.trim()) {
       const q = searchQuery.value.toLowerCase().trim()
@@ -160,25 +151,25 @@ function getInitials(name) {
 
 function getStatusBadgeClass(status) {
   const map = {
-    'Planning': 'badge-planning',
+    'Pending': 'badge-pending',
+    'Planning': 'badge-pending',
     'In Progress': 'badge-progress',
     'Review Required': 'badge-review',
     'Urgent Attention': 'badge-urgent',
     'Completed': 'badge-completed',
-    'On Hold': 'badge-onhold',
   }
-  return map[status] || 'badge-planning'
+  return map[status] || 'badge-pending'
 }
 
 function getStatusDotColor(status) {
   const map = {
-    'Planning': '#94a3b8',
+    'Pending': '#f59e0b',
+    'Planning': '#f59e0b',
     'In Progress': '#3b82f6',
     'Review Required': '#f59e0b',
     'Urgent Attention': '#ef4444',
     'Approved': '#8b5cf6',
     'Completed': '#10b981',
-    'On Hold': '#94a3b8',
   }
   return map[status] || '#94a3b8'
 }
@@ -1202,12 +1193,12 @@ onBeforeUnmount(() => {
   border-radius: 50%;
 }
 
-.badge-planning { background: #f1f5f9; color: #475569; }
+.badge-pending,
+.badge-planning { background: #fffbeb; color: #b45309; }
 .badge-progress { background: #eff6ff; color: #0152cc; }
 .badge-review { background: #fffbeb; color: #d97706; }
 .badge-urgent { background: #fef2f2; color: #dc2626; }
 .badge-completed { background: #ecfdf5; color: #059669; }
-.badge-onhold { background: #f8fafc; color: #64748b; }
 
 .badge-client-signoff {
   font-size: 11px;

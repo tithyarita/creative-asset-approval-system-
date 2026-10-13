@@ -58,7 +58,7 @@ const currentRole = computed(() => {
   min-width: 0;
   width: 100%;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: auto;
   display: flex;
   flex-direction: column;
 }

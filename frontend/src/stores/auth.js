@@ -15,11 +15,9 @@ export const useAuthStore = defineStore('auth', () => {
     const { data: { session: currentSession } } = await supabase.auth.getSession()
     session.value = currentSession
     user.value = currentSession?.user ?? null
-    
     if (user.value) {
       await fetchUserRole()
     }
-    
     loading.value = false
 
     supabase.auth.onAuthStateChange((_event, newSession) => {
@@ -51,8 +49,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function login(email, password) {
+    const cleanEmail = (email || '').trim().toLowerCase()
     const { data, error } = await supabase.auth.signInWithPassword({
-      email,
+      email: cleanEmail,
       password
     })
 
@@ -96,8 +95,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function register(email, password, profile = {}) {
+    const cleanEmail = (email || '').trim().toLowerCase()
     const { data, error } = await supabase.auth.signUp({
-      email,
+      email: cleanEmail,
       password,
       options: {
         data: {
@@ -157,8 +157,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function resetPasswordForEmail(email) {
+    const cleanEmail = (email || '').trim().toLowerCase()
     const redirectTo = `${window.location.origin}/reset-password`
-    const { data, error } = await supabase.auth.resetPasswordForEmail(email, {
+    const { data, error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
       redirectTo,
     })
     if (error) throw error

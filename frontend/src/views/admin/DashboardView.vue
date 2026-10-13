@@ -166,7 +166,7 @@ async function fetchCreativeLeads() {
         return idMatch || nameMatch
       }).map(p => {
         const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
-        const progress = resolvedStatus === 'Completed' || resolvedStatus === 'Approved' ? 100 : resolvedStatus === 'Planning' ? 15 : 60
+        const progress = resolvedStatus === 'Completed' || resolvedStatus === 'Approved' ? 100 : (resolvedStatus === 'Pending' || resolvedStatus === 'Planning') ? 15 : 60
         return {
           id: p.project_id,
           name: p.project_name || 'Untitled Project',
@@ -243,7 +243,7 @@ async function fetchCreativeLeads() {
           client: p.client_name || 'Internal Client',
           status: resolvedStatus,
           startDate: p.start_date ? formatDate(p.start_date) : null,
-          progress: resolvedStatus === 'Completed' || resolvedStatus === 'Approved' ? 100 : resolvedStatus === 'Planning' ? 15 : 60,
+          progress: resolvedStatus === 'Completed' || resolvedStatus === 'Approved' ? 100 : (resolvedStatus === 'Pending' || resolvedStatus === 'Planning') ? 15 : 60,
           raw: p
         }
       })

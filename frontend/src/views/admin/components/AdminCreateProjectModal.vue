@@ -27,7 +27,7 @@ const newProject = ref({
   description: '',
   manager_lead_name: '',
   designer_name: '',
-  status: 'Planning',
+  status: 'Pending',
   start_date: '',
 })
 
@@ -35,10 +35,10 @@ watch(
   () => newProject.value.start_date,
   (newDate) => {
     if (!newDate) {
-      newProject.value.status = 'Planning'
+      newProject.value.status = 'Pending'
       return
     }
-    newProject.value.status = resolveProjectStatus('Planning', newDate)
+    newProject.value.status = resolveProjectStatus('Pending', newDate)
   }
 )
 
@@ -115,7 +115,7 @@ async function createProject() {
       }
     }
 
-    const resolvedStatus = resolveProjectStatus('Planning', newProject.value.start_date)
+    const resolvedStatus = resolveProjectStatus('Pending', newProject.value.start_date)
     const payload = {
       project_name: newProject.value.project_name,
       client_name: newProject.value.client_name || 'Internal Client',

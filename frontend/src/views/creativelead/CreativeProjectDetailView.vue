@@ -68,7 +68,7 @@ function formatAssetStatusLabel(status) {
 
 const derivedProjectStatus = computed(() => {
   if (!creativeStore.activeProjectAssets || creativeStore.activeProjectAssets.length === 0) {
-    return { label: project.value?.status || 'Planning', class: getStatusClass(project.value?.status || 'Planning') }
+    return { label: project.value?.status || 'Pending', class: getStatusClass(project.value?.status || 'Pending') }
   }
   const statuses = creativeStore.activeProjectAssets.map(a => a.status)
   const allApproved = statuses.every(s => s === 'Approved')
@@ -81,7 +81,7 @@ const derivedProjectStatus = computed(() => {
   if (allApproved) return { label: 'Approved', class: 'approved' }
   if (anyRevision) return { label: 'In Progress', class: 'progress' }
   if (anyPending) return { label: 'In Progress', class: 'progress' }
-  return { label: project.value?.status || 'Planning', class: getStatusClass(project.value?.status || 'Planning') }
+  return { label: project.value?.status || 'Pending', class: getStatusClass(project.value?.status || 'Pending') }
 })
 
 // Filtered tasks
@@ -96,7 +96,7 @@ const filteredTasks = computed(() => {
         return t.status === 'Submitted'
       }
       if (taskStatusFilter.value === 'Pending') {
-        return t.status === 'Pending' || t.status === 'On Hold'
+        return t.status === 'Pending'
       }
       return t.status === taskStatusFilter.value
     })
@@ -126,7 +126,7 @@ function getTasksForKanbanCol(col) {
     return filteredTasks.value.filter(t => t.status === 'Submitted')
   }
   if (col === 'Pending') {
-    return filteredTasks.value.filter(t => t.status === 'Pending' || t.status === 'On Hold')
+    return filteredTasks.value.filter(t => t.status === 'Pending')
   }
   return filteredTasks.value.filter(t => t.status === col)
 }
@@ -137,7 +137,7 @@ const taskStats = computed(() => {
   const total = all.length
   const completed = all.filter(t => t.status === 'Approval' || t.status === 'Approved' || t.status === 'Completed').length
   const inProgress = all.filter(t => t.status === 'In Progress').length
-  const pending = all.filter(t => t.status === 'Pending' || t.status === 'On Hold').length
+  const pending = all.filter(t => t.status === 'Pending').length
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0
   return { total, completed, inProgress, pending, percent }
 })
@@ -155,30 +155,28 @@ const assetStats = computed(() => {
 // Helper methods
 function getStatusClass(status) {
   const map = {
-    'Planning': 'planning',
     'Pending': 'planning',
+    'Planning': 'planning',
     'In Progress': 'progress',
     'Review Required': 'review',
     'Urgent Attention': 'urgent',
     'Approved': 'completed',
     'Completed': 'completed',
-    'On Hold': 'planning',
   }
   return map[status] || 'planning'
 }
 
 function getStatusColor(status) {
   const map = {
-    'Planning': '#6b7280',
     'Pending': '#f59e0b',
+    'Planning': '#f59e0b',
     'In Progress': '#3b82f6',
     'Review Required': '#d97706',
     'Urgent Attention': '#dc2626',
     'Approved': '#8b5cf6',
     'Completed': '#10b981',
-    'On Hold': '#9ca3af',
   }
-  return map[status] || '#6b7280'
+  return map[status] || '#f59e0b'
 }
 
 function getTaskStatusClass(status) {
@@ -187,9 +185,7 @@ function getTaskStatusClass(status) {
     'In Progress': 'progress',
     'Submitted': 'submitted',
     'Approved': 'completed',
-    'Approved': 'completed',
     'Completed': 'completed',
-    'On Hold': 'planning',
   }
   return map[status] || 'planning'
 }
@@ -314,7 +310,7 @@ async function fetchProjectData() {
       description: pData.description || '',
       manager: pData.manager_lead_name || 'Unassigned',
       designer: pData.designer_name || '',
-      status: pData.status || 'Planning',
+      status: pData.status || 'Pending',
       startDate: pData.start_date,
       progress: pData.status === 'Completed' ? 100 : (pData.status === 'Approved' ? 80 : (pData.status === 'In Progress' ? 50 : 20)),
       statusClass: getStatusClass(pData.status),
@@ -425,12 +421,14 @@ function toggleAssetComments(asset) {
 }
 
 function openAssetCommentModal(asset) {
+  if (project.value?.status === 'Completed') return
   commentingAsset.value = asset
   newAssetComment.value = ''
   showAssetCommentModal.value = true
 }
 
 async function submitAssetComment() {
+  if (project.value?.status === 'Completed') return
   if (!newAssetComment.value.trim() || !commentingAsset.value) {
     alert('Please enter a comment.')
     return
@@ -451,6 +449,7 @@ async function submitAssetComment() {
 }
 
 async function deleteAssetComment(commentId, assetId) {
+  if (project.value?.status === 'Completed') return
   try {
     const userId = authStore.user?.id
     const pId = projectId.value
@@ -1002,8 +1001,8 @@ watch(() => route.params.projectId, (newId) => {
                     </div>
 
                     <div class="asset-view-action">
-                      <button class="btn-view-asset" title="Open Asset Details">
-                        <span>Review</span>
+                      <button class="btn-view-asset" :title="project?.status === 'Completed' ? 'View Asset (Finalized)' : 'Open Asset Details'">
+                        <span>{{ project?.status === 'Completed' ? 'View' : 'Review' }}</span>
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
                       </button>
                     </div>
@@ -1017,10 +1016,11 @@ watch(() => route.params.projectId, (newId) => {
                       <span class="acc-arrow">{{ expandedAssetId === asset.asset_id ? '▲' : '▼' }}</span>
                     </button>
 
-                    <button class="btn-quick-comment" @click.stop="openAssetCommentModal(asset)">
+                    <button v-if="project?.status !== 'Completed'" class="btn-quick-comment" @click.stop="openAssetCommentModal(asset)">
                       <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                       <span>Add Comment</span>
                     </button>
+                    <span v-else class="locked-asset-badge-inline">🔒 Locked</span>
                   </div>
 
                   <!-- Expanded Asset Comments Drawer -->
@@ -1039,7 +1039,7 @@ watch(() => route.params.projectId, (newId) => {
                           <span class="comment-user-name">{{ c.author }}</span>
                           <span class="comment-timestamp">{{ formatDateTime(c.created_at) }}</span>
                           <button 
-                            v-if="authStore.user?.id === c.comment_by" 
+                            v-if="authStore.user?.id === c.comment_by && project?.status !== 'Completed'" 
                             class="btn-delete-comment" 
                             @click.stop="deleteAssetComment(c.comment_id, asset.asset_id)" 
                             title="Delete comment"
@@ -3087,5 +3087,18 @@ watch(() => route.params.projectId, (newId) => {
   color: white;
   font-size: 24px;
   cursor: pointer;
+}
+
+.locked-asset-badge-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 3px 8px;
+  border-radius: 6px;
 }
 </style>

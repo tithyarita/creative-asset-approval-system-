@@ -50,11 +50,6 @@ const mainNavItems = [
     route: '/service/approval-projects',
   },
   {
-    label: 'Feedback Inbox',
-    icon: 'projects',
-    route: '/service/revision-requests',
-  },
-  {
     label: 'Personal Notes',
     icon: 'notes',
     route: '/service/notes',

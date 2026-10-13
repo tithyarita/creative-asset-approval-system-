@@ -206,7 +206,8 @@ async function fetchRevisionRequests() {
 // Fetch Projects & Assets for Create Modal
 async function fetchProjectsAndAssets() {
   try {
-    projectsList.value = await projectStore.fetchAllProjects()
+    const all = await projectStore.fetchAllProjects()
+    projectsList.value = (all || []).filter(p => p.status !== 'Completed' && p.status !== 'Rejected')
   } catch (err) {
     console.error('Error fetching projects list:', err)
   }

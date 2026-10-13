@@ -478,7 +478,7 @@ async function fetchAssetComments(projectId) {
 }
 
 function isMyAssignedTask(task) {
-  if (!task) return false
+  if (!task || typeof task !== 'object' || !task.task_id) return false
   const currentUserId = authStore.user?.id
   if (!currentUserId) return false
 
@@ -491,6 +491,17 @@ function isMyAssignedTask(task) {
 
   if (task.designer_id === currentUserId || task.assigned_to === currentUserId) {
     return true
+  }
+
+  if (currentUserName.value) {
+    const curName = currentUserName.value.trim().toLowerCase()
+    const taskDesigners = taskDesignersMap.value[task.task_id] || []
+    if (taskDesigners.some(name => name && name.toLowerCase().includes(curName))) {
+      return true
+    }
+    if (task.designer_name && task.designer_name.toLowerCase().includes(curName)) {
+      return true
+    }
   }
 
   return false
@@ -606,14 +617,19 @@ function viewAssetDetail(asset) {
 
 // Quick Deliverable Upload
 function openQuickAssetModal(presetTask = null) {
-  if (presetTask && !isMyAssignedTask(presetTask)) {
+  // If invoked directly from an event handler like @click="openQuickAssetModal",
+  // presetTask will receive the PointerEvent/MouseEvent, not a task object.
+  const isActualTask = !!(presetTask && typeof presetTask === 'object' && presetTask.task_id)
+  const task = isActualTask ? presetTask : null
+
+  if (isActualTask && !isMyAssignedTask(task)) {
     console.warn('Cannot upload deliverables to other designers\' tasks')
     return
   }
-  if (presetTask) {
-    selectedTaskIdForQuick.value = presetTask.task_id
-    selectedTaskObjectForQuick.value = presetTask
-    quickAssetName.value = presetTask.task_name
+  if (task) {
+    selectedTaskIdForQuick.value = task.task_id
+    selectedTaskObjectForQuick.value = task
+    quickAssetName.value = task.task_name || ''
   } else {
     const myTasks = (projectTasks.value || []).filter(t => isMyAssignedTask(t))
     if (myTasks.length === 1) {
@@ -702,6 +718,23 @@ async function submitQuickAsset() {
       .select()
       .single()
     if (insertErr) throw insertErr
+
+    // Also record v1 in asset_versions table
+    if (insertedAsset?.asset_id) {
+      try {
+        await supabase.from('asset_versions').insert({
+          asset_id: insertedAsset.asset_id,
+          version_number: 1,
+          uploaded_by: authStore.user?.id,
+          file_name: file.name,
+          file_path: publicUrl,
+          file_type: file.type || 'application/octet-stream',
+          file_size: file.size,
+        })
+      } catch (verErr) {
+        console.warn('asset_versions insert notice:', verErr)
+      }
+    }
 
     // If task was linked and was 'Pending', advance to 'In Progress'
     if (selectedTaskObjectForQuick.value && selectedTaskObjectForQuick.value.status === 'Pending') {
@@ -1624,7 +1657,7 @@ onBeforeUnmount(() => {
                   <p class="deliv-sub">Upload new design deliverables and review feedback comments from the creative lead.</p>
                 </div>
 
-                <button class="btn-upload-art" @click="openQuickAssetModal">
+                <button class="btn-upload-art" @click="openQuickAssetModal()">
                   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                     <polyline points="17 8 12 3 7 8"/>
@@ -1643,7 +1676,7 @@ onBeforeUnmount(() => {
                 <span class="deliv-empty-icon">🎨</span>
                 <h4>No deliverables submitted yet</h4>
                 <p>Submit your first design asset directly to this project.</p>
-                <button class="btn-primary-act" @click="openQuickAssetModal">Upload Deliverable</button>
+                <button class="btn-primary-act" @click="openQuickAssetModal()">Upload Deliverable</button>
               </div>
 
               <div v-else class="deliv-cards-list">
@@ -1737,6 +1770,24 @@ onBeforeUnmount(() => {
           </div>
 
           <form @submit.prevent="submitQuickAsset" class="qm-form">
+            <div class="form-item" v-if="(projectTasks || []).filter(t => isMyAssignedTask(t)).length > 0">
+              <label class="form-lbl">Linked Task <span class="opt" style="font-weight: normal; color: #64748b; font-size: 0.85em;">(Optional)</span></label>
+              <select
+                :value="selectedTaskIdForQuick"
+                @change="onSelectTaskForQuick($event.target.value)"
+                class="form-txt"
+              >
+                <option value="">-- General Project Deliverable --</option>
+                <option
+                  v-for="t in (projectTasks || []).filter(task => isMyAssignedTask(task))"
+                  :key="t.task_id"
+                  :value="t.task_id"
+                >
+                  {{ t.task_name }} ({{ t.status }})
+                </option>
+              </select>
+            </div>
+
             <div class="form-item">
               <label class="form-lbl">Asset / Deliverable Name <span class="req">*</span></label>
               <input

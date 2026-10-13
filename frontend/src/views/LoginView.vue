@@ -95,26 +95,32 @@ async function handleLogin() {
   loginError.value = ''
 
   try {
-    await authStore.login(form.email.trim(), form.password)
+    const cleanEmail = form.email.trim().toLowerCase()
+    await authStore.login(cleanEmail, form.password)
     const role = authStore.userRole
     router.push(getDashboardRoute(role))
   } catch (error) {
     console.error('Login error:', error)
-    loginError.value = error.message || 'Invalid email or password'
+    if (error.message?.includes('Invalid login credentials') || error.status === 400) {
+      loginError.value = 'Invalid email or password. Please check your credentials or click "Forgot your password?" below.'
+    } else {
+      loginError.value = error.message || 'Invalid email or password'
+    }
   } finally {
     isLoading.value = false
   }
 }
 
 function openForgotPasswordModal() {
-  forgotEmail.value = form.email || ''
+  forgotEmail.value = (form.email || '').trim().toLowerCase()
   forgotError.value = ''
   forgotSuccess.value = false
   showForgotModal.value = true
 }
 
 async function handleForgotPasswordSubmit() {
-  if (!forgotEmail.value.trim()) {
+  const cleanEmail = forgotEmail.value.trim().toLowerCase()
+  if (!cleanEmail) {
     forgotError.value = 'Please enter your email address'
     return
   }
@@ -123,7 +129,7 @@ async function handleForgotPasswordSubmit() {
   forgotError.value = ''
 
   try {
-    await authStore.resetPasswordForEmail(forgotEmail.value.trim())
+    await authStore.resetPasswordForEmail(cleanEmail)
     forgotSuccess.value = true
   } catch (err) {
     console.error('Password reset request error:', err)
@@ -135,6 +141,8 @@ async function handleForgotPasswordSubmit() {
       err?.message?.includes('500')
     ) {
       forgotError.value = 'Supabase email service error (HTTP 500). Please check your Supabase SMTP configuration or Auth Logs.'
+    } else if (err?.code === 'email_address_invalid' || err?.message?.toLowerCase().includes('invalid')) {
+      forgotError.value = 'This email address cannot receive automated reset emails. Please ask your administrator to reset or re-create your account.'
     } else {
       forgotError.value = err.message || 'Failed to send reset link. Please try again.'
     }

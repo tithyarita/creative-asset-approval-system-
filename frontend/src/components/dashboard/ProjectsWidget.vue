@@ -25,15 +25,14 @@ async function fetchRecentProjects() {
 
 function getProjectStatusClass(status) {
   const map = {
-    'Planning': 'planning',
     'Pending': 'pending',
+    'Planning': 'pending',
     'In Progress': 'progress',
     'Completed': 'completed',
-    'On Hold': 'hold',
     'Approved': 'approved',
     'Rejected': 'rejected',
   }
-  return map[status] || 'planning'
+  return map[status] || 'pending'
 }
 
 onMounted(() => {

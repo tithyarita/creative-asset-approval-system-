@@ -55,6 +55,10 @@ const previewAsset = computed(() => {
   return asset.value
 })
 
+const isProjectCompleted = computed(() => {
+  return asset.value?.project_status === 'Completed'
+})
+
 const computedVersions = computed(() => {
   if (assetVersions.value.length > 0) {
     return assetVersions.value
@@ -98,7 +102,7 @@ const presetRevisionTags = [
 ]
 
 function openRevisionModal(ver = null) {
-  if (isAdmin.value) return
+  if (isAdmin.value || isProjectCompleted.value) return
   if (ver) {
     versionToRevise.value = ver
   } else if (selectedVersion.value) {
@@ -189,6 +193,15 @@ function formatFileSize(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
 
+function handleHorizontalWheel(e) {
+  const container = e.currentTarget
+  if (container && container.scrollWidth > container.clientWidth) {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      container.scrollLeft += e.deltaY
+    }
+  }
+}
+
 function getFileIcon(fileType) {
   if (!fileType) return '📄'
   if (fileType.startsWith('image/')) return '🖼️'
@@ -236,7 +249,7 @@ function formatAssetStatusLabel(status) {
 function getDerivedProjectStatusFromAssets(assets, existingStatus = null, startDate = null) {
   if (existingStatus === 'Completed') return 'Completed'
   if (!assets || assets.length === 0) {
-    return resolveProjectStatus(existingStatus || 'Planning', startDate)
+    return resolveProjectStatus(existingStatus || 'Pending', startDate)
   }
   
   const statuses = assets.map(a => a.status)
@@ -292,7 +305,7 @@ async function fetchAsset() {
   try {
     const { data, error } = await supabase
       .from('assets')
-      .select('*, users!assets_uploaded_by_fkey(name), projects!assets_project_id_fkey(project_name), approvedBy:users!assets_approved_by_fkey(name)')
+      .select('*, users!assets_uploaded_by_fkey(name), projects!assets_project_id_fkey(project_name, status), approvedBy:users!assets_approved_by_fkey(name)')
       .eq('asset_id', assetId)
       .single()
 
@@ -307,6 +320,7 @@ async function fetchAsset() {
       asset_name: data.asset_name,
       project_id: data.project_id,
       project_name: data.projects?.project_name || 'Unknown Project',
+      project_status: data.projects?.status || null,
       uploaded_by: data.uploaded_by,
       file_name: data.file_name,
       file_path: data.file_path,
@@ -528,7 +542,7 @@ function selectVersion(ver) {
 }
 
 function openApproveModal(ver = null) {
-  if (isAdmin.value) return
+  if (isAdmin.value || isProjectCompleted.value) return
   if (ver) {
     versionToApprove.value = ver
   } else if (selectedVersion.value) {
@@ -541,7 +555,7 @@ function openApproveModal(ver = null) {
 }
 
 async function confirmApproveVersion() {
-  if (isAdmin.value || !asset.value || !versionToApprove.value) return
+  if (isAdmin.value || isProjectCompleted.value || !asset.value || !versionToApprove.value) return
   approveSubmitting.value = true
   try {
     const target = versionToApprove.value
@@ -660,7 +674,7 @@ async function fetchComments(assetId) {
 
 // === STATUS UPDATE & REVISION ===
 async function updateStatus(newStatus) {
-  if (isAdmin.value || !asset.value) return
+  if (isAdmin.value || isProjectCompleted.value || !asset.value) return
   if (newStatus === 'Approved') {
     openApproveModal()
     return
@@ -686,7 +700,7 @@ async function updateStatus(newStatus) {
 }
 
 async function confirmRevision() {
-  if (isAdmin.value || !asset.value || !versionToRevise.value) return
+  if (isAdmin.value || isProjectCompleted.value || !asset.value || !versionToRevise.value) return
   if (!revisionFeedback.value.trim()) {
     alert('Please enter feedback explaining what changes are needed.')
     return
@@ -783,12 +797,13 @@ function handleVersionFileChange(e) {
 }
 
 function openVersionModal() {
+  if (isAdmin.value || isProjectCompleted.value) return
   versionFile.value = null
   showVersionModal.value = true
 }
 
 async function uploadNewVersion() {
-  if (!versionFile.value || !asset.value) {
+  if (isAdmin.value || isProjectCompleted.value || !versionFile.value || !asset.value) {
     alert('Please select a file to upload.')
     return
   }
@@ -880,12 +895,13 @@ async function uploadNewVersion() {
 
 // === COMMENTS ===
 function openCommentModal() {
+  if (isAdmin.value || isProjectCompleted.value) return
   newComment.value = ''
   showCommentModal.value = true
 }
 
 async function submitComment(commentText = '', annotation = null) {
-  if (isAdmin.value) return
+  if (isAdmin.value || isProjectCompleted.value) return
   const text = typeof commentText === 'string' && commentText ? commentText : newComment.value
   if (!text.trim() || !asset.value) {
     alert('Please enter a comment.')
@@ -930,6 +946,7 @@ async function submitComment(commentText = '', annotation = null) {
 }
 
 async function deleteComment(commentId) {
+  if (isProjectCompleted.value) return
   try {
     const { error } = await supabase
       .from('comments')
@@ -945,11 +962,12 @@ async function deleteComment(commentId) {
 
 // === DELETE ASSET ===
 function confirmDelete() {
+  if (isProjectCompleted.value) return
   showDeleteConfirm.value = true
 }
 
 async function deleteAsset() {
-  if (!asset.value) return
+  if (!asset.value || isProjectCompleted.value) return
   deleteLoading.value = true
   try {
     const { error: versionError } = await supabase
@@ -1044,7 +1062,19 @@ onMounted(() => {
                 Back to Assets
               </button>
               <div class="header-actions">
-                <button class="btn-danger" @click="confirmDelete">Delete</button>
+                <button v-if="!isProjectCompleted" class="btn-danger" @click="confirmDelete">Delete</button>
+                <span v-else class="header-locked-tag">
+                  🔒 Project Completed · Deliverable Finalized
+                </span>
+              </div>
+            </div>
+
+            <!-- Project Completed / Finalized Lock Banner -->
+            <div v-if="isProjectCompleted" class="project-completed-lock-banner">
+              <div class="lock-banner-icon">🔒</div>
+              <div class="lock-banner-text">
+                <div class="lock-banner-title">Project Completed & Signed Off</div>
+                <div class="lock-banner-desc">This project has been signed off and completed. All creative assets and deliverables are permanently finalized and locked against revisions or modifications.</div>
               </div>
             </div>
 
@@ -1057,14 +1087,16 @@ onMounted(() => {
                     <AssetAnnotator 
                       :asset="previewAsset" 
                       :comments="assetComments" 
-                      :read-only="isAdmin"
+                      :read-only="isAdmin || isProjectCompleted"
                       @comment-added="data => submitComment(data.commentText, data.annotation)" 
                     />
                   </div>
                   <div v-else class="file-preview-doc">
                     <span class="file-icon-large">{{ getFileIcon(previewAsset.file_type) }}</span>
                     <div class="file-info-text">
-                      <a :href="getPublicUrl(previewAsset.file_path)" target="_blank" class="file-link">{{ previewAsset.file_name }}</a>
+                      <div class="file-name-scroll-box" @wheel.passive="handleHorizontalWheel" :title="previewAsset.file_name">
+                        <a :href="getPublicUrl(previewAsset.file_path)" target="_blank" class="file-link">{{ previewAsset.file_name }}</a>
+                      </div>
                       <span class="file-meta">{{ formatFileSize(previewAsset.file_size) }} · {{ previewAsset.file_type }}</span>
                     </div>
                   </div>
@@ -1132,7 +1164,8 @@ onMounted(() => {
                 <div class="comments-section">
                   <div class="section-header">
                     <h3>Comments & Feedback</h3>
-                    <button v-if="!isAdmin" class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
+                    <button v-if="!isAdmin && !isProjectCompleted" class="btn-add-comment" @click="openCommentModal">+ Add Comment</button>
+                    <span v-else-if="isProjectCompleted" class="locked-badge-mini">🔒 Archived</span>
                   </div>
                   <div v-if="commentsLoading" class="comments-loading">Loading comments...</div>
                   <div v-else-if="assetComments.length === 0" class="comments-empty">No comments yet.</div>
@@ -1141,7 +1174,7 @@ onMounted(() => {
                       <div class="comment-header">
                         <span class="comment-author">{{ c.author }}</span>
                         <span class="comment-date">{{ formatDateTime(c.created_at) }}</span>
-                        <button v-if="authStore.user?.id === c.comment_by" class="comment-delete-btn" @click="deleteComment(c.comment_id)" title="Delete comment">✕</button>
+                        <button v-if="authStore.user?.id === c.comment_by && !isProjectCompleted" class="comment-delete-btn" @click="deleteComment(c.comment_id)" title="Delete comment">✕</button>
                       </div>
                       <div class="comment-text">{{ c.comment }}</div>
                     </div>
@@ -1184,9 +1217,11 @@ onMounted(() => {
                       </div>
                       <div class="version-details">
                         <div class="version-title-row">
-                          <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name" @click.stop>
-                            {{ ver.file_name }}
-                          </a>
+                          <div class="version-name-scroll-box" @wheel.passive="handleHorizontalWheel" :title="ver.file_name">
+                            <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name" @click.stop>
+                              {{ ver.file_name }}
+                            </a>
+                          </div>
                           <!-- Clear Version Status Pill -->
                           <span class="version-status-pill" :class="'pill-' + getVersionStatusInfo(ver).class">
                             {{ getVersionStatusInfo(ver).icon }} {{ getVersionStatusInfo(ver).label }}
@@ -1211,7 +1246,7 @@ onMounted(() => {
                           {{ isVersionSelected(ver) ? 'Viewing' : 'Preview' }}
                         </button>
                         <button 
-                          v-if="!isAdmin && getVersionStatusInfo(ver).code !== 'approved'" 
+                          v-if="!isAdmin && !isProjectCompleted && getVersionStatusInfo(ver).code !== 'approved'" 
                           type="button"
                           class="btn-ver-action btn-ver-approve" 
                           @click="openApproveModal(ver)"
@@ -1220,7 +1255,7 @@ onMounted(() => {
                           ✓ Approve
                         </button>
                         <button 
-                          v-if="!isAdmin" 
+                          v-if="!isAdmin && !isProjectCompleted" 
                           type="button"
                           class="btn-ver-action btn-ver-revise" 
                           @click="openRevisionModal(ver)"
@@ -1228,6 +1263,9 @@ onMounted(() => {
                         >
                           ↺ Revise
                         </button>
+                        <span v-if="isProjectCompleted" class="btn-ver-locked-chip" title="Project is completed and signed off">
+                          🔒 Signed Off
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -1448,6 +1486,9 @@ onMounted(() => {
   padding: 32px 40px 64px;
   background-color: #fafbfc;
   min-height: 100vh;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
 }
 
 .loading-state {
@@ -1503,9 +1544,12 @@ onMounted(() => {
 /* Content layout */
 .detail-content {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 24px;
   align-items: start;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 @media (max-width: 900px) {
@@ -1519,6 +1563,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .file-preview-card {
@@ -1526,6 +1572,8 @@ onMounted(() => {
   border: 1px solid #edf0f4;
   border-radius: 12px;
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .file-preview-image img {
@@ -1551,6 +1599,33 @@ onMounted(() => {
   gap: 4px;
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+}
+
+.file-name-scroll-box {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.file-name-scroll-box::-webkit-scrollbar {
+  height: 4px;
+}
+.file-name-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+.file-name-scroll-box::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 4px;
+}
+.file-name-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
 }
 
 .file-link {
@@ -1558,9 +1633,8 @@ onMounted(() => {
   color: #0152cc;
   font-weight: 600;
   text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  display: inline-block;
 }
 .file-link:hover { text-decoration: underline; }
 
@@ -1619,6 +1693,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .comments-section,
@@ -1775,6 +1851,8 @@ onMounted(() => {
   align-items: center;
   transition: all 0.15s ease;
   cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .version-item:hover {
@@ -1836,6 +1914,34 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.version-name-scroll-box {
+  flex: 1;
+  min-width: 110px;
+  max-width: 260px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.version-name-scroll-box::-webkit-scrollbar {
+  height: 3px;
+}
+.version-name-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+.version-name-scroll-box::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+}
+.version-name-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
 }
 
 .version-file-name {
@@ -1843,10 +1949,8 @@ onMounted(() => {
   font-weight: 600;
   color: #0f172a;
   text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 220px;
+  display: inline-block;
 }
 .version-file-name:hover { text-decoration: underline; color: #0152cc; }
 
@@ -2547,5 +2651,85 @@ onMounted(() => {
 .confirm-subtext {
   font-size: 12px;
   color: #94a3b8;
+}
+
+.project-completed-lock-banner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(59, 130, 246, 0.08) 100%);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  border-radius: 12px;
+  padding: 14px 20px;
+  margin-bottom: 20px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+}
+
+.lock-banner-icon {
+  font-size: 24px;
+  flex-shrink: 0;
+  background: white;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+
+.lock-banner-text {
+  flex: 1;
+}
+
+.lock-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #065f46;
+  margin-bottom: 2px;
+}
+
+.lock-banner-desc {
+  font-size: 13px;
+  color: #334155;
+  line-height: 1.4;
+}
+
+.header-locked-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 6px 14px;
+  border-radius: 9999px;
+}
+
+.btn-ver-locked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #475569;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.locked-badge-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 3px 8px;
+  border-radius: 6px;
 }
 </style>

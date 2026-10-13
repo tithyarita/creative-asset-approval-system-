@@ -61,7 +61,7 @@ const newProject = ref({
   description: '',
   manager_lead_name: '',
   designer_name: '',
-  status: 'Planning',
+  status: 'Pending',
   start_date: '',
 })
 
@@ -71,7 +71,7 @@ const editForm = ref({
   description: '',
   manager_lead_name: '',
   designer_name: '',
-  status: 'Planning',
+  status: 'Pending',
   start_date: '',
 })
 
@@ -80,7 +80,7 @@ watch(
   () => editForm.value.start_date,
   (newDate) => {
     if (!newDate) return
-    if (['Completed', 'Approved', 'On Hold', 'Rejected'].includes(editForm.value.status)) {
+    if (['Completed', 'Approved', 'Rejected'].includes(editForm.value.status)) {
       return
     }
     editForm.value.status = resolveProjectStatus(editForm.value.status, newDate)
@@ -92,10 +92,10 @@ watch(
   () => newProject.value.start_date,
   (newDate) => {
     if (!newDate) {
-      newProject.value.status = 'Planning'
+      newProject.value.status = 'Pending'
       return
     }
-    newProject.value.status = resolveProjectStatus('Planning', newDate)
+    newProject.value.status = resolveProjectStatus('Pending', newDate)
   }
 )
 
@@ -152,9 +152,9 @@ const statusTabs = computed(() => {
       dotColor: '#8b5cf6',
     },
     {
-      label: 'Planning',
-      value: 'Planning',
-      count: all.filter((p) => p.status === 'Planning' || p.status === 'Pending').length,
+      label: 'Pending',
+      value: 'Pending',
+      count: all.filter((p) => p.status === 'Pending').length,
       dotColor: '#f59e0b',
     },
     {
@@ -172,11 +172,7 @@ const filteredProjects = computed(() => {
 
   // 1. Status Filter Tab
   if (selectedStatusFilter.value !== 'All') {
-    if (selectedStatusFilter.value === 'Planning') {
-      list = list.filter((p) => p.status === 'Planning' || p.status === 'Pending')
-    } else {
-      list = list.filter((p) => p.status === selectedStatusFilter.value)
-    }
+    list = list.filter((p) => p.status === selectedStatusFilter.value)
   }
 
   // 2. Search Query
@@ -225,19 +221,14 @@ const filteredProjects = computed(() => {
 // Kanban Columns (Creative Lead Kanban)
 const kanbanColumns = computed(() => {
   const groups = [
-    { key: 'Planning', label: 'Planning & Specs', color: '#64748b', bg: '#f8fafc' },
+    { key: 'Pending', label: 'Pending & Specs', color: '#64748b', bg: '#f8fafc' },
     { key: 'In Progress', label: 'In Production', color: '#0152cc', bg: '#eff6ff' },
     { key: 'Approved', label: 'Lead Approved (Client Review)', color: '#8b5cf6', bg: '#faf5ff' },
     { key: 'Completed', label: 'Completed & Delivered', color: '#10b981', bg: '#f0fdf4' },
   ]
 
   return groups.map((col) => {
-    let items = (projects.value || []).filter((p) => {
-      if (col.key === 'Planning') {
-        return p.status === 'Planning' || p.status === 'Pending'
-      }
-      return p.status === col.key
-    })
+    let items = (projects.value || []).filter((p) => p.status === col.key)
 
     if (searchQuery.value.trim()) {
       const q = searchQuery.value.toLowerCase().trim()
@@ -400,13 +391,13 @@ async function fetchProjects() {
       }
 
       // Check status against start date:
-      // If start date is in the future (> today) -> Planning
+      // If start date is in the future (> today) -> Pending
       // If start date is today or in the past (<= today) -> In Progress
       const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
 
       if (
         resolvedStatus !== p.status &&
-        !['Completed', 'Approved', 'On Hold', 'Rejected'].includes(p.status)
+        !['Completed', 'Approved', 'Rejected'].includes(p.status)
       ) {
         supabase
           .from('projects')
@@ -517,7 +508,7 @@ function openCreateModal() {
     description: '',
     manager_lead_name: '',
     designer_name: '',
-    status: 'Planning',
+    status: 'Pending',
     start_date: '',
   }
   projectFiles.value = []
@@ -543,7 +534,7 @@ async function createProject() {
       if (leadUser) creativeLeadId = leadUser.user_id
     }
 
-    const resolvedStatus = resolveProjectStatus('Planning', newProject.value.start_date)
+    const resolvedStatus = resolveProjectStatus('Pending', newProject.value.start_date)
     const payload = {
       project_name: newProject.value.project_name.trim(),
       client_name: newProject.value.client_name.trim() || 'Internal Client',

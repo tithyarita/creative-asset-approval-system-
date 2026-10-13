@@ -136,7 +136,6 @@ async function handleSave() {
               <option value="In Progress">In Progress</option>
               <option value="Submitted">Submitted</option>
               <option value="Approved">Approved</option>
-              <option value="On Hold">On Hold</option>
             </select>
           </div>
           <div class="form-group">

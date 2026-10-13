@@ -235,8 +235,7 @@ function getTaskStatusClass(status) {
     'Approval': 'completed',
     'Submitted': 'submitted',
     'In Progress': 'inprogress',
-    'Pending': 'pending',
-    'On Hold': 'onhold'
+    'Pending': 'pending'
   }
   return map[status] || 'pending'
 }

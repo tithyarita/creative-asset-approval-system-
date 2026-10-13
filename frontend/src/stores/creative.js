@@ -66,30 +66,28 @@ export const useCreativeStore = defineStore('creative', () => {
 
   function getStatusClass(status) {
     const map = {
-      'Planning': 'planning',
       'Pending': 'planning',
+      'Planning': 'planning',
       'In Progress': 'progress',
       'Review Required': 'review',
       'Urgent Attention': 'urgent',
       'Approved': 'approved',
       'Completed': 'completed',
-      'On Hold': 'planning',
     }
     return map[status] || 'planning'
   }
 
   function getStatusColor(status) {
     const map = {
-      'Planning': '#6b7280',
       'Pending': '#f59e0b',
+      'Planning': '#f59e0b',
       'In Progress': '#3b82f6',
       'Review Required': '#d97706',
       'Urgent Attention': '#dc2626',
       'Approved': '#8b5cf6',
       'Completed': '#10b981',
-      'On Hold': '#9ca3af',
     }
-    return map[status] || '#6b7280'
+    return map[status] || '#f59e0b'
   }
 
   // Dashboard actions
@@ -246,7 +244,7 @@ export const useCreativeStore = defineStore('creative', () => {
         const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
         if (
           resolvedStatus !== p.status &&
-          !['Completed', 'Approved', 'On Hold', 'Rejected'].includes(p.status)
+          !['Completed', 'Approved', 'Rejected'].includes(p.status)
         ) {
           supabase
             .from('projects')
@@ -630,7 +628,7 @@ export const useCreativeStore = defineStore('creative', () => {
       return { label: 'Completed', class: 'completed' }
     }
     if (!assets || assets.length === 0) {
-      const resolved = resolveProjectStatus(existingStatus || 'Planning', startDate)
+      const resolved = resolveProjectStatus(existingStatus || 'Pending', startDate)
       return { label: resolved, class: getStatusClass(resolved) }
     }
     const statuses = assets.map(a => a.status)

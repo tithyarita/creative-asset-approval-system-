@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
@@ -8,6 +8,7 @@ import { createClient } from '@supabase/supabase-js'
 import { useAdminStore } from '../../stores/admin'
 
 const route = useRoute()
+const router = useRouter()
 const adminStore = useAdminStore()
 
 // Main state
@@ -20,9 +21,9 @@ const searchQuery = ref('')
 const roleFilter = ref('all')
 const statusFilter = ref('all')
 const sortBy = ref('newest')
-const isGridView = ref(true)
+const isGridView = ref(false)
 const currentPage = ref(1)
-const pageSize = ref(8)
+const pageSize = ref(25)
 
 // Modals & Forms
 const showInviteModal = ref(false)
@@ -111,33 +112,60 @@ const serviceCount = computed(() =>
 // Role Filter Tabs with live counts & dots (Creative Lead style)
 const roleTabs = computed(() => {
   const all = users.value || []
-  return [
+  const leadsCount = all.filter(u => u.role === 'Creative Lead').length
+  const designersCount = all.filter(u => u.role === 'Designer').length
+  const adminsCount = all.filter(u => u.role === 'Admin').length
+  const servicesCount = all.filter(u => u.role === 'Account Service' || u.role === 'Service').length
+  const generalUsersCount = all.filter(u => u.role === 'User' || !u.role).length
+  const clientsCount = all.filter(u => u.role === 'Client Reviewer' || u.role === 'Client').length
+
+  const tabs = [
     { label: 'All Users', value: 'all', count: all.length },
     {
       label: 'Creative Leads',
       value: 'Creative Lead',
-      count: all.filter(u => u.role === 'Creative Lead').length,
+      count: leadsCount,
       dotColor: '#9333ea',
     },
     {
       label: 'Designers',
       value: 'Designer',
-      count: all.filter(u => u.role === 'Designer').length,
+      count: designersCount,
       dotColor: '#0284c7',
     },
     {
       label: 'Admins',
       value: 'Admin',
-      count: all.filter(u => u.role === 'Admin').length,
+      count: adminsCount,
       dotColor: '#4f46e5',
     },
     {
       label: 'Account Service',
       value: 'Account Service',
-      count: serviceCount.value,
+      count: servicesCount,
       dotColor: '#0d9488',
     },
   ]
+
+  if (generalUsersCount > 0) {
+    tabs.push({
+      label: 'Standard Users',
+      value: 'User',
+      count: generalUsersCount,
+      dotColor: '#64748b',
+    })
+  }
+
+  if (clientsCount > 0) {
+    tabs.push({
+      label: 'Clients',
+      value: 'Client Reviewer',
+      count: clientsCount,
+      dotColor: '#f59e0b',
+    })
+  }
+
+  return tabs
 })
 
 // Dynamic role breakdown
@@ -168,6 +196,12 @@ const roleDistribution = computed(() => {
       count: adminCount.value,
       color: '#4f46e5',
       percent: Math.round((adminCount.value / total) * 100),
+    },
+    {
+      role: 'Standard User',
+      count: users.value.filter(u => u.role === 'User' || !u.role).length,
+      color: '#64748b',
+      percent: Math.round((users.value.filter(u => u.role === 'User' || !u.role).length / total) * 100),
     },
   ].filter(r => r.count > 0)
 })
@@ -202,7 +236,9 @@ const filteredUsers = computed(() => {
     const matchesRole =
       roleFilter.value === 'all' ||
       u.role === roleFilter.value ||
-      (roleFilter.value === 'Account Service' && (u.role === 'Account Service' || u.role === 'Service'))
+      (roleFilter.value === 'Account Service' && (u.role === 'Account Service' || u.role === 'Service')) ||
+      (roleFilter.value === 'User' && (u.role === 'User' || !u.role)) ||
+      (roleFilter.value === 'Client Reviewer' && (u.role === 'Client Reviewer' || u.role === 'Client'))
 
     const matchesStatus =
       statusFilter.value === 'all' ||
@@ -239,14 +275,42 @@ const sortedUsers = computed(() => {
 })
 
 // Pagination
-const totalPages = computed(() => Math.ceil(sortedUsers.value.length / pageSize.value) || 1)
-
-const paginatedUsers = computed(() => {
-  const start = (currentPage.value - 1) * pageSize.value
-  return sortedUsers.value.slice(start, start + pageSize.value)
+const totalPages = computed(() => {
+  if (pageSize.value === 'all') return 1
+  const size = Number(pageSize.value) || 25
+  return Math.ceil(sortedUsers.value.length / size) || 1
 })
 
-watch([searchQuery, roleFilter, statusFilter, sortBy], () => {
+const paginatedUsers = computed(() => {
+  if (pageSize.value === 'all') {
+    return sortedUsers.value
+  }
+  const size = Number(pageSize.value) || 25
+  const start = (currentPage.value - 1) * size
+  return sortedUsers.value.slice(start, start + size)
+})
+
+const showingRangeText = computed(() => {
+  const total = sortedUsers.value.length
+  if (total === 0) return '0'
+  if (pageSize.value === 'all') {
+    return `all ${total}`
+  }
+  const size = Number(pageSize.value) || 25
+  if (total <= size) {
+    return `1–${total}`
+  }
+  const start = (currentPage.value - 1) * size + 1
+  const end = Math.min(currentPage.value * size, total)
+  return `${start}–${end}`
+})
+
+function goToPage(page) {
+  if (page < 1 || page > totalPages.value) return
+  currentPage.value = page
+}
+
+watch([searchQuery, roleFilter, statusFilter, sortBy, pageSize], () => {
   currentPage.value = 1
 })
 
@@ -608,6 +672,13 @@ function openUserDetails(user) {
 function closeUserDetailsModal() {
   showUserDetailsModal.value = false
   selectedUserDetail.value = null
+  if (route.query.viewUser || route.query.userId || route.query.user) {
+    const q = { ...route.query }
+    delete q.viewUser
+    delete q.userId
+    delete q.user
+    router.replace({ query: q })
+  }
 }
 
 function checkRouteUserDetail() {
@@ -709,12 +780,18 @@ async function createUser() {
       avatarUrl = await uploadAvatar(avatarFile.value, 'user-avatars')
     }
 
-    // Create user via isolated non-persisting client so Admin session is not overwritten or signed out
+    // Create user via isolated non-persisting client with isolated storage to prevent duplicate GoTrueClient instances warning
     const tempAuthClient = createClient(
       import.meta.env.VITE_SUPABASE_URL,
       import.meta.env.VITE_SUPABASE_ANON_KEY,
       {
         auth: {
+          storageKey: `sb-temp-auth-${Date.now()}-${Math.random().toString(36).substring(2)}`,
+          storage: {
+            getItem: () => null,
+            setItem: () => {},
+            removeItem: () => {},
+          },
           persistSession: false,
           autoRefreshToken: false,
           detectSessionInUrl: false,
@@ -722,8 +799,10 @@ async function createUser() {
       }
     )
 
+    const cleanEmail = form.value.email.trim().toLowerCase()
+
     const { data: signUpData, error: signUpError } = await tempAuthClient.auth.signUp({
-      email: form.value.email.trim(),
+      email: cleanEmail,
       password: form.value.password,
       options: {
         data: {
@@ -735,13 +814,20 @@ async function createUser() {
     })
     if (signUpError) throw signUpError
 
+    // If identities is empty, Supabase did not register the user because email already exists
+    if (signUpData?.user?.identities?.length === 0) {
+      throw new Error(
+        `User with email "${cleanEmail}" is already registered. If you need to change their password, please use the Edit User option or have them reset their password.`
+      )
+    }
+
     const userId = signUpData?.user?.id
     if (!userId) throw new Error('Unable to generate authentication user record.')
 
     const profilePayload = {
       user_id: userId,
       name: form.value.name.trim(),
-      email: form.value.email.trim().toLowerCase(),
+      email: cleanEmail,
       role: form.value.role,
       active: form.value.active,
       phone_number: form.value.phone_number.trim(),
@@ -797,9 +883,28 @@ async function updateUser() {
       .eq(field, value)
     if (error) throw error
 
+    // If an administrator provided a new password, attempt to reset it via RPC
+    if (form.value.password && form.value.password.length >= 6) {
+      const targetUserId = editingUser.value.user_id || editingUser.value.dbIdValue || editingUser.value.id
+      try {
+        const { error: rpcErr } = await supabase.rpc('admin_set_user_password', {
+          target_user_id: targetUserId,
+          new_password: form.value.password,
+        })
+        if (rpcErr) {
+          console.warn('admin_set_user_password RPC notice:', rpcErr)
+        } else {
+          showToast('User profile & password updated successfully')
+        }
+      } catch (pwErr) {
+        console.warn('Password update RPC not available or failed:', pwErr)
+      }
+    } else {
+      showToast('User profile updated successfully')
+    }
+
     showInviteModal.value = false
     editingUser.value = null
-    showToast('User profile updated successfully')
     await fetchUsers()
   } catch (err) {
     console.error('updateUser error', err)
@@ -1090,6 +1195,16 @@ onBeforeUnmount(() => {
               <option value="name">Name (A → Z)</option>
               <option value="projects">Most Projects</option>
               <option value="lastActive">Recent Activity</option>
+            </select>
+          </div>
+
+          <!-- Page Size Dropdown -->
+          <div class="type-filter-group">
+            <select v-model="pageSize" class="type-select">
+              <option :value="10">10 / page</option>
+              <option :value="25">25 / page</option>
+              <option :value="50">50 / page</option>
+              <option value="all">Show All ({{ filteredUsers.length }})</option>
             </select>
           </div>
 
@@ -1434,6 +1549,55 @@ onBeforeUnmount(() => {
               </tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <!-- Creative Pagination Bar -->
+      <div v-if="filteredUsers.length > 0" class="creative-pagination-bar">
+        <div class="pagination-info">
+          Showing <strong>{{ showingRangeText }}</strong> of <strong>{{ filteredUsers.length }}</strong> team members
+        </div>
+
+        <div class="pagination-right-controls">
+          <div class="page-size-selector">
+            <span class="page-size-label">Rows per page:</span>
+            <select v-model="pageSize" class="page-size-select">
+              <option :value="10">10</option>
+              <option :value="25">25</option>
+              <option :value="50">50</option>
+              <option value="all">All ({{ filteredUsers.length }})</option>
+            </select>
+          </div>
+
+          <div v-if="totalPages > 1 && pageSize !== 'all'" class="pagination-buttons">
+            <button
+              class="btn-page-nav"
+              :disabled="currentPage === 1"
+              title="Previous Page"
+              @click="goToPage(currentPage - 1)"
+            >
+              ‹ Prev
+            </button>
+            <template v-for="page in totalPages" :key="page">
+              <button
+                v-if="page === 1 || page === totalPages || (page >= currentPage - 1 && page <= currentPage + 1)"
+                class="btn-page-num"
+                :class="{ active: page === currentPage }"
+                @click="goToPage(page)"
+              >
+                {{ page }}
+              </button>
+              <span v-else-if="page === currentPage - 2 || page === currentPage + 2" class="page-ellipsis">…</span>
+            </template>
+            <button
+              class="btn-page-nav"
+              :disabled="currentPage === totalPages"
+              title="Next Page"
+              @click="goToPage(currentPage + 1)"
+            >
+              Next ›
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1899,14 +2063,17 @@ onBeforeUnmount(() => {
                 />
               </div>
 
-              <div v-if="!isEditing" class="form-item">
-                <label class="item-label">Initial Password *</label>
+              <div class="form-item">
+                <label class="item-label">
+                  {{ isEditing ? 'Reset Password (optional)' : 'Initial Password *' }}
+                </label>
                 <input
                   v-model="form.password"
                   type="password"
-                  placeholder="Min 6 characters"
+                  :placeholder="isEditing ? 'Leave blank to keep current password' : 'Min 6 characters'"
                   class="creative-input"
-                  required
+                  :required="!isEditing"
+                  autocomplete="new-password"
                 />
               </div>
 
@@ -1927,6 +2094,8 @@ onBeforeUnmount(() => {
                   <option value="Creative Lead">Creative Lead (Review & Project Lead)</option>
                   <option value="Designer">Designer (Asset Creator)</option>
                   <option value="Account Service">Account Service (Client Liaison)</option>
+                  <option value="User">User / Client (Standard Access)</option>
+                  <option value="Client Reviewer">Client Reviewer</option>
                 </select>
               </div>
 
@@ -3012,6 +3181,46 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
+.pagination-right-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.page-size-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #64748b;
+}
+
+.page-size-select {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+  outline: none;
+  transition: all 0.15s ease;
+}
+
+.page-size-select:focus,
+.page-size-select:hover {
+  border-color: #0152cc;
+}
+
+.page-ellipsis {
+  padding: 0 4px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .btn-page-nav {
   padding: 6px 12px;
   border-radius: 8px;
@@ -3021,6 +3230,13 @@ onBeforeUnmount(() => {
   font-weight: 700;
   color: #334155;
   cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-page-nav:hover:not(:disabled) {
+  border-color: #0152cc;
+  color: #0152cc;
+  background: #eff6ff;
 }
 
 .btn-page-nav:disabled {
@@ -3029,8 +3245,8 @@ onBeforeUnmount(() => {
 }
 
 .btn-page-num {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 8px;
   border: 1px solid #e2e8f0;
   background: #ffffff;
@@ -3038,6 +3254,13 @@ onBeforeUnmount(() => {
   font-weight: 700;
   color: #334155;
   cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-page-num:hover:not(.active) {
+  border-color: #0152cc;
+  color: #0152cc;
+  background: #eff6ff;
 }
 
 .btn-page-num.active {

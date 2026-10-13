@@ -98,6 +98,15 @@ function formatFileSize(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
 
+function handleHorizontalWheel(e) {
+  const container = e.currentTarget
+  if (container && container.scrollWidth > container.clientWidth) {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      container.scrollLeft += e.deltaY
+    }
+  }
+}
+
 function getFileIcon(fileType) {
   if (!fileType) return '📄'
   if (fileType.startsWith('image/')) return '🖼️'
@@ -331,7 +340,9 @@ onMounted(() => {
               <div v-else class="file-preview-doc">
                 <span class="file-icon-large">{{ getFileIcon(asset.file_type) }}</span>
                 <div class="file-info-text">
-                  <a :href="getPublicUrl(asset.file_path)" target="_blank" class="file-link">{{ asset.file_name }}</a>
+                  <div class="file-name-scroll-box" @wheel.passive="handleHorizontalWheel" :title="asset.file_name">
+                    <a :href="getPublicUrl(asset.file_path)" target="_blank" class="file-link">{{ asset.file_name }}</a>
+                  </div>
                   <span class="file-meta">{{ formatFileSize(asset.file_size) }} · {{ asset.file_type }}</span>
                 </div>
               </div>
@@ -407,10 +418,12 @@ onMounted(() => {
                 <div v-for="ver in computedVersions" :key="ver.version_id" class="version-item">
                   <div class="version-number-badge" :style="ver.isActive ? 'background: #10b981;' : ''">v{{ ver.version_number }}</div>
                   <div class="version-details">
-                    <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
-                      {{ ver.file_name }}
-                      <span v-if="ver.isActive" style="font-size: 10px; color: #10b981; margin-left: 4px; font-weight: 800;">(Active)</span>
-                    </a>
+                    <div class="version-name-scroll-box" @wheel.passive="handleHorizontalWheel" :title="ver.file_name">
+                      <a :href="getPublicUrl(ver.file_path)" target="_blank" class="version-file-name">
+                        {{ ver.file_name }}
+                        <span v-if="ver.isActive" style="font-size: 10px; color: #10b981; margin-left: 4px; font-weight: 800;">(Active)</span>
+                      </a>
+                    </div>
                     <div class="version-meta-row">
                       <span>{{ getFileIcon(ver.file_type) }} {{ formatFileSize(ver.file_size) }}</span>
                       <span class="version-separator">·</span>
@@ -467,6 +480,9 @@ onMounted(() => {
 .asset-detail-page {
   padding: 32px 40px;
   min-height: 100vh;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
   font-family: 'Quicksand', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
@@ -509,14 +525,23 @@ onMounted(() => {
 
 .detail-content {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 24px;
   align-items: start;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 @media (max-width: 900px) { .detail-content { grid-template-columns: 1fr; } }
 
-.detail-left { display: flex; flex-direction: column; gap: 20px; }
+.detail-left {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  max-width: 100%;
+}
 
 /* File preview card */
 .file-preview-card {
@@ -524,6 +549,8 @@ onMounted(() => {
   border: 1px solid #edf0f4;
   border-radius: 12px;
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .file-preview-image img { width: 100%; max-height: 400px; object-fit: cover; }
@@ -543,6 +570,33 @@ onMounted(() => {
   gap: 4px;
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+}
+
+.file-name-scroll-box {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.file-name-scroll-box::-webkit-scrollbar {
+  height: 4px;
+}
+.file-name-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+.file-name-scroll-box::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 4px;
+}
+.file-name-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
 }
 
 .file-link {
@@ -550,9 +604,8 @@ onMounted(() => {
   color: #0152cc;
   font-weight: 600;
   text-decoration: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  display: inline-block;
 }
 
 .file-link:hover { text-decoration: underline; }
@@ -607,7 +660,13 @@ onMounted(() => {
 .status-badge.pending { background: #eff6ff; color: #3b82f6; }
 .status-badge.revision { background: #fef2f2; color: #ef4444; }
 
-.detail-right { display: flex; flex-direction: column; gap: 20px; }
+.detail-right {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  max-width: 100%;
+}
 
 /* Comments */
 .comments-section {
@@ -851,11 +910,38 @@ onMounted(() => {
   gap: 4px;
 }
 
+.version-name-scroll-box {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+  padding-bottom: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.version-name-scroll-box::-webkit-scrollbar {
+  height: 3px;
+}
+.version-name-scroll-box::-webkit-scrollbar-track {
+  background: transparent;
+}
+.version-name-scroll-box::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+}
+.version-name-scroll-box::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
+}
+
 .version-file-name {
   font-size: 13px;
   font-weight: 700;
   color: #1e293b;
   text-decoration: none;
+  white-space: nowrap;
+  display: inline-block;
 }
 
 .version-file-name:hover {
