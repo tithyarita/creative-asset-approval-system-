@@ -6,7 +6,7 @@ import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
 import { usePersonalNotesStore } from '../../stores/personalNotes'
-import { getUserTelegramChatId, BOT_USERNAME, notifyTelegramAssetUploaded } from '../../services/telegramService'
+import { getUserTelegramChatId, BOT_USERNAME, notifyTelegramAssetUploaded, notifyTelegramProjectCompleted } from '../../services/telegramService'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -592,6 +592,68 @@ const timelineScheduleGroups = computed(() => {
   ].filter(g => g.show)
 })
 
+// Project status synchronization based on tasks and deliverables
+async function syncProjectStatus(projectId) {
+  if (!projectId) return
+  try {
+    const { data: allTasks, error: tasksError } = await supabase
+      .from('project_tasks')
+      .select('status')
+      .eq('project_id', projectId)
+    if (tasksError) throw tasksError
+
+    const { data: allAssets } = await supabase
+      .from('assets')
+      .select('status')
+      .eq('project_id', projectId)
+
+    const taskStatuses = (allTasks || []).map(t => t.status)
+    const assetStatuses = (allAssets || []).map(a => a.status)
+
+    let dbProjectStatus = 'In Progress'
+
+    const allApproved = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Approved' || s === 'Completed')) ||
+      (assetStatuses.length > 0 && assetStatuses.every(s => s === 'Approved'))
+    const allPending = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Pending')) &&
+      (!assetStatuses || assetStatuses.length === 0)
+
+    if (allApproved) {
+      dbProjectStatus = 'Approved'
+    } else if (allPending) {
+      dbProjectStatus = 'Pending'
+    } else {
+      dbProjectStatus = 'In Progress'
+    }
+
+    await supabase
+      .from('projects')
+      .update({ status: dbProjectStatus })
+      .eq('project_id', projectId)
+
+    const proj = projects.value.find(p => p.project_id === projectId)
+    if (proj) {
+      proj.status = dbProjectStatus
+    }
+
+    if (dbProjectStatus === 'Approved') {
+      const { data: projData } = await supabase
+        .from('projects')
+        .select('project_name, client_name')
+        .eq('project_id', projectId)
+        .single()
+      if (projData) {
+        notifyTelegramProjectCompleted({
+          projectId,
+          projectName: projData.project_name,
+          clientName: projData.client_name,
+        }).catch(e => console.warn('notifyTelegramProjectCompleted error:', e))
+      }
+    }
+  } catch (err) {
+    console.error('syncProjectStatus error:', err)
+  }
+}
+
 // Quick inline task status update
 async function changeTaskStatus(task, newStatus) {
   if (!task || task.status === newStatus) return
@@ -617,6 +679,10 @@ async function changeTaskStatus(task, newStatus) {
     }
     task.status = newStatus
     task.timeline = getTaskTimelineInfo(task)
+
+    if (task.project_id) {
+      await syncProjectStatus(task.project_id)
+    }
   } catch (err) {
     console.error('Failed to update task status:', err)
     alert('Could not update task status: ' + (err.message || err))
@@ -853,6 +919,8 @@ async function submitTaskDeliverable() {
     // 5. Always move task status to 'Submitted' after deliverable upload
     if (taskAutoMoveStatus.value) {
       await changeTaskStatus(task, 'Submitted')
+    } else if (task.project_id) {
+      await syncProjectStatus(task.project_id)
     }
 
     showTaskUploadModal.value = false
@@ -874,7 +942,7 @@ const activeTasksCount = computed(() => tasks.value.filter(t => t.status !== 'Ap
 const pendingReviewCount = computed(() => assets.value.filter(a => a.status === 'Pending' || a.status === 'Review Required' || a.status === 'In Progress').length)
 const revisionCount = computed(() => assets.value.filter(a => a.status === 'Revision' || a.status === 'Revision Requested').length)
 const approvedCount = computed(() => assets.value.filter(a => a.status === 'Approved').length)
-const completedProjectsCount = computed(() => projects.value.filter(p => p.status === 'Completed').length)
+const completedProjectsCount = computed(() => projects.value.filter(p => p.status === 'Completed' || p.status === 'Approved').length)
 
 // Urgent revision assets
 const revisionAssets = computed(() => assets.value.filter(a => a.status === 'Revision' || a.status === 'Revision Requested'))
@@ -883,7 +951,7 @@ const revisionAssets = computed(() => assets.value.filter(a => a.status === 'Rev
 const recentAssets = computed(() => assets.value.slice(0, 4))
 
 // Completed Project History preview
-const completedProjectsList = computed(() => projects.value.filter(p => p.status === 'Completed').slice(0, 3))
+const completedProjectsList = computed(() => projects.value.filter(p => p.status === 'Completed' || p.status === 'Approved').slice(0, 3))
 
 function timeAgo(dateStr) {
   if (!dateStr) return ''

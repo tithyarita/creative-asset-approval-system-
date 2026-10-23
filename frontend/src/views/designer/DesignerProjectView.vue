@@ -6,7 +6,7 @@ import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth'
 import { resolveProjectStatus } from '../../utils/projectStatus.js'
-import { notifyTelegramAssetUploaded } from '../../services/telegramService'
+import { notifyTelegramAssetUploaded, notifyTelegramProjectCompleted } from '../../services/telegramService'
 import ProjectGantt from '../../components/ProjectGantt.vue'
 
 const router = useRouter()
@@ -58,11 +58,59 @@ let realtimeSubscription = null
 // =========================================================================
 // COMPUTED & STATS
 // =========================================================================
+function normalizeTaskStatus(status) {
+  if (!status) return 'Pending'
+  const s = String(status).trim()
+  if (s === 'Completed' || s === 'Complete') return 'Submitted'
+  if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback', 'Revise'].includes(s)) return 'Revise'
+  if (['Approval', 'Approved', 'Under Review'].includes(s)) return 'Approved'
+  if (['In Progress', 'Progressing'].includes(s)) return 'In Progress'
+  if (['Planning', 'Pending'].includes(s)) return 'Pending'
+  if (s === 'Submitted') return 'Submitted'
+  return s
+}
+
+function correlateTasksWithAssets(tasks, assets) {
+  if (!tasks || tasks.length === 0) return []
+  return tasks.map(task => {
+    // Find asset that matches this task specifically by task_id or by name
+    const matchingAsset = (assets || []).find(a =>
+      (a.task_id && task.task_id && a.task_id === task.task_id) ||
+      (a.project_id === task.project_id && (
+        (a.asset_name && task.task_name && a.asset_name.toLowerCase().trim() === task.task_name.toLowerCase().trim()) ||
+        (a.asset_name && task.task_name && a.asset_name.toLowerCase().includes(task.task_name.toLowerCase())) ||
+        (a.asset_name && task.task_name && task.task_name.toLowerCase().includes(a.asset_name.toLowerCase()))
+      ))
+    )
+
+    let resolvedStatus = normalizeTaskStatus(task.status)
+
+    if (matchingAsset) {
+      if (matchingAsset.status === 'Approved') {
+        resolvedStatus = 'Approved'
+      } else if (['Revision', 'Revision Requested', 'Needs Revision', 'Feedback'].includes(matchingAsset.status)) {
+        resolvedStatus = 'Revise'
+      } else if (matchingAsset.status === 'Pending' || matchingAsset.status === 'Draft') {
+        if (resolvedStatus !== 'Revise') {
+          resolvedStatus = 'Submitted'
+        }
+      }
+    }
+
+    return {
+      ...task,
+      status: resolvedStatus,
+      matchingAsset: matchingAsset || null
+    }
+  })
+}
+
 function formatProjectStatusLabel(status, hasFeedback = false) {
   if (hasFeedback) return 'Feedback'
   if (!status) return 'Pending'
   const s = status.toLowerCase()
   if (s === 'pending' || s === 'planning') return 'Pending'
+  if (s === 'waiting for feedback' || s === 'submitted') return 'Waiting for Feedback'
   if (s === 'in progress' || s === 'progressing' || s === 'in production') return 'Progressing'
   if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'Approved'
   if (s === 'feedback' || s === 'needs feedback' || s === 'revision') return 'Feedback'
@@ -74,7 +122,10 @@ const stats = computed(() => {
   const all = projects.value || []
   return {
     all: all.length,
-    pending: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Pending').length,
+    pending: all.filter(p => {
+      const lbl = formatProjectStatusLabel(p.status, p.hasFeedback)
+      return lbl === 'Pending' || lbl === 'Waiting for Feedback'
+    }).length,
     progressing: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Progressing').length,
     approved: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Approved').length,
     feedback: all.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === 'Feedback').length,
@@ -88,7 +139,13 @@ const filteredProjects = computed(() => {
 
   // 1. Status Tab filter
   if (selectedStatusTab.value !== 'all') {
-    list = list.filter(p => formatProjectStatusLabel(p.status, p.hasFeedback) === selectedStatusTab.value)
+    list = list.filter(p => {
+      const lbl = formatProjectStatusLabel(p.status, p.hasFeedback)
+      if (selectedStatusTab.value === 'Pending') {
+        return lbl === 'Pending' || lbl === 'Waiting for Feedback'
+      }
+      return lbl === selectedStatusTab.value
+    })
   }
 
   // 2. Search Query filter
@@ -139,6 +196,47 @@ const kanbanProjectColumns = computed(() => [
 // Derived status for modal display
 const derivedProjectStatus = computed(() => {
   if (!viewingProject.value) return { label: 'Pending', class: 'status-pending' }
+
+  if (viewingProject.value.clientApproved || viewingProject.value.status === 'Approved') {
+    return { label: 'Approved', class: 'status-approved' }
+  }
+
+  const tasks = projectTasks.value || []
+  const assets = projectAssets.value || []
+
+  if (tasks.length > 0) {
+    const statuses = tasks.map(t => t.status)
+    const allApproved = statuses.every(s => s === 'Approved' || s === 'Completed')
+    const anyRevision = statuses.some(s => s === 'Revise' || s === 'Revision')
+    const allSubmitted = (statuses.every(s => s === 'Submitted' || s === 'Approved' || s === 'Completed') && statuses.some(s => s === 'Submitted'))
+    const allPending = statuses.every(s => s === 'Pending')
+
+    if (allApproved) {
+      return { label: 'Approved', class: 'status-approved' }
+    }
+    if (anyRevision || viewingProject.value.hasFeedback) {
+      return { label: 'Feedback', class: 'status-feedback' }
+    }
+    if (allSubmitted) {
+      return { label: 'Waiting for Feedback', class: 'status-pending' }
+    }
+    if (allPending) {
+      return { label: 'Pending', class: 'status-pending' }
+    }
+    return { label: 'Progressing', class: 'status-progress' }
+  }
+
+  if (assets.length > 0) {
+    const aStatuses = assets.map(a => a.status)
+    const allApproved = aStatuses.every(s => s === 'Approved')
+    const anyRevision = aStatuses.some(s => s === 'Revision')
+    const allSubmitted = aStatuses.every(s => s === 'Pending' || s === 'Draft' || s === 'Approved')
+
+    if (allApproved) return { label: 'Approved', class: 'status-approved' }
+    if (anyRevision || viewingProject.value.hasFeedback) return { label: 'Feedback', class: 'status-feedback' }
+    if (allSubmitted) return { label: 'Waiting for Feedback', class: 'status-pending' }
+  }
+
   const formatted = formatProjectStatusLabel(viewingProject.value.status, viewingProject.value.hasFeedback)
   return {
     label: formatted,
@@ -267,10 +365,11 @@ async function fetchProjects() {
         for (const task of tasks) {
           const pid = task.project_id
           if (!taskCountMap[pid]) {
-            taskCountMap[pid] = { total: 0, completed: 0 }
+            taskCountMap[pid] = { total: 0, completed: 0, statuses: [] }
           }
           taskCountMap[pid].total++
-          if (task.status === 'Completed') {
+          taskCountMap[pid].statuses.push(task.status)
+          if (task.status === 'Completed' || task.status === 'Approved') {
             taskCountMap[pid].completed++
           }
 
@@ -283,16 +382,19 @@ async function fetchProjects() {
       }
     }
 
-    // Fetch asset count per project
+    // Fetch asset count and statuses per project
     const assetCountMap = {}
+    const assetStatusesMap = {}
     const { data: allAssets } = await supabase
       .from('assets')
-      .select('project_id')
+      .select('project_id, status')
       .in('project_id', projectIds)
 
     if (allAssets) {
       for (const a of allAssets) {
         assetCountMap[a.project_id] = (assetCountMap[a.project_id] || 0) + 1
+        if (!assetStatusesMap[a.project_id]) assetStatusesMap[a.project_id] = []
+        if (a.status) assetStatusesMap[a.project_id].push(a.status)
       }
     }
     
@@ -308,12 +410,44 @@ async function fetchProjects() {
       }
       const pid = p.project_id
       const earliestTaskDue = dueDateMap[pid] || p.end_date
-      const taskStats = taskCountMap[pid] || { total: 0, completed: 0 }
+      const taskStats = taskCountMap[pid] || { total: 0, completed: 0, statuses: [] }
       const calculatedProgress = taskStats.total > 0
         ? Math.round((taskStats.completed / taskStats.total) * 100)
         : getProgressFromStatus(p.status)
 
-      const resolvedStatus = resolveProjectStatus(p.status, p.start_date)
+      let resolvedStatus = resolveProjectStatus(p.status, p.start_date)
+      const pAssetStatuses = assetStatusesMap[pid] || []
+
+      if (approvedProjectIds.has(pid) || p.status === 'Approved') {
+        resolvedStatus = 'Approved'
+      } else if (taskStats.total > 0) {
+        const statuses = taskStats.statuses
+        const allApproved = statuses.every(s => s === 'Approved' || s === 'Completed')
+        const anyRevision = statuses.some(s => s === 'Revise' || s === 'Revision') || pAssetStatuses.some(s => s === 'Revision')
+        const allSubmitted = (statuses.every(s => s === 'Submitted' || s === 'Approved' || s === 'Completed') && statuses.some(s => s === 'Submitted')) ||
+          (pAssetStatuses.length > 0 && pAssetStatuses.every(s => s === 'Pending' || s === 'Draft' || s === 'Approved'))
+        const allPending = statuses.every(s => s === 'Pending') && pAssetStatuses.length === 0
+
+        if (allApproved) {
+          resolvedStatus = 'Approved'
+        } else if (anyRevision || feedbackProjectIds.has(pid)) {
+          resolvedStatus = 'Feedback'
+        } else if (allSubmitted) {
+          resolvedStatus = 'Waiting for Feedback'
+        } else if (allPending) {
+          resolvedStatus = 'Pending'
+        } else {
+          resolvedStatus = 'Progressing'
+        }
+      } else if (pAssetStatuses.length > 0) {
+        const allApproved = pAssetStatuses.every(s => s === 'Approved')
+        const anyRevision = pAssetStatuses.some(s => s === 'Revision')
+        const allSubmitted = pAssetStatuses.every(s => s === 'Pending' || s === 'Draft' || s === 'Approved')
+
+        if (allApproved) resolvedStatus = 'Approved'
+        else if (anyRevision || feedbackProjectIds.has(pid)) resolvedStatus = 'Feedback'
+        else if (allSubmitted) resolvedStatus = 'Waiting for Feedback'
+      }
 
       return {
         id: p.project_id || p.id,
@@ -358,12 +492,12 @@ async function fetchProjects() {
 // =========================================================================
 // PROJECT DETAIL ACTIONS & TABS
 // =========================================================================
-function openDetailModal(proj, defaultTab = 'overview') {
+async function openDetailModal(proj, defaultTab = 'overview') {
   viewingProject.value = proj
   activeDetailTab.value = defaultTab
   showDetailModal.value = true
-  fetchProjectAssets(proj.project_id)
-  fetchProjectTasks(proj.project_id)
+  await fetchProjectAssets(proj.project_id)
+  await fetchProjectTasks(proj.project_id)
   fetchAssetComments(proj.project_id)
 }
 
@@ -391,6 +525,11 @@ async function fetchProjectAssets(projectId) {
       uploaded_by: a.uploaded_by,
       task_id: a.task_id,
     }))
+
+    // Re-correlate existing tasks if already loaded
+    if (projectTasks.value && projectTasks.value.length > 0) {
+      projectTasks.value = correlateTasksWithAssets(projectTasks.value, projectAssets.value)
+    }
   } catch (err) {
     console.error('fetchProjectAssets error', err)
     projectAssets.value = []
@@ -409,7 +548,9 @@ async function fetchProjectTasks(projectId) {
       .eq('project_id', projectId)
       .order('created_at', { ascending: true })
     if (tasksError) throw tasksError
-    projectTasks.value = tasks || []
+
+    // Correlate tasks with projectAssets
+    projectTasks.value = correlateTasksWithAssets(tasks || [], projectAssets.value || [])
 
     if (projectTasks.value.length > 0) {
       const taskIds = projectTasks.value.map(t => t.task_id)
@@ -519,6 +660,72 @@ function formatTaskStatusBadge(status) {
   return map[status] || status
 }
 
+async function syncProjectStatus(projectId) {
+  if (!projectId) return
+  try {
+    const { data: allTasks, error: tasksError } = await supabase
+      .from('project_tasks')
+      .select('status')
+      .eq('project_id', projectId)
+    if (tasksError) throw tasksError
+
+    const { data: allAssets } = await supabase
+      .from('assets')
+      .select('status')
+      .eq('project_id', projectId)
+
+    const taskStatuses = (allTasks || []).map(t => t.status)
+    const assetStatuses = (allAssets || []).map(a => a.status)
+
+    let dbProjectStatus = 'In Progress'
+
+    const allApproved = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Approved' || s === 'Completed')) ||
+      (assetStatuses.length > 0 && assetStatuses.every(s => s === 'Approved'))
+    const allPending = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Pending')) &&
+      (!assetStatuses || assetStatuses.length === 0)
+
+    if (allApproved) {
+      dbProjectStatus = 'Approved'
+    } else if (allPending) {
+      dbProjectStatus = 'Pending'
+    } else {
+      dbProjectStatus = 'In Progress'
+    }
+
+    await supabase
+      .from('projects')
+      .update({ status: dbProjectStatus })
+      .eq('project_id', projectId)
+
+    if (viewingProject.value && viewingProject.value.project_id === projectId) {
+      viewingProject.value.status = dbProjectStatus
+    }
+    const proj = projects.value.find(p => p.project_id === projectId)
+    if (proj) {
+      proj.status = dbProjectStatus
+      proj.statusClass = getStatusClass(dbProjectStatus)
+      proj.barColor = getStatusColor(dbProjectStatus)
+    }
+
+    if (dbProjectStatus === 'Approved') {
+      const { data: projData } = await supabase
+        .from('projects')
+        .select('project_name, client_name')
+        .eq('project_id', projectId)
+        .single()
+      if (projData) {
+        notifyTelegramProjectCompleted({
+          projectId,
+          projectName: projData.project_name,
+          clientName: projData.client_name,
+        }).catch(e => console.warn('notifyTelegramProjectCompleted error:', e))
+      }
+    }
+  } catch (err) {
+    console.error('syncProjectStatus error', err)
+  }
+}
+
 async function updateTaskStatus(task, newStatus) {
   if (!isMyAssignedTask(task)) {
     console.warn('Cannot update status for tasks assigned to other designers')
@@ -542,32 +749,7 @@ async function updateTaskStatus(task, newStatus) {
     const projectId = task.project_id
     if (!projectId) return
 
-    const { data: allTasks, error: tasksError } = await supabase
-      .from('project_tasks')
-      .select('status')
-      .eq('project_id', projectId)
-    if (tasksError) throw tasksError
-
-    const taskStatuses = (allTasks || []).map(t => t.status)
-    let newProjectStatus = 'Pending'
-
-    if (taskStatuses.some(s => s === 'In Progress')) {
-      newProjectStatus = 'In Progress'
-    } else if (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Completed')) {
-      newProjectStatus = 'Completed'
-    }
-
-    await supabase
-      .from('projects')
-      .update({ status: newProjectStatus })
-      .eq('project_id', projectId)
-
-    const proj = projects.value.find(p => p.project_id === projectId)
-    if (proj) {
-      proj.status = newProjectStatus
-      proj.statusClass = getStatusClass(newProjectStatus)
-      proj.barColor = getStatusColor(newProjectStatus)
-    }
+    await syncProjectStatus(projectId)
   } catch (err) {
     console.error('updateTaskStatus error', err)
   }
@@ -702,48 +884,117 @@ async function submitQuickAsset() {
     const { data: urlData } = supabase.storage.from('assets').getPublicUrl(storagePath)
     const publicUrl = urlData?.publicUrl || storagePath
 
-    const { data: insertedAsset, error: insertErr } = await supabase
-      .from('assets')
-      .insert({
-        asset_name: quickAssetName.value.trim() || file.name,
-        project_id: projectId,
-        file_name: file.name,
-        file_path: publicUrl,
-        file_size: file.size,
-        file_type: file.type,
-        uploaded_by: authStore.user?.id,
-        status: 'Pending',
-        current_version: 1,
-      })
-      .select()
-      .single()
-    if (insertErr) throw insertErr
+    let finalAsset = null
+    const targetName = quickAssetName.value.trim() || file.name
+    const linkedTaskId = selectedTaskObjectForQuick.value?.task_id || null
 
-    // Also record v1 in asset_versions table
-    if (insertedAsset?.asset_id) {
-      try {
-        await supabase.from('asset_versions').insert({
-          asset_id: insertedAsset.asset_id,
-          version_number: 1,
+    // Check if asset already exists for this task or name
+    const existingAsset = (projectAssets.value || []).find(a =>
+      (linkedTaskId && a.task_id === linkedTaskId) ||
+      (a.project_id === projectId && a.asset_name && targetName && a.asset_name.toLowerCase().trim() === targetName.toLowerCase().trim())
+    )
+
+    if (existingAsset) {
+      const curVersion = existingAsset.current_version || 1
+      const nextVersion = curVersion + 1
+
+      // 1. Archive prior version if not present
+      const { data: verCheck } = await supabase
+        .from('asset_versions')
+        .select('version_id')
+        .eq('asset_id', existingAsset.asset_id)
+        .eq('version_number', curVersion)
+
+      if (!verCheck || verCheck.length === 0) {
+        await supabase
+          .from('asset_versions')
+          .insert({
+            asset_id: existingAsset.asset_id,
+            version_number: curVersion,
+            uploaded_by: existingAsset.uploaded_by || authStore.user?.id,
+            file_name: existingAsset.file_name,
+            file_path: existingAsset.file_path,
+            file_type: existingAsset.file_type || 'application/octet-stream',
+            file_size: existingAsset.file_size || 0,
+          })
+      }
+
+      // 2. Update existing asset row
+      const { data: updatedAsset, error: updateAssetError } = await supabase
+        .from('assets')
+        .update({
+          file_name: file.name,
+          file_path: publicUrl,
+          file_size: file.size,
+          file_type: file.type || 'application/octet-stream',
+          current_version: nextVersion,
+          status: 'Pending',
+          task_id: linkedTaskId || existingAsset.task_id,
+          updated_at: new Date().toISOString()
+        })
+        .eq('asset_id', existingAsset.asset_id)
+        .select()
+        .single()
+      if (updateAssetError) throw updateAssetError
+      finalAsset = updatedAsset
+
+      // 3. Insert new version record
+      await supabase
+        .from('asset_versions')
+        .insert({
+          asset_id: existingAsset.asset_id,
+          version_number: nextVersion,
           uploaded_by: authStore.user?.id,
           file_name: file.name,
           file_path: publicUrl,
           file_type: file.type || 'application/octet-stream',
           file_size: file.size,
         })
-      } catch (verErr) {
-        console.warn('asset_versions insert notice:', verErr)
+    } else {
+      const { data: insertedAsset, error: insertErr } = await supabase
+        .from('assets')
+        .insert({
+          asset_name: targetName,
+          project_id: projectId,
+          task_id: linkedTaskId,
+          file_name: file.name,
+          file_path: publicUrl,
+          file_size: file.size,
+          file_type: file.type || 'application/octet-stream',
+          uploaded_by: authStore.user?.id,
+          status: 'Pending',
+          current_version: 1,
+        })
+        .select()
+        .single()
+      if (insertErr) throw insertErr
+      finalAsset = insertedAsset
+
+      if (insertedAsset?.asset_id) {
+        try {
+          await supabase.from('asset_versions').insert({
+            asset_id: insertedAsset.asset_id,
+            version_number: 1,
+            uploaded_by: authStore.user?.id,
+            file_name: file.name,
+            file_path: publicUrl,
+            file_type: file.type || 'application/octet-stream',
+            file_size: file.size,
+          })
+        } catch (verErr) {
+          console.warn('asset_versions insert notice:', verErr)
+        }
       }
     }
 
-    // If task was linked and was 'Pending', advance to 'In Progress'
-    if (selectedTaskObjectForQuick.value && selectedTaskObjectForQuick.value.status === 'Pending') {
+    // Advance linked task status to 'Submitted'
+    if (selectedTaskObjectForQuick.value) {
       try {
         await supabase
           .from('project_tasks')
-          .update({ status: 'In Progress' })
+          .update({ status: 'Submitted' })
           .eq('task_id', selectedTaskObjectForQuick.value.task_id)
-        await fetchProjectTasks(projectId)
+        selectedTaskObjectForQuick.value.status = 'Submitted'
       } catch (taskErr) {
         console.warn('Could not auto-advance task status:', taskErr)
       }
@@ -751,13 +1002,13 @@ async function submitQuickAsset() {
 
     // Dispatch Telegram notification directly to Creative Lead & Broadcast
     notifyTelegramAssetUploaded({
-      assetId: insertedAsset?.asset_id,
-      assetName: quickAssetName.value.trim() || file.name,
+      assetId: finalAsset?.asset_id,
+      assetName: targetName,
       projectId: projectId,
       projectName: viewingProject.value?.name,
       uploaderId: authStore.user?.id,
       uploaderName: currentUserName.value || authStore.userName || authStore.user?.email,
-      version: 1,
+      version: finalAsset?.current_version || 1,
     }).catch(e => console.warn('Telegram notification error:', e))
 
     showQuickAssetModal.value = false
@@ -766,6 +1017,8 @@ async function submitQuickAsset() {
     selectedTaskIdForQuick.value = ''
     selectedTaskObjectForQuick.value = null
     await fetchProjectAssets(projectId)
+    await fetchProjectTasks(projectId)
+    await syncProjectStatus(projectId)
     await fetchProjects()
   } catch (err) {
     console.error('submitQuickAsset error:', err)
@@ -788,7 +1041,7 @@ function formatAssetStatusLabel(status) {
 
 function getStatusClass(status) {
   const s = (status || '').toLowerCase()
-  if (s === 'pending' || s === 'planning') return 'status-pending'
+  if (s === 'pending' || s === 'planning' || s === 'waiting for feedback') return 'status-pending'
   if (s === 'in progress' || s === 'progressing' || s === 'in production') return 'status-progress'
   if (s === 'approval' || s === 'approved' || s === 'ready for client') return 'status-approved'
   if (s === 'feedback' || s === 'needs feedback' || s === 'revision') return 'status-feedback'
@@ -1549,10 +1802,24 @@ onBeforeUnmount(() => {
                     <button
                       v-if="isMyAssignedTask(task)"
                       class="btn-task-upload-shortcut"
+                      :class="{
+                        'action-revise': task.status === 'Revise',
+                        'action-submitted': task.status === 'Submitted',
+                        'action-approved': task.status === 'Approved'
+                      }"
                       @click="openQuickAssetModal(task)"
-                      title="Submit Deliverable for this task"
+                      :title="task.status === 'Revise' || task.status === 'Submitted' ? 'Update Deliverable for this task' : 'Submit Deliverable for this task'"
                     >
-                      <span>📤</span> Deliver
+                      <svg v-if="task.status === 'Revise'" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+                      </svg>
+                      <svg v-else-if="task.status === 'Approved'" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                      <svg v-else viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                      </svg>
+                      <span>{{ task.status === 'Revise' ? 'Update Deliverable' : (task.status === 'Submitted' ? 'Update Deliverable' : (task.status === 'Approved' ? '✓ Approved' : 'Deliver')) }}</span>
                     </button>
                     <!-- Read-only status badge if not assigned to current designer -->
                     <span
@@ -1628,10 +1895,15 @@ onBeforeUnmount(() => {
                         <button
                           v-if="isMyAssignedTask(task)"
                           class="btn-task-upload-shortcut mini"
+                          :class="{
+                            'action-revise': task.status === 'Revise',
+                            'action-submitted': task.status === 'Submitted',
+                            'action-approved': task.status === 'Approved'
+                          }"
                           @click.stop="openQuickAssetModal(task)"
-                          title="Submit Deliverable"
+                          :title="task.status === 'Revise' || task.status === 'Submitted' ? 'Update Deliverable' : 'Submit Deliverable'"
                         >
-                          📤
+                          {{ task.status === 'Approved' ? '✓' : (task.status === 'Revise' || task.status === 'Submitted' ? '↑' : '📤') }}
                         </button>
                       </div>
                     </div>
@@ -3726,9 +3998,9 @@ button, input, select, textarea {
 .btn-task-upload-shortcut {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   background: #eff6ff;
   border: 1px solid #bfdbfe;
   color: #2563eb;
@@ -3743,6 +4015,37 @@ button, input, select, textarea {
   background: #2563eb;
   color: #ffffff;
   border-color: #2563eb;
+}
+.btn-task-upload-shortcut.action-submitted {
+  background: #0284c7;
+  color: #ffffff;
+  border-color: #0284c7;
+}
+.btn-task-upload-shortcut.action-submitted:hover {
+  background: #0369a1;
+  border-color: #0369a1;
+}
+.btn-task-upload-shortcut.action-revise {
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  color: #ffffff;
+  border-color: #ea580c;
+  box-shadow: 0 2px 8px rgba(234, 88, 12, 0.35);
+  font-weight: 800;
+}
+.btn-task-upload-shortcut.action-revise:hover {
+  background: linear-gradient(135deg, #ea580c, #c2410c);
+  border-color: #c2410c;
+}
+.btn-task-upload-shortcut.action-approved {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+  cursor: default;
+}
+.btn-task-upload-shortcut.action-approved:hover {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
 }
 .btn-task-upload-shortcut.mini {
   height: auto;
