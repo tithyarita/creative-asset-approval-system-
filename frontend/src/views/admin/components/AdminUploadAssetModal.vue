@@ -244,8 +244,8 @@ onMounted(() => {
       </div>
       <form @submit.prevent="uploadAssetFromDashboard" class="modal-body-form">
         <div class="form-group">
-          <label>Project <span class="req">*</span></label>
-          <select v-model="uploadAssetForm.project_id" @change="onProjectChange" required>
+          <label for="uploadAssetProjectSelect">Project <span class="req">*</span></label>
+          <select id="uploadAssetProjectSelect" name="project_id" v-model="uploadAssetForm.project_id" @change="onProjectChange" required>
             <option value="">-- Select Project --</option>
             <option v-for="project in uploadProjects" :key="project.project_id" :value="project.project_id">
               {{ project.project_name }}
@@ -254,8 +254,10 @@ onMounted(() => {
         </div>
 
         <div v-if="uploadAssetForm.project_id" class="form-group">
-          <label>Select Project Task Name</label>
+          <label for="uploadAssetTaskSelect">Select Project Task Name</label>
           <select
+            id="uploadAssetTaskSelect"
+            name="task_id"
             v-if="!tasksLoading && projectTasks.length > 0"
             :value="selectedTaskId"
             @change="onSelectTask($event.target.value)"
@@ -272,14 +274,14 @@ onMounted(() => {
         </div>
 
         <div class="form-group">
-          <label>Asset Name <span class="req">*</span></label>
-          <input v-model="uploadAssetForm.asset_name" type="text" placeholder="e.g., Hero Banner v1" required />
+          <label for="uploadAssetNameInput">Asset Name <span class="req">*</span></label>
+          <input id="uploadAssetNameInput" name="asset_name" v-model="uploadAssetForm.asset_name" type="text" placeholder="e.g., Hero Banner v1" required />
           <span v-if="selectedTaskObject" style="font-size: 11px; color: #64748b; font-style: italic;">Auto-filled from task name. You can refine or edit if needed.</span>
         </div>
         <div class="form-group">
           <label>File <span class="req">*</span></label>
           <div class="file-upload-wrapper">
-            <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg" @change="handleUploadAssetFileChange" class="file-input" id="dashboardAssetUpload" />
+            <input type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.psd,.ai,.svg" @change="handleUploadAssetFileChange" class="file-input" id="dashboardAssetUpload" name="asset_file" />
             <label for="dashboardAssetUpload" class="file-upload-label">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
               {{ uploadAssetFile ? uploadAssetFile.name : 'Choose file' }}
@@ -293,7 +295,7 @@ onMounted(() => {
         <div class="form-group">
           <label>Cover Image (optional)</label>
           <div class="file-upload-wrapper">
-            <input type="file" accept="image/*" @change="handleUploadAssetCoverChange" class="file-input" id="dashboardAssetCover" />
+            <input type="file" accept="image/*" @change="handleUploadAssetCoverChange" class="file-input" id="dashboardAssetCover" name="asset_cover" />
             <label for="dashboardAssetCover" class="file-upload-label">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
               {{ uploadAssetCoverFile ? uploadAssetCoverFile.name : 'Choose cover image' }}

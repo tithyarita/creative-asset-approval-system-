@@ -279,7 +279,10 @@ async function fetchProjectData() {
     return
   }
 
-  loading.value = true
+  // Only show full loading spinner if initial project load has not completed
+  if (!project.value) {
+    loading.value = true
+  }
   try {
     const { data: pData, error: pError } = await supabase
       .from('projects')
@@ -329,6 +332,49 @@ async function fetchProjectData() {
     console.error('fetchProjectData error:', err)
   } finally {
     loading.value = false
+  }
+}
+
+// Lightweight updater for project row changes without re-fetching all tasks/assets
+async function fetchProjectDetailsOnly() {
+  const pId = projectId.value
+  if (!pId) return
+  try {
+    const { data: pData, error: pError } = await supabase
+      .from('projects')
+      .select('*')
+      .eq('project_id', pId)
+      .single()
+
+    if (!pError && pData) {
+      let filesArr = []
+      if (pData.projects_file) {
+        try {
+          filesArr = typeof pData.projects_file === 'string' ? JSON.parse(pData.projects_file) : pData.projects_file
+        } catch (e) {
+          filesArr = [pData.projects_file]
+        }
+      }
+
+      project.value = {
+        id: pData.project_id,
+        project_id: pData.project_id,
+        name: pData.project_name,
+        client: pData.client_name,
+        description: pData.description || '',
+        manager: pData.manager_lead_name || 'Unassigned',
+        designer: pData.designer_name || '',
+        status: pData.status || 'Pending',
+        startDate: pData.start_date,
+        progress: pData.status === 'Completed' ? 100 : (pData.status === 'Approved' ? 80 : (pData.status === 'In Progress' ? 50 : 20)),
+        statusClass: getStatusClass(pData.status),
+        barColor: getStatusColor(pData.status),
+        projects_files: filesArr,
+        raw: pData
+      }
+    }
+  } catch (err) {
+    console.error('fetchProjectDetailsOnly error:', err)
   }
 }
 
@@ -545,7 +591,7 @@ onMounted(() => {
     realtimeSubscription = supabase
       .channel(`creative-project-detail-${pId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'projects', filter: `project_id=eq.${pId}` }, () => {
-        fetchProjectData()
+        fetchProjectDetailsOnly()
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks', filter: `project_id=eq.${pId}` }, () => {
         creativeStore.fetchProjectTasks(pId)
@@ -784,7 +830,14 @@ watch(() => route.params.projectId, (newId) => {
               <div v-if="taskViewMode !== 'timeline'" class="task-filter-toolbar">
                 <div class="task-search-box">
                   <svg viewBox="0 0 24 24" width="14" height="14" class="search-ico"><circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                  <input v-model="taskSearch" type="text" placeholder="Search tasks or designers..." class="task-search-input" />
+                  <input 
+                    id="taskSearchInput"
+                    name="taskSearch"
+                    v-model="taskSearch" 
+                    type="text" 
+                    placeholder="Search tasks or designers..." 
+                    class="task-search-input" 
+                  />
                 </div>
 
                 <div class="task-filter-pills">
@@ -1190,6 +1243,8 @@ watch(() => route.params.projectId, (newId) => {
               <!-- Sticky Comment Compose Box -->
               <div class="discussion-compose-box">
                 <textarea 
+                  id="newProjectComment"
+                  name="newProjectComment"
                   v-model="newProjectComment" 
                   rows="2" 
                   placeholder="Type a message or note... (Ctrl+Enter to send)" 
@@ -1304,6 +1359,8 @@ watch(() => route.params.projectId, (newId) => {
             </div>
             <div class="composer-input-row">
               <textarea 
+                id="modalDiscussionComment"
+                name="modalDiscussionComment"
                 ref="modalTextareaRef"
                 v-model="modalDiscussionComment" 
                 rows="3" 
@@ -1350,6 +1407,8 @@ watch(() => route.params.projectId, (newId) => {
             <div class="form-group">
               <label>Your Comment / Revision Note <span class="req">*</span></label>
               <textarea 
+                id="newAssetFeedbackComment"
+                name="newAssetFeedbackComment"
                 v-model="newAssetComment" 
                 rows="4" 
                 placeholder="Describe your review feedback or requested revisions..." 

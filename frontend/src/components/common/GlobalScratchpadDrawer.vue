@@ -173,6 +173,8 @@ function goToFullBoard() {
             </div>
 
             <textarea 
+              id="drawerScratchpadMemo"
+              name="drawerScratchpadMemo"
               v-model="memoContent" 
               class="scratchpad-textarea" 
               placeholder="Jot down quick hex colors, asset IDs, feedback snippets, meeting memos, or brainstorming ideas here..."
@@ -183,8 +185,10 @@ function goToFullBoard() {
           <!-- TAB 2: Quick Sticky Note Creator -->
           <div v-else-if="activeTab === 'sticky'" class="sticky-tab-pane">
             <div class="form-item">
-              <label>Sticky Note Title</label>
+              <label for="drawerStickyTitle">Sticky Note Title</label>
               <input 
+                id="drawerStickyTitle"
+                name="drawerStickyTitle"
                 v-model="stickyTitle" 
                 type="text" 
                 placeholder="e.g. 🎨 Neon Aesthetic Palette" 
@@ -193,8 +197,10 @@ function goToFullBoard() {
             </div>
 
             <div class="form-item">
-              <label>Note Content / Thoughts</label>
+              <label for="drawerStickyContent">Note Content / Thoughts</label>
               <textarea 
+                id="drawerStickyContent"
+                name="drawerStickyContent"
                 v-model="stickyContent" 
                 rows="4" 
                 placeholder="Type your note or bullet points..." 
@@ -232,6 +238,8 @@ function goToFullBoard() {
           <div v-else-if="activeTab === 'todo'" class="todo-tab-pane">
             <div class="quick-add-todo-row">
               <input 
+                id="drawerNewTodoInput"
+                name="drawerNewTodoInput"
                 v-model="newTodoText" 
                 type="text" 
                 placeholder="Add a fast task to your board..."

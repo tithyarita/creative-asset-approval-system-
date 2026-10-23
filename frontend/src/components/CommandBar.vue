@@ -279,6 +279,8 @@ onBeforeUnmount(() => {
             <line x1="21" y1="21" x2="16.65" y2="16.65"/>
           </svg>
           <input 
+            id="globalCommandBarSearch"
+            name="globalCommandBarSearch"
             ref="inputRef"
             v-model="searchQuery" 
             placeholder="Search projects, users, pages or type actions..." 

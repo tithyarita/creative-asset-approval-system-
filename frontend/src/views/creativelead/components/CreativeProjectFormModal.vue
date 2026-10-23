@@ -229,9 +229,11 @@ async function handleSubmit() {
             <div class="form-grid">
               <!-- Project Name -->
               <div class="form-group full-width">
-                <label class="form-label">Project Name <span class="req">*</span></label>
+                <label for="projectNameInput" class="form-label">Project Name <span class="req">*</span></label>
                 <div class="input-container">
                   <input
+                    id="projectNameInput"
+                    name="project_name"
                     v-model="form.project_name"
                     type="text"
                     placeholder="e.g., Summer Brand Refresh 2026"
@@ -243,9 +245,11 @@ async function handleSubmit() {
 
               <!-- Client Name -->
               <div class="form-group">
-                <label class="form-label">Client / Brand <span class="req">*</span></label>
+                <label for="clientNameInput" class="form-label">Client / Brand <span class="req">*</span></label>
                 <div class="input-container">
                   <input
+                    id="clientNameInput"
+                    name="client_name"
                     v-model="form.client_name"
                     type="text"
                     placeholder="e.g., Acme Innovations"
@@ -255,13 +259,11 @@ async function handleSubmit() {
                 </div>
               </div>
 
-
-
               <!-- Manager / Creative Lead -->
               <div class="form-group">
-                <label class="form-label">Creative Lead</label>
+                <label for="managerLeadSelect" class="form-label">Creative Lead</label>
                 <div class="input-container">
-                  <select v-model="form.manager_lead_name" class="form-select">
+                  <select id="managerLeadSelect" name="manager_lead_name" v-model="form.manager_lead_name" class="form-select">
                     <option value="">-- Select Creative Lead --</option>
                     <option v-for="u in usersList" :key="u.user_id" :value="u.name">
                       {{ u.name }} ({{ u.role || 'User' }})
@@ -272,17 +274,19 @@ async function handleSubmit() {
 
               <!-- Start Date -->
               <div class="form-group">
-                <label class="form-label">Start Date</label>
+                <label for="startDateInput" class="form-label">Start Date</label>
                 <div class="input-container">
-                  <input v-model="form.start_date" type="date" class="form-input" />
+                  <input id="startDateInput" name="start_date" v-model="form.start_date" type="date" class="form-input" />
                 </div>
               </div>
 
               <!-- Description -->
               <div class="form-group full-width">
-                <label class="form-label">Project Brief & Objectives</label>
+                <label for="projectDescTextarea" class="form-label">Project Brief & Objectives</label>
                 <div class="input-container">
                   <textarea
+                    id="projectDescTextarea"
+                    name="description"
                     v-model="form.description"
                     placeholder="Describe project deliverables, creative direction, target audience, or requirements..."
                     rows="3"
@@ -325,6 +329,7 @@ async function handleSubmit() {
                     @change="handleFilesChange"
                     class="file-input-hidden"
                     :id="project ? 'editProjectFilesInput' : 'createProjectFilesInput'"
+                    :name="project ? 'editProjectFiles' : 'createProjectFiles'"
                   />
                   <label :for="project ? 'editProjectFilesInput' : 'createProjectFilesInput'" class="dropzone-label">
                     <div class="upload-icon-circle">

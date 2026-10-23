@@ -330,6 +330,8 @@ onBeforeUnmount(() => {
               <path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
             </svg>
             <input
+              id="creativeProjectSearchInput"
+              name="creativeProjectSearch"
               v-model="searchQuery"
               type="text"
               placeholder="Search projects, clients, leads, or status..."
@@ -364,8 +366,8 @@ onBeforeUnmount(() => {
         <div class="controls-right">
           <!-- Sort Dropdown -->
           <div class="sort-selector-wrapper">
-            <span class="sort-label">Sort:</span>
-            <select v-model="sortOption" class="sort-select">
+            <label for="creativeProjectSortSelect" class="sort-label">Sort:</label>
+            <select id="creativeProjectSortSelect" name="creativeProjectSort" v-model="sortOption" class="sort-select">
               <option value="newest">Newest First</option>
               <option value="oldest">Oldest First</option>
               <option value="name-asc">Name (A → Z)</option>

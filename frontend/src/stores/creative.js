@@ -631,7 +631,7 @@ export const useCreativeStore = defineStore('creative', () => {
         file_path: a.file_path,
       }))
       
-      // Auto-sync project status from assets list
+      // Auto-sync project status from assets list only if status or completion date actually changed
       const { data: currentProj } = await supabase
         .from('projects')
         .select('status, completed_date, start_date')
@@ -639,13 +639,17 @@ export const useCreativeStore = defineStore('creative', () => {
         .single()
 
       const derived = getDerivedStatus(activeProjectAssets.value, currentProj?.status, currentProj?.start_date)
-      const updatePayload = { status: derived.label }
-      if (derived.label === 'Completed' && !currentProj?.completed_date) {
-        updatePayload.completed_date = new Date().toISOString()
-      }
-      await supabase.from('projects').update(updatePayload).eq('project_id', projectId)
+      const statusChanged = currentProj && currentProj.status !== derived.label
+      const needsCompletedDate = derived.label === 'Completed' && currentProj && !currentProj.completed_date
 
-      await fetchProjects(userId)
+      if (statusChanged || needsCompletedDate) {
+        const updatePayload = { status: derived.label }
+        if (needsCompletedDate) {
+          updatePayload.completed_date = new Date().toISOString()
+        }
+        await supabase.from('projects').update(updatePayload).eq('project_id', projectId)
+      }
+
       await fetchAssetComments(projectId, userId)
     } catch (err) {
       console.error('fetchProjectAssets error', err)

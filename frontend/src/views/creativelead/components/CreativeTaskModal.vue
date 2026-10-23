@@ -120,18 +120,31 @@ async function handleSave() {
       <form @submit.prevent="handleSave" class="modal-body-form">
         <div class="form-row">
           <div class="form-group" style="grid-column: span 2">
-            <label>Task Name <span class="req">*</span></label>
-            <input v-model="form.task_name" type="text" placeholder="e.g., Design homepage banner" required />
+            <label for="taskNameInput">Task Name <span class="req">*</span></label>
+            <input 
+              id="taskNameInput"
+              name="task_name"
+              v-model="form.task_name" 
+              type="text" 
+              placeholder="e.g., Design homepage banner" 
+              required 
+            />
           </div>
         </div>
         <div class="form-group" style="grid-column: span 2">
-          <label>Description</label>
-          <textarea v-model="form.description" placeholder="Brief description of the task..." rows="2"></textarea>
+          <label for="taskDescTextarea">Description</label>
+          <textarea 
+            id="taskDescTextarea"
+            name="description"
+            v-model="form.description" 
+            placeholder="Brief description of the task..." 
+            rows="2"
+          ></textarea>
         </div>
         <div class="form-row" style="grid-template-columns: 1fr 1fr 1fr;">
           <div class="form-group">
-            <label>Status</label>
-            <select v-model="form.status">
+            <label for="taskStatusSelect">Status</label>
+            <select id="taskStatusSelect" name="status" v-model="form.status">
               <option value="Pending">Pending</option>
               <option value="In Progress">In Progress</option>
               <option value="Submitted">Submitted</option>
@@ -139,19 +152,30 @@ async function handleSave() {
             </select>
           </div>
           <div class="form-group">
-            <label>Start Date</label>
-            <input v-model="form.start_date" type="date" />
+            <label for="taskStartDateInput">Start Date</label>
+            <input id="taskStartDateInput" name="start_date" v-model="form.start_date" type="date" />
           </div>
           <div class="form-group">
-            <label>Due Date</label>
-            <input v-model="form.due_date" type="date" />
+            <label for="taskDueDateInput">Due Date</label>
+            <input id="taskDueDateInput" name="due_date" v-model="form.due_date" type="date" />
           </div>
         </div>
         <div class="form-group" style="grid-column: span 2">
           <label>Assign Designers (select multiple)</label>
           <div class="designer-checkbox-list">
-            <label v-for="designer in designersList" :key="designer.user_id" class="designer-checkbox-item">
-              <input type="checkbox" :value="designer.user_id" v-model="form.designer_ids" />
+            <label 
+              v-for="designer in designersList" 
+              :key="designer.user_id" 
+              :for="'designer-check-' + designer.user_id"
+              class="designer-checkbox-item"
+            >
+              <input 
+                :id="'designer-check-' + designer.user_id"
+                :name="'designer_' + designer.user_id"
+                type="checkbox" 
+                :value="designer.user_id" 
+                v-model="form.designer_ids" 
+              />
               <span class="designer-checkbox-name">{{ designer.name }}</span>
               <span class="designer-checkbox-email">{{ designer.email }}</span>
             </label>

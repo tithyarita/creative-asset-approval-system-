@@ -1345,8 +1345,8 @@ onMounted(() => {
                   <div class="comment-asset-info">{{ asset.asset_name }}</div>
                 </div>
                 <div class="form-group">
-                  <label>Your Comment <span class="req">*</span></label>
-                  <textarea v-model="newComment" rows="4" placeholder="Enter your comment or feedback..." class="comment-textarea"></textarea>
+                  <label for="assetDetailNewComment">Your Comment <span class="req">*</span></label>
+                  <textarea id="assetDetailNewComment" name="assetDetailNewComment" v-model="newComment" rows="4" placeholder="Enter your comment or feedback..." class="comment-textarea"></textarea>
                 </div>
                 <div class="modal-actions">
                   <button type="button" class="btn-cancel" @click="showCommentModal = false">Cancel</button>
@@ -1458,6 +1458,8 @@ onMounted(() => {
                     Revision Feedback / Instructions <span class="req">*</span>
                   </label>
                   <textarea 
+                    id="revisionFeedbackTextarea"
+                    name="revisionFeedbackTextarea"
                     v-model="revisionFeedback" 
                     rows="4" 
                     placeholder="Provide clear, specific notes for the designer on what needs to be changed..."

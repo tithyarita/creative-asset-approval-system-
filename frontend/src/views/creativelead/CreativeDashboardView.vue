@@ -496,7 +496,14 @@ onBeforeUnmount(() => {
               <!-- Search -->
               <div class="timeline-search-box">
                 <svg viewBox="0 0 24 24" width="13" height="13" class="search-ico"><circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M21 21L16.65 16.65" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                <input v-model="searchQuery" type="text" placeholder="Filter projects or clients..." class="search-input-sm" />
+                <input 
+                  id="dashboardTimelineSearch"
+                  name="dashboardTimelineSearch"
+                  v-model="searchQuery" 
+                  type="text" 
+                  placeholder="Filter projects or clients..." 
+                  class="search-input-sm" 
+                />
               </div>
 
               <!-- Status Filter -->

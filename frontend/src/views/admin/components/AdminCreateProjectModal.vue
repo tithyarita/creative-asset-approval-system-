@@ -192,35 +192,35 @@ onMounted(() => {
       <form @submit.prevent="createProject" class="modal-body-form">
         <div class="form-row">
           <div class="form-group">
-            <label>Project Name <span class="req">*</span></label>
-            <input v-model="newProject.project_name" type="text" placeholder="e.g., Q1 Rebrand Campaign" required />
+            <label for="adminNewProjName">Project Name <span class="req">*</span></label>
+            <input id="adminNewProjName" name="project_name" v-model="newProject.project_name" type="text" placeholder="e.g., Q1 Rebrand Campaign" required />
           </div>
           <div class="form-group">
-            <label>Client Name <span class="req">*</span></label>
-            <input v-model="newProject.client_name" type="text" placeholder="e.g., Zenith Electronics" required />
+            <label for="adminNewProjClient">Client Name <span class="req">*</span></label>
+            <input id="adminNewProjClient" name="client_name" v-model="newProject.client_name" type="text" placeholder="e.g., Zenith Electronics" required />
           </div>
         </div>
         <div class="form-group">
-          <label>Description</label>
-          <textarea v-model="newProject.description" placeholder="Brief description..." rows="2"></textarea>
+          <label for="adminNewProjDesc">Description</label>
+          <textarea id="adminNewProjDesc" name="description" v-model="newProject.description" placeholder="Brief description..." rows="2"></textarea>
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Creative Lead</label>
-            <select v-model="newProject.manager_lead_name">
+            <label for="adminNewProjLead">Creative Lead</label>
+            <select id="adminNewProjLead" name="manager_lead_name" v-model="newProject.manager_lead_name">
               <option value="">-- Select --</option>
               <option v-for="u in creativeLeadsList" :key="u.user_id" :value="u.name">{{ u.name }}</option>
             </select>
           </div>
           <div class="form-group">
-            <label>Start Date</label>
-            <input v-model="newProject.start_date" type="date" />
+            <label for="adminNewProjStartDate">Start Date</label>
+            <input id="adminNewProjStartDate" name="start_date" v-model="newProject.start_date" type="date" />
           </div>
         </div>
         <div class="form-group">
           <label>Project Files (Image/Video/Doc)</label>
           <div class="file-upload-wrapper">
-            <input type="file" multiple accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleProjectFilesChange" class="file-input" id="createFiles" />
+            <input type="file" multiple accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" @change="handleProjectFilesChange" class="file-input" id="createFiles" name="project_files" />
             <label for="createFiles" class="file-upload-label">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15"/><path d="M17 8L12 3L7 8"/><path d="M12 3V15"/></svg>
               {{ projectFiles.length > 0 ? projectFiles.length + ' file(s) selected' : 'Choose files' }}

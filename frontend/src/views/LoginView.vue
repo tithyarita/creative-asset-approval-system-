@@ -330,8 +330,10 @@ async function handleForgotPasswordSubmit() {
             </div>
 
             <div class="fb-modal-input-group">
-              <label class="fb-modal-input-label">Work Email Address</label>
+              <label for="forgotEmailInput" class="fb-modal-input-label">Work Email Address</label>
               <input
+                id="forgotEmailInput"
+                name="forgotEmail"
                 v-model="forgotEmail"
                 type="email"
                 placeholder="name@company.com"

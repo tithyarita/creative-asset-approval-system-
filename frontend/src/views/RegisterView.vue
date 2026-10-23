@@ -95,8 +95,8 @@
             </div>
 
             <div class="form-group terms-group">
-              <label class="checkbox-label">
-                <input type="checkbox" v-model="form.acceptTerms" required />
+              <label for="acceptTermsCheckbox" class="checkbox-label">
+                <input id="acceptTermsCheckbox" name="acceptTerms" type="checkbox" v-model="form.acceptTerms" required />
                 <span class="checkbox-custom"></span>
                 <span class="checkbox-text">I agree to <a href="#" class="terms-link">Terms</a> & <a href="#" class="terms-link">Privacy</a></span>
               </label>

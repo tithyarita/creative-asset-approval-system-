@@ -1,5 +1,7 @@
 <script setup>
-defineProps({
+import { computed } from 'vue'
+
+const props = defineProps({
   modelValue: {
     type: [String, Number],
     default: '',
@@ -31,7 +33,29 @@ defineProps({
   rows: {
     type: [String, Number],
     default: 3,
+  },
+  id: {
+    type: String,
+    default: '',
+  },
+  name: {
+    type: String,
+    default: '',
   }
+})
+
+const computedId = computed(() => {
+  if (props.id) return props.id
+  if (props.name) return props.name
+  if (props.label) return 'input-' + props.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  return undefined
+})
+
+const computedName = computed(() => {
+  if (props.name) return props.name
+  if (props.id) return props.id
+  if (props.label) return props.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')
+  return undefined
 })
 
 const emit = defineEmits(['update:modelValue', 'change'])
@@ -47,12 +71,14 @@ function onChange(event) {
 
 <template>
   <div class="input-wrapper" :class="{ 'has-error': error }">
-    <label v-if="label" class="input-label">
+    <label v-if="label" :for="computedId" class="input-label">
       {{ label }} <span v-if="required" class="required-star">*</span>
     </label>
 
     <template v-if="type === 'textarea'">
       <textarea
+        :id="computedId"
+        :name="computedName"
         :value="modelValue"
         @input="onInput"
         :placeholder="placeholder"
@@ -64,6 +90,8 @@ function onChange(event) {
 
     <template v-else-if="type === 'select'">
       <select
+        :id="computedId"
+        :name="computedName"
         :value="modelValue"
         @change="onChange"
         @input="onInput"
@@ -83,6 +111,8 @@ function onChange(event) {
 
     <template v-else>
       <input
+        :id="computedId"
+        :name="computedName"
         :type="type"
         :value="modelValue"
         @input="onInput"
