@@ -680,6 +680,36 @@ async function changeTaskStatus(task, newStatus) {
     task.status = newStatus
     task.timeline = getTaskTimelineInfo(task)
 
+    // Synchronize matching asset row in assets table
+    try {
+      let targetAssetStatus = 'Pending'
+      if (newStatus === 'In Progress') targetAssetStatus = 'In Progress'
+      else if (newStatus === 'Pending') targetAssetStatus = 'Pending'
+      else if (newStatus === 'Submitted') targetAssetStatus = 'Pending'
+      else if (newStatus === 'Revise') targetAssetStatus = 'Revision'
+      else if (newStatus === 'Approved') targetAssetStatus = 'Approved'
+
+      if (task.project_id && task.task_name) {
+        const { data: nameAssets } = await supabase
+          .from('assets')
+          .select('asset_id, asset_name')
+          .eq('project_id', task.project_id)
+        if (nameAssets && nameAssets.length > 0) {
+          const tClean = task.task_name.toLowerCase().trim()
+          const matched = nameAssets.filter(a => {
+            const aClean = (a.asset_name || '').toLowerCase().trim()
+            return aClean === tClean || aClean.includes(tClean) || tClean.includes(aClean)
+          })
+          if (matched.length > 0) {
+            const aIds = matched.map(a => a.asset_id)
+            await supabase.from('assets').update({ status: targetAssetStatus, updated_at: new Date().toISOString() }).in('asset_id', aIds)
+          }
+        }
+      }
+    } catch (assetSyncErr) {
+      console.warn('Sync asset status notice:', assetSyncErr)
+    }
+
     if (task.project_id) {
       await syncProjectStatus(task.project_id)
     }

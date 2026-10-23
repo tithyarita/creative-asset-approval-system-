@@ -198,7 +198,7 @@ async function loadDashboard() {
       }
     })
 
-    // 5. Fetch ALL Pending Assets for review
+    // 5. Fetch ALL Assets for review (Pending, In Progress, Submitted, Revision)
     if (projectIds.length > 0) {
       const { data: assetsData } = await supabase
         .from('assets')
@@ -215,21 +215,66 @@ async function loadDashboard() {
           projects!assets_project_id_fkey(project_name)
         `)
         .in('project_id', projectIds)
-        .in('status', ['Pending', 'Revision'])
+        .neq('status', 'Approved')
         .order('created_at', { ascending: false })
 
-      pendingAssets.value = (assetsData || []).map(a => ({
-        asset_id: a.asset_id,
-        name: a.asset_name,
-        fileName: a.file_name,
-        project: a.projects?.project_name || 'Project',
-        projectId: a.project_id,
-        author: a.users?.name || 'Designer',
-        authorAvatar: a.users?.avatar_url || null,
-        fileType: a.file_type,
-        submitted: timeAgo(a.created_at),
-        status: a.status
-      }))
+      pendingAssets.value = (assetsData || []).map(a => {
+        const matchedTask = (rawTasks || []).find(t =>
+          t.project_id === a.project_id && (
+            (t.task_name && a.asset_name && t.task_name.toLowerCase().trim() === a.asset_name.toLowerCase().trim()) ||
+            (t.task_name && a.asset_name && t.task_name.toLowerCase().includes(a.asset_name.toLowerCase())) ||
+            (t.task_name && a.asset_name && a.asset_name.toLowerCase().includes(t.task_name.toLowerCase()))
+          )
+        )
+
+        const taskStatus = matchedTask?.status
+        const assetStatus = a.status
+
+        let displayStatus = 'Waiting for Feedback'
+        let statusClass = 'waiting-feedback'
+
+        // Priority 1: Designer task status if present
+        if (taskStatus === 'Submitted') {
+          displayStatus = 'Waiting for Feedback'
+          statusClass = 'waiting-feedback'
+        } else if (taskStatus === 'In Progress') {
+          displayStatus = 'In Progress'
+          statusClass = 'in-progress'
+        } else if (taskStatus === 'Pending') {
+          displayStatus = 'Pending'
+          statusClass = 'pending'
+        } else if (taskStatus === 'Revise' || taskStatus === 'Revision' || assetStatus === 'Revision') {
+          displayStatus = 'Revision'
+          statusClass = 'revision'
+        } else if (taskStatus === 'Approved' || assetStatus === 'Approved') {
+          displayStatus = 'Approved'
+          statusClass = 'approved'
+        } else if (assetStatus === 'In Progress') {
+          displayStatus = 'In Progress'
+          statusClass = 'in-progress'
+        } else if (assetStatus === 'Pending' || assetStatus === 'Draft' || assetStatus === 'Submitted') {
+          displayStatus = 'Waiting for Feedback'
+          statusClass = 'waiting-feedback'
+        } else if (assetStatus) {
+          displayStatus = assetStatus
+          statusClass = assetStatus.toLowerCase().replace(/\s+/g, '-')
+        }
+
+        return {
+          asset_id: a.asset_id,
+          name: a.asset_name,
+          fileName: a.file_name,
+          project: a.projects?.project_name || 'Project',
+          projectId: a.project_id,
+          author: a.users?.name || 'Designer',
+          authorAvatar: a.users?.avatar_url || null,
+          fileType: a.file_type,
+          submitted: timeAgo(a.created_at),
+          status: a.status,
+          displayStatus,
+          statusClass
+        }
+      }).filter(a => a.displayStatus !== 'Approved')
     } else {
       pendingAssets.value = []
     }
@@ -661,7 +706,7 @@ onBeforeUnmount(() => {
                     <div class="asset-details-block">
                       <div class="asset-title-row">
                         <h4 class="asset-name-heading">{{ asset.name }}</h4>
-                        <span class="status-pill-sm" :class="asset.status.toLowerCase()">{{ asset.status }}</span>
+                        <span class="status-pill-sm" :class="asset.statusClass">{{ asset.displayStatus }}</span>
                       </div>
 
                       <div class="asset-meta-subline">
@@ -1499,11 +1544,19 @@ onBeforeUnmount(() => {
 .status-pill-sm {
   font-size: 9px;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  line-height: 1.3;
 }
+.status-pill-sm.waiting-feedback,
+.status-pill-sm.waiting-for-feedback { background: #fef9c3; color: #854d0e; }
 .status-pill-sm.pending { background: #fef9c3; color: #854d0e; }
+.status-pill-sm.in-progress { background: #e0f2fe; color: #0284c7; }
 .status-pill-sm.revision { background: #fee2e2; color: #b91c1c; }
+.status-pill-sm.approved { background: #dcfce7; color: #15803d; }
 
 /* Designer Capacity List with Profile Pictures */
 .designers-capacity-list {

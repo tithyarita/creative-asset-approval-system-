@@ -138,6 +138,9 @@ function getVersionStatusInfo(ver) {
     if (assetStatus === 'Revision') {
       return { label: 'Needs Revision', class: 'revision', icon: '⚠️', code: 'revision' }
     }
+    if (assetStatus === 'In Progress') {
+      return { label: 'In Progress', class: 'in-progress', icon: '⚡', code: 'in-progress' }
+    }
     return { label: 'Waiting for Feedback', class: 'pending', icon: '⏳', code: 'pending' }
   }
 
@@ -242,6 +245,7 @@ function formatAssetStatusLabel(status) {
     'Draft': 'Waiting for Feedback',
     'Revision': 'Needs Revision',
     'Approved': 'Approved',
+    'In Progress': 'In Progress'
   }
   return map[status] || status || 'Waiting for Feedback'
 }

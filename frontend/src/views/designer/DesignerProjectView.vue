@@ -746,6 +746,36 @@ async function updateTaskStatus(task, newStatus) {
     }
     task.status = newStatus
 
+    // Synchronize matching asset row in assets table
+    try {
+      let targetAssetStatus = 'Pending'
+      if (newStatus === 'In Progress') targetAssetStatus = 'In Progress'
+      else if (newStatus === 'Pending') targetAssetStatus = 'Pending'
+      else if (newStatus === 'Submitted') targetAssetStatus = 'Pending'
+      else if (newStatus === 'Revise') targetAssetStatus = 'Revision'
+      else if (newStatus === 'Approved') targetAssetStatus = 'Approved'
+
+      if (task.project_id && task.task_name) {
+        const { data: nameAssets } = await supabase
+          .from('assets')
+          .select('asset_id, asset_name')
+          .eq('project_id', task.project_id)
+        if (nameAssets && nameAssets.length > 0) {
+          const tClean = task.task_name.toLowerCase().trim()
+          const matched = nameAssets.filter(a => {
+            const aClean = (a.asset_name || '').toLowerCase().trim()
+            return aClean === tClean || aClean.includes(tClean) || tClean.includes(aClean)
+          })
+          if (matched.length > 0) {
+            const aIds = matched.map(a => a.asset_id)
+            await supabase.from('assets').update({ status: targetAssetStatus, updated_at: new Date().toISOString() }).in('asset_id', aIds)
+          }
+        }
+      }
+    } catch (assetSyncErr) {
+      console.warn('Sync asset status notice:', assetSyncErr)
+    }
+
     const projectId = task.project_id
     if (!projectId) return
 
@@ -929,7 +959,6 @@ async function submitQuickAsset() {
           file_type: file.type || 'application/octet-stream',
           current_version: nextVersion,
           status: 'Pending',
-          task_id: linkedTaskId || existingAsset.task_id,
           updated_at: new Date().toISOString()
         })
         .eq('asset_id', existingAsset.asset_id)
@@ -956,7 +985,6 @@ async function submitQuickAsset() {
         .insert({
           asset_name: targetName,
           project_id: projectId,
-          task_id: linkedTaskId,
           file_name: file.name,
           file_path: publicUrl,
           file_size: file.size,
@@ -1821,32 +1849,14 @@ onBeforeUnmount(() => {
                       </svg>
                       <span>{{ task.status === 'Revise' ? 'Update Deliverable' : (task.status === 'Submitted' ? 'Update Deliverable' : (task.status === 'Approved' ? '✓ Approved' : 'Deliver')) }}</span>
                     </button>
-                    <!-- Read-only status badge if not assigned to current designer -->
+                    <!-- Task status badge based on Designer Dashboard workflow (read-only, not clickable) -->
                     <span
-                      v-if="!isMyAssignedTask(task)"
                       class="t-status-sel readonly-status"
-                      :class="task.status.toLowerCase().replace(' ', '-')"
-                      title="Assigned to peer designer - View Only"
+                      :class="task.status.toLowerCase().replace(/\s+/g, '-')"
+                      :title="!isMyAssignedTask(task) ? 'Assigned to peer designer - View Only' : 'Status based on Designer Dashboard'"
                     >
                       {{ formatTaskStatusBadge(task.status) }}
                     </span>
-                    <span v-else-if="task.status === 'Approved'" class="t-status-sel approved readonly-status">
-                      ✅ Approved
-                    </span>
-                    <span v-else-if="task.status === 'Revise'" class="t-status-sel revise readonly-status">
-                      🔄 Revise
-                    </span>
-                    <select
-                      v-else
-                      class="t-status-sel"
-                      :value="task.status"
-                      :class="task.status.toLowerCase().replace(' ', '-')"
-                      @change="updateTaskStatus(task, $event.target.value)"
-                    >
-                      <option value="Pending">⏳ Pending</option>
-                      <option value="In Progress">⚡ In Progress</option>
-                      <option value="Submitted">📤 Submitted</option>
-                    </select>
                   </div>
                 </div>
               </div>
@@ -1857,8 +1867,6 @@ onBeforeUnmount(() => {
                   v-for="col in ['Pending', 'In Progress', 'Submitted', 'Revise', 'Approved']"
                   :key="col"
                   class="t-k-col"
-                  @dragover.prevent
-                  @drop="handleTaskDrop($event, col)"
                 >
                   <div class="t-k-head">
                     <span class="t-k-dot" :class="col.toLowerCase().replace(' ', '-')"></span>
@@ -1868,15 +1876,13 @@ onBeforeUnmount(() => {
 
                   <div class="t-k-items">
                     <div v-if="projectTasks.filter(t => t.status === col).length === 0" class="t-k-empty">
-                      Drop tasks here
+                      No tasks
                     </div>
                     <div
                       v-for="task in projectTasks.filter(t => t.status === col)"
                       :key="task.task_id"
                       class="t-k-card"
                       :class="{ 'is-peer-card': !isMyAssignedTask(task) }"
-                      :draggable="isMyAssignedTask(task)"
-                      @dragstart="handleTaskDragStart($event, task)"
                     >
                       <div class="t-k-title">
                         {{ task.task_name }}
@@ -3479,7 +3485,14 @@ button, input, select, textarea {
 .t-status-sel.submitted { background: #f0f9ff; color: #0284c7; border-color: #7dd3fc; }
 .t-status-sel.revise { background: #fff7ed; color: #c2410c; border-color: #fdba74; font-weight: 800; }
 .t-status-sel.approved, .t-status-sel.completed { background: #dcfce7; color: #15803d; border-color: #bbf7d0; font-weight: 800; }
-.t-status-sel.readonly-status { cursor: default !important; user-select: none; display: inline-flex; align-items: center; }
+.t-status-sel.readonly-status {
+  cursor: default !important;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
 
 .t-kanban-board {
   display: grid;

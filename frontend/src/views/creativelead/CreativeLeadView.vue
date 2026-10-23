@@ -146,6 +146,7 @@ function getStatusClass(status) {
     'Pending': 'status-pending',
     'Revision': 'status-revision',
     'Draft': 'status-draft',
+    'In Progress': 'status-progress',
   }
   return map[status] || 'status-pending'
 }
@@ -156,6 +157,7 @@ function getStatusDotColor(status) {
     'Pending': '#f59e0b',
     'Revision': '#ef4444',
     'Draft': '#94a3b8',
+    'In Progress': '#0284c7',
   }
   return map[status] || '#f59e0b'
 }
@@ -467,6 +469,7 @@ function formatAssetStatusLabel(status) {
     'Draft': 'Waiting for Feedback',
     'Revision': 'Needs Revision',
     'Approved': 'Approved',
+    'In Progress': 'In Progress'
   }
   return map[status] || status || 'Waiting for Feedback'
 }
@@ -1863,6 +1866,7 @@ onBeforeUnmount(() => {
 .status-revision { background: rgba(254, 226, 226, 0.92); color: #991b1b; }
 .status-approved { background: rgba(209, 250, 229, 0.92); color: #065f46; }
 .status-draft { background: rgba(241, 245, 249, 0.92); color: #475569; }
+.status-progress { background: rgba(224, 242, 254, 0.92); color: #0284c7; }
 
 .version-chip {
   font-size: 11px;

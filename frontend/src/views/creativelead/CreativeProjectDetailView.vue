@@ -62,6 +62,7 @@ function formatAssetStatusLabel(status) {
     'Draft': 'Waiting for Feedback',
     'Revision': 'Needs Revision',
     'Approved': 'Approved',
+    'In Progress': 'In Progress',
   }
   return map[status] || status || 'Waiting for Feedback'
 }
