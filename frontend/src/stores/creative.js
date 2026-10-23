@@ -7,6 +7,7 @@ import {
   notifyTelegramTaskAssigned
 } from '../services/telegramService'
 import { resolveProjectStatus } from '../utils/projectStatus'
+import { deleteProjectStorage, pruneRemovedFiles } from '../utils/storageCleanup'
 
 export const useCreativeStore = defineStore('creative', () => {
   const projects = ref([])
@@ -359,6 +360,26 @@ export const useCreativeStore = defineStore('creative', () => {
 
   async function updateProject(projectId, payload, files, existingFiles, userId) {
     try {
+      // Clean up files removed during edit
+      try {
+        const { data: currentProj } = await supabase
+          .from('projects')
+          .select('projects_file')
+          .eq('project_id', projectId)
+          .maybeSingle()
+
+        if (currentProj?.projects_file) {
+          let prevFiles = []
+          try {
+            const parsed = typeof currentProj.projects_file === 'string' ? JSON.parse(currentProj.projects_file) : currentProj.projects_file
+            prevFiles = Array.isArray(parsed) ? parsed : [currentProj.projects_file]
+          } catch {}
+          await pruneRemovedFiles('projects', prevFiles, existingFiles || [])
+        }
+      } catch (pruneErr) {
+        console.warn('Prune removed files notice:', pruneErr)
+      }
+
       let finalFiles = [...existingFiles]
       if (files && files.length > 0) {
         const urls = await uploadProjectFiles(files, projectId)
@@ -391,6 +412,17 @@ export const useCreativeStore = defineStore('creative', () => {
 
   async function deleteProject(projectId, userId) {
     try {
+      // 1. Fetch project to get its projects_file before database deletion
+      const { data: projData } = await supabase
+        .from('projects')
+        .select('projects_file')
+        .eq('project_id', projectId)
+        .maybeSingle()
+
+      // 2. Clean up storage for all project files and all asset files
+      await deleteProjectStorage(projectId, projData?.projects_file)
+
+      // 3. Delete database records
       const { data: assets } = await supabase
         .from('assets')
         .select('asset_id')

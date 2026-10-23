@@ -17,6 +17,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = currentSession?.user ?? null
     if (user.value) {
       await fetchUserRole()
+      subscribeToUserRoleUpdates()
     }
     loading.value = false
 
@@ -25,8 +26,37 @@ export const useAuthStore = defineStore('auth', () => {
       user.value = newSession?.user ?? null
       if (!newSession) {
         userRole.value = null
+        if (userRealtimeChannel) {
+          supabase.removeChannel(userRealtimeChannel)
+          userRealtimeChannel = null
+        }
+      } else {
+        subscribeToUserRoleUpdates()
       }
     })
+  }
+
+  let userRealtimeChannel = null
+
+  function subscribeToUserRoleUpdates() {
+    if (userRealtimeChannel) {
+      supabase.removeChannel(userRealtimeChannel)
+      userRealtimeChannel = null
+    }
+    if (!user.value?.id) return
+
+    userRealtimeChannel = supabase
+      .channel(`auth-user-role-${user.value.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'users', filter: `user_id=eq.${user.value.id}` },
+        (payload) => {
+          if (payload.new?.role) {
+            userRole.value = payload.new.role
+          }
+        }
+      )
+      .subscribe()
   }
 
   async function fetchUserRole() {

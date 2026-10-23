@@ -6,6 +6,7 @@ import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
 import { resolveProjectStatus } from '../../utils/projectStatus'
 import { notifyTelegramAssetUploaded, notifyTelegramCommentAdded } from '../../services/telegramService'
+import { deleteAssetStorage } from '../../utils/storageCleanup'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
 import VersionComparer from '../../components/VersionComparer.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
@@ -625,16 +626,23 @@ async function deleteAsset() {
   if (!asset.value || isProjectCompleted.value) return
   deleteLoading.value = true
   try {
+    const targetAssetId = asset.value.asset_id
+    const targetFilePath = asset.value.file_path
+    const targetCoverUrl = asset.value.cover_url
+
+    // Clean up all storage files (versions and covers) before or alongside DB deletion
+    await deleteAssetStorage(targetAssetId, targetFilePath, targetCoverUrl)
+
     const { error: versionError } = await supabase
       .from('asset_versions')
       .delete()
-      .eq('asset_id', asset.value.asset_id)
+      .eq('asset_id', targetAssetId)
     if (versionError) throw versionError
 
     const { error: assetError } = await supabase
       .from('assets')
       .delete()
-      .eq('asset_id', asset.value.asset_id)
+      .eq('asset_id', targetAssetId)
     if (assetError) throw assetError
 
     showDeleteConfirm.value = false

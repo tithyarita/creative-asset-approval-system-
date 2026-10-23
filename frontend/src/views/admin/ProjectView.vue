@@ -6,6 +6,7 @@ import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { resolveProjectStatus, getLocalDateString } from '../../utils/projectStatus'
 import { notifyTelegramProjectAssigned } from '../../services/telegramService'
+import { deleteProjectStorage, pruneRemovedFiles } from '../../utils/storageCleanup'
 
 const router = useRouter()
 const route = useRoute()
@@ -643,6 +644,15 @@ async function updateProject() {
       if (leadUser) creativeLeadId = leadUser.user_id
     }
 
+    // Prune removed files from storage
+    try {
+      if (editingProject.value?.projects_files) {
+        await pruneRemovedFiles('projects', editingProject.value.projects_files, editExistingFiles.value || [])
+      }
+    } catch (pruneErr) {
+      console.warn('Prune removed files notice:', pruneErr)
+    }
+
     let allFiles = [...editExistingFiles.value]
     if (editProjectFiles.value.length > 0) {
       const newUrls = await uploadProjectFiles(editProjectFiles.value, projectId)
@@ -719,6 +729,11 @@ async function deleteProject(proj, e) {
   loading.value = true
   try {
     const projectId = proj.project_id
+
+    // 1. Clean up storage for all project files and all asset files
+    await deleteProjectStorage(projectId, proj.projects_files)
+
+    // 2. Database records deletion
     const { data: assets } = await supabase
       .from('assets')
       .select('asset_id')

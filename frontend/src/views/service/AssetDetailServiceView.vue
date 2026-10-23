@@ -288,6 +288,10 @@ onMounted(() => {
       { event: '*', schema: 'public', table: 'comments', filter: `asset_id=eq.${route.params.assetId}` },
       () => { if (asset.value) fetchComments(asset.value.asset_id) }
     )
+    .on('postgres_changes',
+      { event: '*', schema: 'public', table: 'asset_versions', filter: `asset_id=eq.${route.params.assetId}` },
+      () => { if (asset.value) fetchVersions(asset.value.asset_id) }
+    )
     .subscribe()
 
   onBeforeUnmount(() => {

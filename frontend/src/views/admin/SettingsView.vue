@@ -1,10 +1,12 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
+import { supabase } from '../../lib/supabase'
 import {
   getTelegramConfig,
   saveTelegramConfig,
+  getSystemTelegramSettings,
   sendTestNotification,
   getBotUpdates,
   DEFAULT_TELEGRAM_CONFIG,
@@ -107,31 +109,61 @@ function applyDetectedChat(chat) {
 const saving = ref(false)
 const saved = ref(false)
 
-function loadSettings() {
+let settingsRealtimeChannel = null
+
+async function loadSettings() {
   try {
     telegramForm.value = getTelegramConfig()
+    const dbSettings = await getSystemTelegramSettings()
+    if (dbSettings) {
+      telegramForm.value = {
+        ...DEFAULT_TELEGRAM_CONFIG,
+        ...dbSettings,
+        botToken: dbSettings.bot_token || DEFAULT_TELEGRAM_CONFIG.botToken,
+        chatId: dbSettings.default_chat_id || '',
+        notifyEvents: {
+          ...DEFAULT_TELEGRAM_CONFIG.notifyEvents,
+          ...(dbSettings.notify_events || {}),
+        },
+      }
+    }
     const raw = localStorage.getItem(localStorageKey)
     if (raw) {
       const parsed = JSON.parse(raw)
       if (parsed.integrations) integrations.value = parsed.integrations
     }
   } catch (e) {
-    console.error('Error loading settings from local storage:', e)
+    console.error('Error loading settings:', e)
   }
 }
 
-function saveSettings() {
+async function saveSettings() {
   saving.value = true
   saved.value = false
 
   try {
     saveTelegramConfig(telegramForm.value)
+
+    // Persist to Supabase public.system_settings
+    await supabase
+      .from('system_settings')
+      .upsert({
+        key: 'telegram_integration',
+        value: {
+          enabled: telegramForm.value.enabled,
+          bot_token: telegramForm.value.botToken,
+          default_chat_id: telegramForm.value.chatId,
+          notify_events: telegramForm.value.notifyEvents,
+        },
+        updated_at: new Date().toISOString(),
+      })
+
     const settingsObj = {
       integrations: integrations.value,
     }
     localStorage.setItem(localStorageKey, JSON.stringify(settingsObj))
   } catch (e) {
-    console.error('Error saving settings to local storage:', e)
+    console.error('Error saving settings:', e)
   }
 
   setTimeout(() => {
@@ -159,6 +191,37 @@ function toggleIntegration(integration) {
 
 onMounted(() => {
   loadSettings()
+
+  // Realtime subscription for system_settings table
+  settingsRealtimeChannel = supabase
+    .channel('admin-system-settings-live')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'system_settings' },
+      (payload) => {
+        if (payload.new && payload.new.key === 'telegram_integration') {
+          const val = payload.new.value || {}
+          telegramForm.value = {
+            ...DEFAULT_TELEGRAM_CONFIG,
+            ...val,
+            botToken: val.bot_token || DEFAULT_TELEGRAM_CONFIG.botToken,
+            chatId: val.default_chat_id || '',
+            notifyEvents: {
+              ...DEFAULT_TELEGRAM_CONFIG.notifyEvents,
+              ...(val.notify_events || {}),
+            },
+          }
+        }
+      }
+    )
+    .subscribe()
+})
+
+onBeforeUnmount(() => {
+  if (settingsRealtimeChannel) {
+    supabase.removeChannel(settingsRealtimeChannel)
+    settingsRealtimeChannel = null
+  }
 })
 </script>
 

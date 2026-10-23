@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePersonalNotesStore } from '../../stores/personalNotes'
 import { useAuthStore } from '../../stores/auth'
@@ -29,6 +29,12 @@ const newTodoText = ref('')
 onMounted(() => {
   notesStore.loadBoard()
   memoContent.value = notesStore.scratchpadMemo || ''
+})
+
+watch(() => notesStore.scratchpadMemo, (newVal) => {
+  if (!memoSaveTimeout) {
+    memoContent.value = newVal || ''
+  }
 })
 
 function toggleDrawer() {

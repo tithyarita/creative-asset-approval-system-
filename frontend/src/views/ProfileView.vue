@@ -12,6 +12,7 @@ import {
   DEFAULT_BOT_TOKEN,
   BOT_USERNAME,
 } from '../services/telegramService'
+import { deleteAvatarStorage } from '../utils/storageCleanup'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -347,6 +348,7 @@ async function handleAvatarUpload(e) {
 
   saving.value = true
   try {
+    const oldAvatarUrl = profile.value.avatar_url
     const userId = auth.user?.id
     const fileExt = file.name.split('.').pop()
     const filePath = `avatars/${userId}-${Date.now()}.${fileExt}`
@@ -372,6 +374,11 @@ async function handleAvatarUpload(e) {
       .eq('user_id', userId)
 
     if (updateError) throw updateError
+
+    // Clean up previous avatar file from storage if present
+    if (oldAvatarUrl && oldAvatarUrl !== avatarUrl) {
+      deleteAvatarStorage(oldAvatarUrl).catch(e => console.warn('Clean old avatar error:', e))
+    }
 
     profile.value.avatar_url = avatarUrl
     editForm.value.avatar_url = avatarUrl

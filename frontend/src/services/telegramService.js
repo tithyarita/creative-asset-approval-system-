@@ -617,9 +617,35 @@ function escapeHtml(unsafe) {
 let cachedSystemSettings = null
 let lastSettingsFetch = 0
 let isSystemSettingsAvailable = true
+let systemSettingsRealtimeChannel = null
+
+export function initSystemSettingsRealtime() {
+  if (systemSettingsRealtimeChannel) return
+  try {
+    systemSettingsRealtimeChannel = supabase
+      .channel('system-settings-realtime-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'system_settings' },
+        (payload) => {
+          if (payload.new && payload.new.key === 'telegram_integration') {
+            cachedSystemSettings = payload.new.value
+            lastSettingsFetch = Date.now()
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('telegram-config-updated', { detail: payload.new.value }))
+            }
+          }
+        }
+      )
+      .subscribe()
+  } catch (err) {
+    console.warn('initSystemSettingsRealtime error:', err)
+  }
+}
 
 export async function getSystemTelegramSettings() {
   if (!isSystemSettingsAvailable) return null
+  initSystemSettingsRealtime()
   const now = Date.now()
   if (cachedSystemSettings && now - lastSettingsFetch < 60000) {
     return cachedSystemSettings

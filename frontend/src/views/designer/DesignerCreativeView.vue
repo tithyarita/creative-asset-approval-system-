@@ -6,6 +6,7 @@ import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
 import { notifyTelegramAssetUploaded } from '../../services/telegramService'
+import { deleteAssetStorage } from '../../utils/storageCleanup'
 
 const route = useRoute()
 const router = useRouter()
@@ -710,10 +711,21 @@ async function deleteAsset() {
   if (!deletingAsset.value) return
   deleteLoading.value = true
   try {
+    const assetId = deletingAsset.value.asset_id
+    const targetFilePath = deletingAsset.value.file_path
+    const targetCoverUrl = deletingAsset.value.cover_url
+
+    // Clean up all storage files (versions and covers) before DB delete
+    await deleteAssetStorage(assetId, targetFilePath, targetCoverUrl)
+
+    // Delete associated comments and versions
+    await supabase.from('comments').delete().eq('asset_id', assetId)
+    await supabase.from('asset_versions').delete().eq('asset_id', assetId)
+
     const { error } = await supabase
       .from('assets')
       .delete()
-      .eq('asset_id', deletingAsset.value.asset_id)
+      .eq('asset_id', assetId)
     if (error) throw error
     showDeleteConfirm.value = false
     deletingAsset.value = null

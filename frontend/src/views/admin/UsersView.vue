@@ -6,6 +6,7 @@ import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase'
 import { createClient } from '@supabase/supabase-js'
 import { useAdminStore } from '../../stores/admin'
+import { deleteUserStorage, deleteAvatarStorage } from '../../utils/storageCleanup'
 
 const route = useRoute()
 const router = useRouter()
@@ -872,9 +873,15 @@ async function updateUser() {
     }
 
     if (avatarFile.value) {
+      const prevAvatarUrl = editingUser.value?.avatar_url || editingUser.value?.raw?.avatar_url
       const prefix = value || 'user'
       const publicUrl = await uploadAvatar(avatarFile.value, `user-${prefix}`)
-      if (publicUrl) payload.avatar_url = publicUrl
+      if (publicUrl) {
+        payload.avatar_url = publicUrl
+        if (prevAvatarUrl) {
+          deleteAvatarStorage(prevAvatarUrl).catch(e => console.warn('Delete old avatar notice:', e))
+        }
+      }
     }
 
     const { error } = await supabase
@@ -925,6 +932,10 @@ async function deleteUser(user, e) {
     const userId = user.user_id || user.dbIdValue || user.id
     if (!userId) throw new Error('Cannot resolve target user identifier.')
 
+    // 1. Clean up user's avatar and uploaded asset files in storage
+    await deleteUserStorage(userId, user.avatar_url || user.raw?.avatar_url)
+
+    // 2. Database records deletion
     await supabase.from('comments').delete().eq('comment_by', userId)
 
     const { data: userAssets } = await supabase
