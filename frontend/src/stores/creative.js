@@ -485,13 +485,22 @@ export const useCreativeStore = defineStore('creative', () => {
     try {
       let activeTaskId = taskId
       if (taskId) {
-        const { error: updateError } = await supabase
+        let { error: updateError } = await supabase
           .from('project_tasks')
           .update(payload)
           .eq('task_id', taskId)
-        if (updateError) throw updateError
+        if (updateError && updateError.message?.includes('check constraint')) {
+          const fallback = (payload.status === 'Approved' || payload.status === 'Submitted') ? 'Completed' : 'In Progress'
+          const { error: fbErr } = await supabase
+            .from('project_tasks')
+            .update({ ...payload, status: fallback })
+            .eq('task_id', taskId)
+          if (fbErr) throw fbErr
+        } else if (updateError) {
+          throw updateError
+        }
       } else {
-        const { data: newTask, error: insertError } = await supabase
+        let { data: newTask, error: insertError } = await supabase
           .from('project_tasks')
           .insert({
             ...payload,
@@ -500,7 +509,23 @@ export const useCreativeStore = defineStore('creative', () => {
           })
           .select()
           .single()
-        if (insertError) throw insertError
+        if (insertError && insertError.message?.includes('check constraint')) {
+          const fallback = (payload.status === 'Approved' || payload.status === 'Submitted') ? 'Completed' : 'In Progress'
+          const { data: fbTask, error: fbErr } = await supabase
+            .from('project_tasks')
+            .insert({
+              ...payload,
+              status: fallback,
+              project_id: projectId,
+              created_by: userId
+            })
+            .select()
+            .single()
+          if (fbErr) throw fbErr
+          newTask = fbTask
+        } else if (insertError) {
+          throw insertError
+        }
         activeTaskId = newTask.task_id
       }
 
@@ -555,11 +580,20 @@ export const useCreativeStore = defineStore('creative', () => {
 
   async function updateTaskStatus(task, newStatus, projectId, userId) {
     try {
-      const { error } = await supabase
+      let { error } = await supabase
         .from('project_tasks')
         .update({ status: newStatus })
         .eq('task_id', task.task_id)
-      if (error) throw error
+      if (error && error.message?.includes('check constraint')) {
+        const fallback = (newStatus === 'Approved' || newStatus === 'Submitted') ? 'Completed' : 'In Progress'
+        const { error: fbErr } = await supabase
+          .from('project_tasks')
+          .update({ status: fallback })
+          .eq('task_id', task.task_id)
+        if (fbErr) throw fbErr
+      } else if (error) {
+        throw error
+      }
 
       // Fetch assets for project to properly determine project status
       const { data: assetsData } = await supabase

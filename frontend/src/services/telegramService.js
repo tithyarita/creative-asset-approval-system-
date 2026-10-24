@@ -1341,13 +1341,12 @@ export async function notifyTelegramTaskAssigned({
             project_id: pId,
             title: 'Task Assigned',
             message: `You have been assigned to task "${tName || 'Task'}" in project "${pName || 'Project'}"${assigner ? ` by ${assigner}` : ''}.`,
-            type: 'task_assigned',
+            type: 'project_assigned',
           })
-        } else if (matchingNotif.type === 'project_assigned') {
-          // Normalize mislabeled trigger row so UI pill badge displays "Task Assigned" instead of "Project Assigned"
+        } else if (matchingNotif.title !== 'Task Assigned') {
           await supabase
             .from('notifications')
-            .update({ type: 'task_assigned', title: 'Task Assigned' })
+            .update({ title: 'Task Assigned' })
             .eq('notification_id', matchingNotif.notification_id)
         }
       } catch (err) {

@@ -61,11 +61,11 @@
         >
           <!-- Left Col: Metadata -->
           <div class="gantt-task-meta-cell">
-            <span class="task-row-status-dot" :class="getTaskStatusClass(task.status)"></span>
+            <span class="task-row-status-dot" :class="task.statusClass || getTaskStatusClass(task.status)"></span>
             <div class="task-row-info">
               <span class="task-row-name">{{ task.task_name }}</span>
               <div class="task-row-tags">
-                <span class="task-row-badge" :class="getTaskStatusClass(task.status)">{{ ['Completed', 'Approval', 'Approved'].includes(task.status) ? 'Approved' : task.status }}</span>
+                <span class="task-row-badge" :class="task.statusClass || getTaskStatusClass(task.status)">{{ task.displayStatus || (['Approval', 'Approved'].includes(task.status) ? 'Approved' : (task.status === 'Completed' || task.status === 'Submitted' ? 'Waiting for Feedback' : task.status)) }}</span>
                 <span v-if="designersMap[task.task_id] && designersMap[task.task_id].length > 0" class="task-row-assignees">
                   👤 {{ designersMap[task.task_id].join(', ') }}
                 </span>
@@ -77,7 +77,7 @@
           <div class="gantt-timeline-bar-cell">
             <div 
               class="gantt-task-bar"
-              :class="[getTaskStatusClass(task.status), { 'is-overdue': isOverdue(task), 'is-read-only': readOnly }]"
+              :class="[task.statusClass || getTaskStatusClass(task.status), { 'is-overdue': isOverdue(task), 'is-read-only': readOnly }]"
               :style="{ 
                 left: getBarLeft(task) + '%', 
                 width: getBarWidth(task) + '%' 
@@ -230,11 +230,13 @@ function isOverdue(task) {
 
 function getTaskStatusClass(status) {
   const map = {
-    'Completed': 'completed',
+    'Completed': 'submitted',
     'Approved': 'completed',
     'Approval': 'completed',
     'Submitted': 'submitted',
     'In Progress': 'inprogress',
+    'Revise': 'revision',
+    'Revision': 'revision',
     'Pending': 'pending'
   }
   return map[status] || 'pending'
@@ -501,7 +503,8 @@ function onPointerUp(e) {
 }
 
 .task-row-status-dot.completed { background: #10b981; }
-.task-row-status-dot.submitted { background: #8b5cf6; }
+.task-row-status-dot.submitted { background: #f59e0b; }
+.task-row-status-dot.revision { background: #ef4444; }
 .task-row-status-dot.inprogress { background: #0152cc; }
 .task-row-status-dot.pending { background: #94a3b8; }
 .task-row-status-dot.onhold { background: #f59e0b; }
@@ -537,7 +540,8 @@ function onPointerUp(e) {
 }
 
 .task-row-badge.completed { background: #e6f7f0; color: #10b981; }
-.task-row-badge.submitted { background: #f5f3ff; color: #7c3aed; }
+.task-row-badge.submitted { background: #fef9c3; color: #854d0e; }
+.task-row-badge.revision { background: #fee2e2; color: #b91c1c; }
 .task-row-badge.inprogress { background: #e0ebff; color: #0152cc; }
 .task-row-badge.pending { background: #f1f5f9; color: #64748b; }
 .task-row-badge.onhold { background: #fef3c7; color: #d97706; }
@@ -566,11 +570,6 @@ function onPointerUp(e) {
   overflow: hidden;
 }
 
-.gantt-task-bar:active {
-  cursor: grabbing;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-}
-
 .gantt-task-bar.is-read-only {
   cursor: default;
 }
@@ -581,7 +580,8 @@ function onPointerUp(e) {
 }
 
 .gantt-task-bar.completed { background: #10b981; color: white; }
-.gantt-task-bar.submitted { background: #8b5cf6; color: white; }
+.gantt-task-bar.submitted { background: #f59e0b; color: white; }
+.gantt-task-bar.revision { background: #ef4444; color: white; }
 .gantt-task-bar.inprogress { background: #0152cc; color: white; }
 .gantt-task-bar.pending { background: #cbd5e1; color: #475569; }
 .gantt-task-bar.onhold { background: #f59e0b; color: white; }

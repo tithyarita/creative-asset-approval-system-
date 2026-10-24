@@ -85,21 +85,96 @@ const derivedProjectStatus = computed(() => {
   return { label: project.value?.status || 'Pending', class: getStatusClass(project.value?.status || 'Pending') }
 })
 
+// Correlate tasks with active project assets to ensure submitted deliverables show "Waiting for Feedback", not "Approved"
+const correlatedTasks = computed(() => {
+  const tasks = creativeStore.activeProjectTasks || []
+  const assets = creativeStore.activeProjectAssets || []
+
+  return tasks.map(task => {
+    const tClean = (task.task_name || '').toLowerCase().trim()
+    const matchingAsset = assets.find(a => {
+      const aClean = (a.asset_name || a.file_name || '').toLowerCase().trim()
+      return (
+        aClean === tClean ||
+        (tClean && aClean.includes(tClean)) ||
+        (aClean && tClean.includes(aClean))
+      )
+    })
+
+    let resolvedStatus = 'Pending'
+    let displayStatus = 'Pending'
+    let statusClass = 'planning'
+
+    if (matchingAsset) {
+      if (matchingAsset.status === 'Approved') {
+        resolvedStatus = 'Approved'
+        displayStatus = 'Approved'
+        statusClass = 'completed'
+      } else if (matchingAsset.status === 'Revision' || matchingAsset.status === 'Revise') {
+        resolvedStatus = 'Revise'
+        displayStatus = 'Needs Revision'
+        statusClass = 'revision'
+      } else if (matchingAsset.status === 'In Progress') {
+        resolvedStatus = 'In Progress'
+        displayStatus = 'In Progress'
+        statusClass = 'progress'
+      } else if (matchingAsset.status === 'Pending' || matchingAsset.status === 'Draft' || matchingAsset.status === 'Submitted') {
+        resolvedStatus = 'Submitted'
+        displayStatus = 'Waiting for Feedback'
+        statusClass = 'submitted'
+      }
+    } else {
+      if (task.status === 'Approved') {
+        resolvedStatus = 'Approved'
+        displayStatus = 'Approved'
+        statusClass = 'completed'
+      } else if (task.status === 'Submitted' || task.status === 'Completed') {
+        resolvedStatus = 'Submitted'
+        displayStatus = 'Waiting for Feedback'
+        statusClass = 'submitted'
+      } else if (task.status === 'In Progress') {
+        resolvedStatus = 'In Progress'
+        displayStatus = 'In Progress'
+        statusClass = 'progress'
+      } else if (task.status === 'Revise' || task.status === 'Revision') {
+        resolvedStatus = 'Revise'
+        displayStatus = 'Needs Revision'
+        statusClass = 'revision'
+      } else {
+        resolvedStatus = 'Pending'
+        displayStatus = 'Pending'
+        statusClass = 'planning'
+      }
+    }
+
+    return {
+      ...task,
+      resolvedStatus,
+      displayStatus,
+      statusClass,
+      matchingAsset: matchingAsset || null
+    }
+  })
+})
+
 // Filtered tasks
 const filteredTasks = computed(() => {
-  let tasks = creativeStore.activeProjectTasks || []
+  let tasks = correlatedTasks.value
   if (taskStatusFilter.value !== 'All') {
     tasks = tasks.filter(t => {
       if (taskStatusFilter.value === 'Approved') {
-        return t.status === 'Approval' || t.status === 'Approved' || t.status === 'Completed'
+        return t.resolvedStatus === 'Approved'
       }
-      if (taskStatusFilter.value === 'Submitted') {
-        return t.status === 'Submitted'
+      if (taskStatusFilter.value === 'Submitted' || taskStatusFilter.value === 'Waiting for Feedback') {
+        return t.resolvedStatus === 'Submitted'
+      }
+      if (taskStatusFilter.value === 'In Progress') {
+        return t.resolvedStatus === 'In Progress'
       }
       if (taskStatusFilter.value === 'Pending') {
-        return t.status === 'Pending'
+        return t.resolvedStatus === 'Pending'
       }
-      return t.status === taskStatusFilter.value
+      return t.resolvedStatus === taskStatusFilter.value
     })
   }
   if (taskSearch.value.trim()) {
@@ -114,33 +189,41 @@ const filteredTasks = computed(() => {
   return tasks
 })
 
-function formatTaskStatus(status) {
-  if (status === 'Completed' || status === 'Approval' || status === 'Approved') return 'Approved'
-  return status
+function formatTaskStatus(taskOrStatus) {
+  if (taskOrStatus && typeof taskOrStatus === 'object' && taskOrStatus.displayStatus) {
+    return taskOrStatus.displayStatus
+  }
+  if (taskOrStatus === 'Completed' || taskOrStatus === 'Submitted') return 'Waiting for Feedback'
+  if (taskOrStatus === 'Approved') return 'Approved'
+  return taskOrStatus || 'Pending'
 }
 
 function getTasksForKanbanCol(col) {
   if (col === 'Approved') {
-    return filteredTasks.value.filter(t => t.status === 'Approval' || t.status === 'Approved' || t.status === 'Completed')
+    return filteredTasks.value.filter(t => t.resolvedStatus === 'Approved')
   }
-  if (col === 'Submitted') {
-    return filteredTasks.value.filter(t => t.status === 'Submitted')
+  if (col === 'Submitted' || col === 'Waiting for Feedback') {
+    return filteredTasks.value.filter(t => t.resolvedStatus === 'Submitted')
   }
   if (col === 'Pending') {
-    return filteredTasks.value.filter(t => t.status === 'Pending')
+    return filteredTasks.value.filter(t => t.resolvedStatus === 'Pending')
   }
-  return filteredTasks.value.filter(t => t.status === col)
+  if (col === 'In Progress') {
+    return filteredTasks.value.filter(t => t.resolvedStatus === 'In Progress')
+  }
+  return filteredTasks.value.filter(t => t.resolvedStatus === col)
 }
 
 // Task stats
 const taskStats = computed(() => {
-  const all = creativeStore.activeProjectTasks || []
+  const all = correlatedTasks.value
   const total = all.length
-  const completed = all.filter(t => t.status === 'Approval' || t.status === 'Approved' || t.status === 'Completed').length
-  const inProgress = all.filter(t => t.status === 'In Progress').length
-  const pending = all.filter(t => t.status === 'Pending').length
+  const completed = all.filter(t => t.resolvedStatus === 'Approved').length
+  const inProgress = all.filter(t => t.resolvedStatus === 'In Progress').length
+  const submitted = all.filter(t => t.resolvedStatus === 'Submitted').length
+  const pending = all.filter(t => t.resolvedStatus === 'Pending').length
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0
-  return { total, completed, inProgress, pending, percent }
+  return { total, completed, inProgress, submitted, pending, percent }
 })
 
 // Asset stats
@@ -185,8 +268,11 @@ function getTaskStatusClass(status) {
     'Pending': 'planning',
     'In Progress': 'progress',
     'Submitted': 'submitted',
+    'Completed': 'submitted',
     'Approved': 'completed',
-    'Completed': 'completed',
+    'Approval': 'completed',
+    'Revise': 'revision',
+    'Revision': 'revision',
   }
   return map[status] || 'planning'
 }
@@ -849,7 +935,7 @@ watch(() => route.params.projectId, (newId) => {
                     :class="{ active: taskStatusFilter === status }"
                     @click="taskStatusFilter = status"
                   >
-                    {{ status }}
+                    {{ status === 'Submitted' ? 'Waiting for Feedback' : status }}
                   </button>
                 </div>
               </div>
@@ -882,11 +968,11 @@ watch(() => route.params.projectId, (newId) => {
                     class="task-row-card"
                   >
                     <div class="task-row-left">
-                      <span class="status-indicator-dot" :class="getTaskStatusClass(task.status)"></span>
+                      <span class="status-indicator-dot" :class="task.statusClass || getTaskStatusClass(task.status)"></span>
                       <div class="task-main-info">
                         <div class="task-header-line">
                           <h4 class="task-title-text">{{ task.task_name }}</h4>
-                          <span class="task-status-pill" :class="getTaskStatusClass(task.status)">{{ formatTaskStatus(task.status) }}</span>
+                          <span class="task-status-pill" :class="task.statusClass || getTaskStatusClass(task.status)">{{ task.displayStatus || formatTaskStatus(task) }}</span>
                         </div>
                         <p v-if="task.description" class="task-description-text">{{ task.description }}</p>
                         
@@ -939,7 +1025,7 @@ watch(() => route.params.projectId, (newId) => {
                       <div class="kanban-col-head">
                         <div class="col-title-wrap">
                           <span class="col-dot" :class="col.toLowerCase().replace(' ', '-')"></span>
-                          <span class="col-name">{{ col }}</span>
+                          <span class="col-name">{{ col === 'Submitted' ? 'Waiting for Feedback' : col }}</span>
                         </div>
                         <span class="col-count-pill">
                           {{ getTasksForKanbanCol(col).length }}
@@ -988,7 +1074,7 @@ watch(() => route.params.projectId, (newId) => {
                 <!-- 3. TIMELINE / GANTT VIEW -->
                 <div v-else-if="taskViewMode === 'timeline'" class="timeline-wrapper">
                   <ProjectGantt 
-                    :tasks="creativeStore.activeProjectTasks"
+                    :tasks="correlatedTasks"
                     :designers-map="creativeStore.activeTaskDesignersMap"
                     :read-only="true"
                   />
@@ -2060,7 +2146,8 @@ watch(() => route.params.projectId, (newId) => {
 }
 .status-indicator-dot.planning { background: #94a3b8; }
 .status-indicator-dot.progress { background: #0152cc; }
-.status-indicator-dot.submitted { background: #8b5cf6; }
+.status-indicator-dot.submitted { background: #f59e0b; }
+.status-indicator-dot.revision { background: #ef4444; }
 .status-indicator-dot.completed { background: #10b981; }
 
 .task-main-info {
@@ -2087,10 +2174,12 @@ watch(() => route.params.projectId, (newId) => {
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 4px;
+  white-space: nowrap;
 }
 .task-status-pill.planning { background: #f1f5f9; color: #64748b; }
 .task-status-pill.progress { background: #eff6ff; color: #0152cc; }
-.task-status-pill.submitted { background: #f5f3ff; color: #7c3aed; }
+.task-status-pill.submitted { background: #fef9c3; color: #854d0e; }
+.task-status-pill.revision { background: #fee2e2; color: #b91c1c; }
 .task-status-pill.completed { background: #f0fdf4; color: #16a34a; }
 
 .task-description-text {
@@ -2221,7 +2310,7 @@ watch(() => route.params.projectId, (newId) => {
 }
 .col-dot.pending { background: #94a3b8; }
 .col-dot.in-progress { background: #0152cc; }
-.col-dot.submitted { background: #8b5cf6; }
+.col-dot.submitted { background: #f59e0b; }
 .col-dot.approved,
 .col-dot.approved,
 .col-dot.completed { background: #10b981; }
