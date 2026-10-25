@@ -349,4 +349,26 @@ router.beforeEach(async (to) => {
   }
 })
 
+// Auto-recover from stale chunks when a new deployment invalidates old asset hashes
+router.onError((error, to) => {
+  const isChunkLoadFailed =
+    error?.message?.includes('Failed to fetch dynamically imported module') ||
+    error?.message?.includes('Importing a module script failed') ||
+    error?.message?.includes('error loading dynamically imported module') ||
+    error?.name === 'ChunkLoadError'
+
+  if (isChunkLoadFailed) {
+    const targetPath = to?.fullPath || window.location.pathname + window.location.search
+    const reloadKey = `chunk_reload_${targetPath}`
+    if (!sessionStorage.getItem(reloadKey)) {
+      sessionStorage.setItem(reloadKey, 'true')
+      window.location.href = targetPath
+    }
+  }
+})
+
+router.afterEach((to) => {
+  sessionStorage.removeItem(`chunk_reload_${to.fullPath}`)
+})
+
 export default router

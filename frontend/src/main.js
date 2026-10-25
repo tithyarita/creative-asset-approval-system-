@@ -7,6 +7,12 @@ import App from './App.vue'
 import router from './router'
 import { useAuthStore } from './stores/auth'
 
+// Auto-reload if a dynamic import fails due to a new deployment
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault()
+  window.location.reload()
+})
+
 const app = createApp(App)
 
 const pinia = createPinia()
