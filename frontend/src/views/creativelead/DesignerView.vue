@@ -88,6 +88,30 @@ function getTaskStatusClass(status) {
   return 'pending'
 }
 
+function formatDate(dateStr) {
+  if (!dateStr) return ''
+  const rawDate = String(dateStr).split('T')[0]
+  const parts = rawDate.split('-').map(Number)
+  if (parts.length === 3 && parts.every(n => !isNaN(n))) {
+    const [y, m, d] = parts
+    const localDate = new Date(y, m - 1, d)
+    return localDate.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    })
+  }
+  const parsed = new Date(dateStr)
+  if (!isNaN(parsed.getTime())) {
+    return parsed.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    })
+  }
+  return rawDate
+}
+
 // Fetch Designers and their assigned tasks
 async function fetchDesigners() {
   loading.value = true
@@ -777,7 +801,7 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="workload-task-status-cluster">
                     <span class="workload-task-status-pill" :class="getTaskStatusClass(t.status)">{{ t.status }}</span>
-                    <span v-if="t.dueDate" class="workload-task-due">Due {{ t.dueDate }}</span>
+                    <span v-if="t.dueDate" class="workload-task-due">Due {{ formatDate(t.dueDate) }}</span>
                   </div>
                   <div class="workload-task-progress-col">
                     <div class="workload-task-progress-track">
