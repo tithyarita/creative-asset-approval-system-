@@ -7,6 +7,7 @@ import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
 import { usePersonalNotesStore } from '../../stores/personalNotes'
 import { getUserTelegramChatId, BOT_USERNAME, notifyTelegramAssetUploaded, notifyTelegramProjectCompleted } from '../../services/telegramService'
+import { isProjectAllTasksApproved } from '../../utils/projectStatus.js'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -612,14 +613,9 @@ async function syncProjectStatus(projectId) {
 
     let dbProjectStatus = 'In Progress'
 
-    const allApproved = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Approved' || s === 'Completed')) ||
-      (assetStatuses.length > 0 && assetStatuses.every(s => s === 'Approved'))
-    const allPending = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Pending')) &&
-      (!assetStatuses || assetStatuses.length === 0)
-
-    if (allApproved) {
+    if (isProjectAllTasksApproved(allTasks, allAssets)) {
       dbProjectStatus = 'Approved'
-    } else if (allPending) {
+    } else if ((taskStatuses.length > 0 && taskStatuses.every(s => s === 'Pending')) && (!assetStatuses || assetStatuses.length === 0)) {
       dbProjectStatus = 'Pending'
     } else {
       dbProjectStatus = 'In Progress'

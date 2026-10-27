@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth.js'
-import { resolveProjectStatus } from '../../utils/projectStatus.js'
+import { resolveProjectStatus, getDerivedProjectStatus } from '../../utils/projectStatus.js'
 import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested, notifyTelegramProjectCompleted, notifyTelegramCommentAdded } from '../../services/telegramService'
 
 const route = useRoute()
@@ -475,44 +475,34 @@ function formatAssetStatusLabel(status) {
 }
 
 // Project Status Synchronization
-function getDerivedProjectStatusFromAssets(assetsList, existingProjectStatus = null, startDate = null) {
-  if (existingProjectStatus === 'Completed') return 'Completed'
-  if (!assetsList || assetsList.length === 0) {
-    return resolveProjectStatus(existingProjectStatus || 'Pending', startDate)
-  }
-  const statuses = assetsList.map(a => a.status)
-  const allApproved = statuses.every(s => s === 'Approved')
-  const anyRevision = statuses.some(s => s === 'Revision')
-  const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
-
-  if (allApproved) return 'Approved'
-  if (anyRevision || anyPending) return 'In Progress'
-  return 'In Progress'
-}
-
 async function syncProjectStatus(projectId) {
   if (!projectId) return
   try {
+    const { data: allTasks } = await supabase
+      .from('project_tasks')
+      .select('task_id, task_name, status')
+      .eq('project_id', projectId)
+
     const { data: assetsData, error } = await supabase
       .from('assets')
-      .select('status')
+      .select('asset_id, asset_name, file_name, status')
       .eq('project_id', projectId)
     if (error) throw error
 
     const { data: currentProj } = await supabase
       .from('projects')
-      .select('status, completed_date, start_date')
+      .select('status, completed_date, start_date, project_name, client_name')
       .eq('project_id', projectId)
       .single()
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(assetsData || [], currentProj?.status, currentProj?.start_date)
+    const derivedStatus = getDerivedProjectStatus(allTasks || [], assetsData || [], currentProj?.status, currentProj?.start_date)
     const updatePayload = { status: derivedStatus }
     if (derivedStatus === 'Completed' && !currentProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()
     }
     await supabase.from('projects').update(updatePayload).eq('project_id', projectId)
 
-    // Notify Account Service and team if project reached Completed or Approved
+    // Notify Account Service and team ONLY if project reached Completed or Approved (all tasks approved)
     if ((derivedStatus === 'Completed' || derivedStatus === 'Approved') && currentProj?.status !== derivedStatus) {
       notifyTelegramProjectCompleted({
         projectId,

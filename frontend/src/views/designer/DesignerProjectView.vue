@@ -5,7 +5,7 @@ import DashboardLayout from '../../components/DashboardLayout.vue'
 import Breadcrumbs from '../../components/common/Breadcrumbs.vue'
 import { supabase } from '../../lib/supabase.js'
 import { useAuthStore } from '../../stores/auth'
-import { resolveProjectStatus } from '../../utils/projectStatus.js'
+import { resolveProjectStatus, isProjectAllTasksApproved } from '../../utils/projectStatus.js'
 import { notifyTelegramAssetUploaded, notifyTelegramProjectCompleted } from '../../services/telegramService'
 import ProjectGantt from '../../components/ProjectGantt.vue'
 
@@ -679,14 +679,9 @@ async function syncProjectStatus(projectId) {
 
     let dbProjectStatus = 'In Progress'
 
-    const allApproved = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Approved' || s === 'Completed')) ||
-      (assetStatuses.length > 0 && assetStatuses.every(s => s === 'Approved'))
-    const allPending = (taskStatuses.length > 0 && taskStatuses.every(s => s === 'Pending')) &&
-      (!assetStatuses || assetStatuses.length === 0)
-
-    if (allApproved) {
+    if (isProjectAllTasksApproved(allTasks, allAssets)) {
       dbProjectStatus = 'Approved'
-    } else if (allPending) {
+    } else if ((taskStatuses.length > 0 && taskStatuses.every(s => s === 'Pending')) && (!assetStatuses || assetStatuses.length === 0)) {
       dbProjectStatus = 'Pending'
     } else {
       dbProjectStatus = 'In Progress'

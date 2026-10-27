@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { supabase } from '../lib/supabase'
 import type { ProjectRow, MappedProject } from '../types'
+import { isProjectAllTasksApproved } from '../utils/projectStatus'
 
 export const useProjectStore = defineStore('projects', () => {
   const projects = ref<MappedProject[]>([])
@@ -10,10 +11,14 @@ export const useProjectStore = defineStore('projects', () => {
   async function fetchCompletedProjects(): Promise<void> {
     loading.value = true
     try {
-      // 1. Fetch Approved, Completed, and Rejected projects and nested assets
+      // 1. Fetch Approved, Completed, and Rejected projects and nested assets & tasks
       const { data, error } = await supabase
         .from('projects')
-        .select('*, assets!assets_project_id_fkey(status)')
+        .select(`
+          *,
+          assets!assets_project_id_fkey(asset_id, asset_name, file_name, status),
+          project_tasks!project_tasks_project_id_fkey(task_id, task_name, status)
+        `)
         .in('status', ['Approved', 'Completed', 'Rejected'])
         .order('created_at', { ascending: false })
 
@@ -28,10 +33,13 @@ export const useProjectStore = defineStore('projects', () => {
 
       const approvedProjectIds = new Set<string>((approvalComments || []).map(c => c.project_id))
 
+      // Filter: Account Service sees ONLY projects where ALL tasks are approved!
+      const eligibleProjects = (data || []).filter((p: any) => isProjectAllTasksApproved(p.project_tasks, p.assets))
+
       // 3. Map projects to view structure
-      projects.value = (data || []).map((p: any) => {
+      projects.value = eligibleProjects.map((p: any) => {
+        const totalTasks = p.project_tasks ? p.project_tasks.length : 0
         const totalAssets = p.assets ? p.assets.length : 0
-        const approvedAssets = p.assets ? p.assets.filter((a: any) => a.status === 'Approved').length : 0
         const isClientApproved = p.status === 'Completed' || approvedProjectIds.has(p.project_id)
         const isClientRejected = p.status === 'Rejected'
         
@@ -51,14 +59,10 @@ export const useProjectStore = defineStore('projects', () => {
           badge = 'urgent'
           notes = 'Project Rejected by Client'
           progress = 0
-        } else if (p.status === 'Pending') {
-          badge = 'urgent'
-          notes = totalAssets > 0 ? `${approvedAssets}/${totalAssets} Assets Approved` : 'Awaiting Assignment'
-          progress = totalAssets > 0 ? Math.round((approvedAssets / totalAssets) * 100) : 20
         } else {
-          badge = 'active'
-          notes = totalAssets > 0 ? `${approvedAssets}/${totalAssets} Assets Approved` : 'In Progress'
-          progress = totalAssets > 0 ? Math.round((approvedAssets / totalAssets) * 100) : 50
+          badge = 'ready'
+          notes = 'All Tasks Approved'
+          progress = 80
         }
 
         return {
@@ -67,7 +71,7 @@ export const useProjectStore = defineStore('projects', () => {
           category: 'Project',
           client: p.client_name || '',
           progress: progress,
-          approved: totalAssets > 0 && approvedAssets === totalAssets ? 'All Assets Approved' : `${approvedAssets}/${totalAssets} Approved`,
+          approved: totalTasks > 0 ? 'All Tasks Approved' : (totalAssets > 0 ? 'All Assets Approved' : 'Approved'),
           status: p.status || 'Pending',
           badge: badge,
           notes: notes,
@@ -105,12 +109,19 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function fetchCompletedProjectsCount(): Promise<number> {
-    const { count, error } = await supabase
+    const { data, error } = await supabase
       .from('projects')
-      .select('*', { count: 'exact', head: true })
+      .select(`
+        project_id,
+        status,
+        assets!assets_project_id_fkey(asset_id, asset_name, file_name, status),
+        project_tasks!project_tasks_project_id_fkey(task_id, task_name, status)
+      `)
       .eq('status', 'Completed')
+
     if (error) throw error
-    return count || 0
+    const eligible = (data || []).filter((p: any) => isProjectAllTasksApproved(p.project_tasks, p.assets))
+    return eligible.length
   }
 
   async function updateProjectStatus(projectId: string, status: string): Promise<void> {

@@ -9,6 +9,7 @@ import { useAssetStore } from '../../stores/assets'
 import { useCommentStore } from '../../stores/comments'
 import { supabase } from '../../lib/supabase'
 import { dispatchTelegramNotification } from '../../services/telegramService'
+import { isProjectAllTasksApproved } from '../../utils/projectStatus'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -277,16 +278,23 @@ async function confirmReject() {
     }
 
     // 3. Add Audit Log
-    await supabase.from('audit_logs').insert({
-      user_id: userId,
-      user_name: loggedBy,
-      user_role: 'Account Service',
-      action: 'REJECT',
-      table_name: 'projects',
-      record_id: projectId,
-      resource_name: project.name,
-      description: `Client rejected project "${project.name}". Feedback: ${rejectNote.value.trim()}`,
-    }).catch(e => console.warn('Audit log insert warning:', e))
+    try {
+      const { error: auditErr } = await supabase.from('audit_logs').insert({
+        user_id: userId,
+        user_name: loggedBy,
+        user_role: 'Account Service',
+        action: 'REJECT',
+        table_name: 'projects',
+        record_id: projectId,
+        resource_name: project.name,
+        description: `Client rejected project "${project.name}". Feedback: ${rejectNote.value.trim()}`,
+      })
+      if (auditErr) {
+        console.warn('Audit log insert warning:', auditErr)
+      }
+    } catch (e) {
+      console.warn('Audit log insert warning:', e)
+    }
 
     // 4. Dispatch Telegram Notification
     dispatchTelegramNotification({
@@ -342,14 +350,16 @@ async function loadServiceDashboard() {
         designer_name,
         created_at,
         completed_date,
-        assets!assets_project_id_fkey(asset_id, status)
+        assets!assets_project_id_fkey(asset_id, asset_name, file_name, status),
+        project_tasks!project_tasks_project_id_fkey(task_id, task_name, status)
       `)
       .in('status', ['Approved', 'Completed', 'Rejected'])
       .order('completed_date', { ascending: false, nullsFirst: false })
 
     if (projsErr) throw projsErr
 
-    const rawProjects = projsData || []
+    // Account Service sees ONLY projects where ALL tasks are approved
+    const rawProjects = (projsData || []).filter(p => isProjectAllTasksApproved(p.project_tasks, p.assets))
     const projectIds = rawProjects.map(p => p.project_id)
 
     let totalDeliverables = 0
@@ -358,7 +368,8 @@ async function loadServiceDashboard() {
 
     serviceProjects.value = rawProjects.map(p => {
       const totalAssets = p.assets ? p.assets.length : 0
-      totalDeliverables += totalAssets
+      const totalTasks = p.project_tasks ? p.project_tasks.length : 0
+      totalDeliverables += (totalTasks > 0 ? totalTasks : totalAssets)
       const isCompleted = p.status === 'Completed'
       const isRejected = p.status === 'Rejected'
       if (isCompleted) completedCount++
@@ -455,6 +466,7 @@ onMounted(() => {
     .channel('service-desk-live-dashboard')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => loadServiceDashboard())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'assets' }, () => loadServiceDashboard())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => loadServiceDashboard())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => loadServiceDashboard())
     .subscribe()
 })

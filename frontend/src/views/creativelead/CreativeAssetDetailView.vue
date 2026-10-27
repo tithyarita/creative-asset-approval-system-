@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DashboardLayout from '../../components/DashboardLayout.vue'
 import { supabase } from '../../lib/supabase'
 import { useAuthStore } from '../../stores/auth'
-import { resolveProjectStatus } from '../../utils/projectStatus'
+import { resolveProjectStatus, getDerivedProjectStatus } from '../../utils/projectStatus'
 import { notifyTelegramAssetApproved, notifyTelegramRevisionRequested, notifyTelegramCommentAdded } from '../../services/telegramService'
 import { deleteAssetStorage, deleteStorageFiles } from '../../utils/storageCleanup'
 import AssetAnnotator from '../../components/AssetAnnotator.vue'
@@ -250,31 +250,18 @@ function formatAssetStatusLabel(status) {
   return map[status] || status || 'Waiting for Feedback'
 }
 
-// Derive project status from assets table statuses
-function getDerivedProjectStatusFromAssets(assets, existingStatus = null, startDate = null) {
-  if (existingStatus === 'Completed') return 'Completed'
-  if (!assets || assets.length === 0) {
-    return resolveProjectStatus(existingStatus || 'Pending', startDate)
-  }
-  
-  const statuses = assets.map(a => a.status)
-  const allApproved = statuses.every(s => s === 'Approved')
-  const anyRevision = statuses.some(s => s === 'Revision')
-  const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
-  
-  if (allApproved) return 'Approved'
-  if (anyRevision) return 'In Progress'
-  if (anyPending) return 'In Progress'
-  return 'In Progress'
-}
-
-// Sync project status in the database based on all assets in the project
+// Sync project status in the database based on all tasks & assets in the project
 async function syncProjectStatus(projectId) {
   if (!projectId) return
   try {
+    const { data: allTasks } = await supabase
+      .from('project_tasks')
+      .select('task_id, task_name, status')
+      .eq('project_id', projectId)
+
     const { data: assets, error } = await supabase
       .from('assets')
-      .select('status')
+      .select('asset_id, asset_name, file_name, status')
       .eq('project_id', projectId)
     if (error) throw error
     
@@ -284,7 +271,7 @@ async function syncProjectStatus(projectId) {
       .eq('project_id', projectId)
       .single()
 
-    const derivedStatus = getDerivedProjectStatusFromAssets(assets || [], curProj?.status, curProj?.start_date)
+    const derivedStatus = getDerivedProjectStatus(allTasks || [], assets || [], curProj?.status, curProj?.start_date)
     const updatePayload = { status: derivedStatus }
     if (derivedStatus === 'Completed' && !curProj?.completed_date) {
       updatePayload.completed_date = new Date().toISOString()

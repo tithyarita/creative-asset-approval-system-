@@ -6,7 +6,7 @@ import {
   notifyTelegramProjectAssigned,
   notifyTelegramTaskAssigned
 } from '../services/telegramService'
-import { resolveProjectStatus } from '../utils/projectStatus'
+import { resolveProjectStatus, getDerivedProjectStatus } from '../utils/projectStatus'
 import { deleteProjectStorage, pruneRemovedFiles } from '../utils/storageCleanup'
 
 export const useCreativeStore = defineStore('creative', () => {
@@ -607,31 +607,16 @@ export const useCreativeStore = defineStore('creative', () => {
         .eq('project_id', projectId)
         .single()
 
-      if (assetsData && assetsData.length > 0) {
-        const derived = getDerivedStatus(assetsData, curProj?.status)
-        await supabase
-          .from('projects')
-          .update({ status: derived.label })
-          .eq('project_id', projectId)
-      } else {
-        const { data: allTasks, error: tasksError } = await supabase
-          .from('project_tasks')
-          .select('status')
-          .eq('project_id', projectId)
-        if (tasksError) throw tasksError
+      const { data: allTasks } = await supabase
+        .from('project_tasks')
+        .select('task_id, task_name, status')
+        .eq('project_id', projectId)
 
-        const taskStatuses = (allTasks || []).map(t => t.status)
-        let newProjectStatus = 'Pending'
-
-        if (taskStatuses.some(s => s === 'In Progress')) {
-          newProjectStatus = 'In Progress'
-        }
-
-        await supabase
-          .from('projects')
-          .update({ status: newProjectStatus })
-          .eq('project_id', projectId)
-      }
+      const derivedLabel = getDerivedProjectStatus(allTasks || [], assetsData || [], curProj?.status)
+      await supabase
+        .from('projects')
+        .update({ status: derivedLabel })
+        .eq('project_id', projectId)
 
       await fetchProjects(userId)
       await fetchProjectTasks(projectId)
@@ -665,19 +650,24 @@ export const useCreativeStore = defineStore('creative', () => {
         file_path: a.file_path,
       }))
       
-      // Auto-sync project status from assets list only if status or completion date actually changed
+      // Auto-sync project status from tasks & assets list only if status or completion date actually changed
       const { data: currentProj } = await supabase
         .from('projects')
         .select('status, completed_date, start_date')
         .eq('project_id', projectId)
         .single()
 
-      const derived = getDerivedStatus(activeProjectAssets.value, currentProj?.status, currentProj?.start_date)
-      const statusChanged = currentProj && currentProj.status !== derived.label
-      const needsCompletedDate = derived.label === 'Completed' && currentProj && !currentProj.completed_date
+      const { data: allTasks } = await supabase
+        .from('project_tasks')
+        .select('task_id, task_name, status')
+        .eq('project_id', projectId)
+
+      const derivedLabel = getDerivedProjectStatus(allTasks || [], activeProjectAssets.value, currentProj?.status, currentProj?.start_date)
+      const statusChanged = currentProj && currentProj.status !== derivedLabel
+      const needsCompletedDate = derivedLabel === 'Completed' && currentProj && !currentProj.completed_date
 
       if (statusChanged || needsCompletedDate) {
-        const updatePayload = { status: derived.label }
+        const updatePayload = { status: derivedLabel }
         if (needsCompletedDate) {
           updatePayload.completed_date = new Date().toISOString()
         }
@@ -693,23 +683,9 @@ export const useCreativeStore = defineStore('creative', () => {
     }
   }
 
-  function getDerivedStatus(assets, existingStatus = null, startDate = null) {
-    if (existingStatus === 'Completed') {
-      return { label: 'Completed', class: 'completed' }
-    }
-    if (!assets || assets.length === 0) {
-      const resolved = resolveProjectStatus(existingStatus || 'Pending', startDate)
-      return { label: resolved, class: getStatusClass(resolved) }
-    }
-    const statuses = assets.map(a => a.status)
-    const allApproved = statuses.every(s => s === 'Approved')
-    const anyRevision = statuses.some(s => s === 'Revision')
-    const anyPending = statuses.some(s => s === 'Pending' || s === 'Draft')
-    
-    if (allApproved) return { label: 'Approved', class: 'approved' }
-    if (anyRevision) return { label: 'In Progress', class: 'progress' }
-    if (anyPending) return { label: 'In Progress', class: 'progress' }
-    return { label: 'In Progress', class: 'progress' }
+  function getDerivedStatus(assets, existingStatus = null, startDate = null, tasks = []) {
+    const status = getDerivedProjectStatus(tasks || [], assets || [], existingStatus, startDate)
+    return { label: status, class: getStatusClass(status) }
   }
 
   async function fetchAssetComments(projectId, userId) {

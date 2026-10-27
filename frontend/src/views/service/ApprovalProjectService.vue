@@ -371,16 +371,23 @@ async function confirmReject() {
     }
 
     // 3. Add Audit Log
-    await supabase.from('audit_logs').insert({
-      user_id: userId,
-      user_name: loggedBy,
-      user_role: 'Account Service',
-      action: 'REJECT',
-      table_name: 'projects',
-      record_id: projectId,
-      resource_name: project.title || project.raw?.project_name,
-      description: `Client rejected project "${project.title || project.raw?.project_name}". Feedback: ${rejectNote.value.trim()}`,
-    }).catch(e => console.warn('Audit log insert warning:', e))
+    try {
+      const { error: auditErr } = await supabase.from('audit_logs').insert({
+        user_id: userId,
+        user_name: loggedBy,
+        user_role: 'Account Service',
+        action: 'REJECT',
+        table_name: 'projects',
+        record_id: projectId,
+        resource_name: project.title || project.raw?.project_name,
+        description: `Client rejected project "${project.title || project.raw?.project_name}". Feedback: ${rejectNote.value.trim()}`,
+      })
+      if (auditErr) {
+        console.warn('Audit log insert warning:', auditErr)
+      }
+    } catch (e) {
+      console.warn('Audit log insert warning:', e)
+    }
 
     // 4. Dispatch Telegram Notification
     dispatchTelegramNotification({
@@ -551,6 +558,9 @@ onMounted(() => {
         const pId = viewingProject.value.raw?.project_id || viewingProject.value.id
         if (pId) fetchProjectAssets(pId)
       }
+      fetchProjects()
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'project_tasks' }, () => {
       fetchProjects()
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => {
